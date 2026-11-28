@@ -57,6 +57,40 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task AutomaticRefreshReadsTheFeedWhenHelloDoesNotFinish()
+    {
+        var original = Config("phone");
+        _feed.Body = Body(original);
+        Assert.True((await _refresher.RefreshAsync(Fresh(), default).ConfigureAwait(false)).Ok);
+        var name = Assert.Single(_library.Names);
+        var changed = original.Replace("PersistentKeepalive = 25", "PersistentKeepalive = 29");
+        _feed.Body = Body(changed);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offers = new ServerOffers(_store, ask: async (_, ct) =>
+        {
+            asked.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+            return new(null, false);
+        });
+        var service = new SubscriptionService(
+            new GeoHttp(new System.Net.Http.HttpClient(_feed), Microsoft.Extensions.Logging.Abstractions.NullLogger<GeoHttp>.Instance),
+            _store, _library);
+        var outcomes = new List<SubscriptionOutcome>();
+
+        await service.AutoRefreshAsync(24, true, offers, [(name, _library.Text(name))], _ => Task.CompletedTask,
+            outcome =>
+            {
+                outcomes.Add(outcome);
+                return Task.CompletedTask;
+            }, deadline.Token).ConfigureAwait(false);
+
+        Assert.True(asked.Task.IsCompletedSuccessfully);
+        Assert.Equal([name], Assert.Single(outcomes).Rewritten);
+        Assert.True(SubscriptionMerge.SameText(_library.Text(name), changed));
+    }
+
+    [Fact]
     public async Task AutomaticRefreshFallsBackToLegacyFeedAndRetainsLocalOverrides()
     {
         _feed.Body = Body(Config("phone"));

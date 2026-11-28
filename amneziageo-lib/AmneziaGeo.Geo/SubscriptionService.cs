@@ -348,7 +348,19 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var wanted = targets.Where(one => bindings[one.Config].Any(member => due.Contains(member.Subscription))
             || initial && !bindings.Contains(one.Config));
         var started = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        await offers.AskEachAsync(wanted, offerChanged, ct).ConfigureAwait(false);
+        using (var hello = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            hello.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                await offers.AskEachAsync(wanted, offerChanged, hello.Token).WaitAsync(hello.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
 
         var refresher = Refresher();
         foreach (var subscription in await store.ListSubscriptionsAsync(ct).ConfigureAwait(false))

@@ -323,7 +323,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// <summary>
     /// Downloads the setup of an offer and returns the file to run.
     /// </summary>
-    internal Func<UpdateOffer, IProgress<int>, Func<string, Task>, CancellationToken, Task<string>> Fetch { get; set; } = DownloadSetupAsync;
+    internal Func<UpdateOffer, IProgress<(int Percent, bool Restart)>, Func<string, Task>, CancellationToken, Task<string>> Fetch { get; set; } = DownloadSetupAsync;
 
     /// <summary>
     /// Whether the last download was cancelled by a host relay (an exit), so a windowless worker exits rather
@@ -773,7 +773,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                 return;
             }
 
-            _downloadedSetupPath = await Fetch(offer, new Progress<int>(p => ReportDownloadProgress(p, offer.Version)), LogToAgentAsync, cts.Token);
+            var progress = new Progress<(int Percent, bool Restart)>(p => ReportDownloadProgress(p, offer.Version));
+            _downloadedSetupPath = await Fetch(offer, progress, LogToAgentAsync, cts.Token);
             _downloadedVersion = offer.Version;
             UpdateDownloaded = true;
             UpdateStatus = Loc.Instance.Get("MainVm_UpdateReadyToInstall");
@@ -801,15 +802,11 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         }
     }
 
-    // Advances the shared download percent and relays it to the agent so the tray menu tracks it too (#17). The
-    // clamp keeps a jittery report from moving the bar backwards; the final 100 rides the "downloaded" report.
-    // The agent gets one report at a time, and only of a new percent.
-    private void ReportDownloadProgress(int percent, string version)
+    // Reports download progress to the window and tray.
+    private void ReportDownloadProgress((int Percent, bool Restart) progress, string version)
     {
-        // Hold the shown percent at 99 until the state flips to downloaded: the banner then swaps straight from
-        // progress to Install with no dangling "100%" + Cancel and no blank tail while the partial is promoted.
-        UpdateDownloadPercent = Math.Min(99, Math.Max(UpdateDownloadPercent, percent));
-        if (!_progressReport.IsCompleted || UpdateDownloadPercent == _reportedPercent)
+        UpdateDownloadPercent = progress.Restart ? 0 : Math.Min(99, Math.Max(UpdateDownloadPercent, progress.Percent));
+        if (!progress.Restart && (!_progressReport.IsCompleted || UpdateDownloadPercent == _reportedPercent))
         {
             return;
         }
@@ -1399,7 +1396,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     // when the layout does not come together, the whole setup is downloaded, carrying on from its partial.
     private static async Task<string> DownloadSetupAsync(
         UpdateOffer offer,
-        IProgress<int> progress,
+        IProgress<(int Percent, bool Restart)> progress,
         Func<string, Task> note,
         CancellationToken ct)
     {
@@ -1416,7 +1413,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         {
             if (total > 0)
             {
-                progress.Report((int)(done * 100 / total));
+                progress.Report(((int)(done * 100 / total), false));
             }
         }
 
@@ -1437,6 +1434,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                 || (ex is OperationCanceledException && !ct.IsCancellationRequested))
             {
                 await note($"update: the patch from {patch.From} did not make the setup, the whole setup is downloaded: {ex.Message}").ConfigureAwait(false);
+                progress.Report((0, true));
             }
         }
 

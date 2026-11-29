@@ -92,6 +92,48 @@ public sealed class UpdateOfferTests
         Assert.Equal("downloaded", agent.Phases[^1]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFullInstallerAfterAPatch_RestartsTheWindowAndTrayProgress(bool busy)
+    {
+        var (general, agent, _) = Window();
+        general.Apply(_first);
+        agent.Busy = busy;
+        var displayed = new List<int>();
+        general.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(GeneralViewModel.UpdateDownloadPercent))
+            {
+                displayed.Add(general.UpdateDownloadPercent);
+            }
+        };
+        general.Fetch = (_, progress, _, _) => Task.Run(() =>
+        {
+            progress.Report((100, false));
+            progress.Report((0, true));
+            progress.Report((7, false));
+            progress.Report((61, false));
+            progress.Report((100, false));
+            return "/nowhere/setup.exe";
+        });
+
+        Pump.Run(general.RunBackgroundDownloadAsync);
+
+        Assert.Equal([99, 0, 7, 61, 99], displayed);
+        if (busy)
+        {
+            Assert.Equal(["0", "99", "0", "7", "100"], agent.Percents);
+        }
+        else
+        {
+            Assert.Equal(["0", "99", "0", "7", "61", "99", "100"], agent.Percents);
+        }
+
+        Assert.True(general.UpdateDownloaded);
+        Assert.Equal("downloaded", agent.Phases[^1]);
+    }
+
     [Fact]
     public void TheOfferOfASnapshot_IsOneValue()
     {
@@ -119,14 +161,14 @@ public sealed class UpdateOfferTests
     }
 
     // A download off the window thread that reports each percent many times over, as the reads of the network do.
-    private static Task<string> Reporting(UpdateOffer offer, IProgress<int> progress, Func<string, Task> note, CancellationToken ct) =>
+    private static Task<string> Reporting(UpdateOffer offer, IProgress<(int Percent, bool Restart)> progress, Func<string, Task> note, CancellationToken ct) =>
         Task.Run(() =>
         {
             for (var percent = 1; percent <= 100; percent++)
             {
                 for (var read = 0; read < 30; read++)
                 {
-                    progress.Report(percent);
+                    progress.Report((percent, false));
                 }
             }
 

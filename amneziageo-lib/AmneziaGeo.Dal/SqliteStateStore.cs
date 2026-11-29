@@ -29,9 +29,6 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     // Marks the one-time rewrite of the former websocket port default to the port of the Endpoint.
     private const string LegacyWebSocketPortCleared = "schema-legacy-ws-port-cleared";
 
-    // Marks the one-time raise of the sizes stored below the smallest a tunnel takes.
-    private const string SmallMtuRaised = "schema-small-mtu-raised";
-
     // Marks the one-time turn of the sizes stored before the modes into custom ones.
     private const string LegacyMtuModeSet = "schema-legacy-mtu-mode-set";
 
@@ -321,14 +318,9 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             // WebSocket transport host.
             await AddColumnAsync(connection, schema, "config_transport", "ws_host", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
 
-            // Tunnel MTU, valid 1280-1500; 0 is unset and follows the agent's default at connect time.
+            // Stores the requested MTU.
             await AddColumnAsync(connection, schema, "config_transport", "mtu", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
             await RewriteOnceAsync(connection, LegacyMtuCleared, "UPDATE config_transport SET mtu = 0 WHERE mtu = 1280;", ct).ConfigureAwait(false);
-            await RewriteOnceAsync(
-                connection,
-                SmallMtuRaised,
-                $"UPDATE config_transport SET mtu = {MtuModes.MinMtu} WHERE mtu > 0 AND mtu < {MtuModes.MinMtu};",
-                ct).ConfigureAwait(false);
 
             // A websocket port nobody chose follows the port of the Endpoint: the transport stands off at its defaults.
             await RewriteOnceAsync(
@@ -1149,7 +1141,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.Parameters.AddWithValue("$use", transport.UseWebSocket ? 1 : 0);
                 command.Parameters.AddWithValue("$host", transport.WebSocketHost);
                 command.Parameters.AddWithValue("$port", transport.WebSocketPort);
-                command.Parameters.AddWithValue("$mtu", MtuModes.Raised(transport.Mtu));
+                command.Parameters.AddWithValue("$mtu", Math.Max(transport.Mtu, 0));
                 command.Parameters.AddWithValue("$v6", transport.UseIpv6 ? 1 : 0);
                 command.Parameters.AddWithValue("$mode", (int)transport.MtuMode);
                 command.Parameters.AddWithValue("$router", transport.UseRouter ? 1 : 0);

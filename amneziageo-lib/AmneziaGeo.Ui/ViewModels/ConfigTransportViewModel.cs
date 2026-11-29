@@ -108,6 +108,7 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsMtuReadOnly))]
     [NotifyPropertyChangedFor(nameof(ShowResolvedMtu))]
+    [NotifyPropertyChangedFor(nameof(ResolvedMtuText))]
     private int _mtuMode;
 
     [ObservableProperty]
@@ -115,6 +116,8 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Ipv6Status))]
+    [NotifyPropertyChangedFor(nameof(ShowResolvedMtu))]
+    [NotifyPropertyChangedFor(nameof(ResolvedMtuText))]
     private int _ipv6Mode;
 
     private bool? _ipv6Available;
@@ -122,15 +125,29 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
     public string Ipv6Status => Loc.Instance.Get(_ipv6Available is null && Ipv6Mode != (int)Decl.Ipv6Mode.Off
         ? "Transport_Ipv6Unknown"
         : Ipv6Mode != (int)Decl.Ipv6Mode.Off && _ipv6Available == true ? "Transport_Ipv6On" : "Transport_Ipv6Off");
-    public string ResolvedMtuText => _resolvedMtu > 0
-        ? Loc.Instance.Get("Transport_MtuResolved", _resolvedMtu) : Loc.Instance.Get("Transport_MtuPending");
-    public bool ShowResolvedMtu => IsMtuReadOnly;
+    public string ResolvedMtuText
+    {
+        get
+        {
+            var size = IsMtuReadOnly ? _resolvedMtu : ConfiguredMtuMinimum ?? 0;
+            return size > 0 ? Loc.Instance.Get("Transport_MtuResolved", size) : Loc.Instance.Get("Transport_MtuPending");
+        }
+    }
+
+    public bool ShowResolvedMtu => IsMtuReadOnly
+        || int.TryParse(Mtu, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size)
+            && size >= MtuModes.MinMtu && size < (ConfiguredMtuMinimum ?? MtuModes.Ipv6MinMtu);
+
+    private int? ConfiguredMtuMinimum => Ipv6Mode == (int)Decl.Ipv6Mode.Auto && _ipv6Available is null
+        ? null
+        : MtuModes.LinkMinimum(UsesIpv6(Ipv6Mode));
 
     public void RefreshNetworkValues(int resolvedMtu, bool? ipv6Available)
     {
         _resolvedMtu = resolvedMtu;
         _ipv6Available = ipv6Available;
         OnPropertyChanged(nameof(ResolvedMtuText));
+        OnPropertyChanged(nameof(ShowResolvedMtu));
         OnPropertyChanged(nameof(Ipv6Status));
     }
 
@@ -438,7 +455,12 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
 
     partial void OnProbeFailedChanged(bool value) => ProbeChanged?.Invoke(this, EventArgs.Empty);
 
-    partial void OnMtuChanged(string value) => MarkDirty();
+    partial void OnMtuChanged(string value)
+    {
+        OnPropertyChanged(nameof(ShowResolvedMtu));
+        OnPropertyChanged(nameof(ResolvedMtuText));
+        MarkDirty();
+    }
 
     partial void OnMtuModeChanged(int value)
     {
@@ -717,12 +739,11 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
             return false;
         }
 
-        // MTU: empty = default; validate 1280-1500. The other modes pick the size themselves, so the field is theirs.
         var mtuVal = Mtu.Trim();
         if (!IsMtuReadOnly && mtuVal.Length > 0
             && (!int.TryParse(mtuVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mtu) || mtu is < MtuModes.MinMtu or > MtuModes.MaxMtu))
         {
-            StatusMessage = Loc.Instance.Get("Transport_InvalidMtu");
+            StatusMessage = Loc.Instance.Get("Transport_InvalidMtu", MtuModes.MinMtu, MtuModes.MaxMtu);
             return false;
         }
 

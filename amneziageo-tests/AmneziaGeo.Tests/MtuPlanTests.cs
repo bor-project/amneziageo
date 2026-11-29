@@ -163,7 +163,7 @@ public sealed class MtuPlanTests
     [Fact]
     public void Ceiling_StaysWithinTheAllowedSizes()
     {
-        Assert.Equal(MtuModes.MinMtu, MtuPlan.Ceiling(Extended, 300));
+        Assert.Equal(MtuModes.Ipv6MinMtu, MtuPlan.Ceiling(Extended, 300));
         Assert.Equal(1440, MtuPlan.Ceiling(Plain, 9000));
     }
 
@@ -194,29 +194,49 @@ public sealed class MtuPlanTests
     [Fact]
     public void Mode_TurnsDownASizeNoTunnelTakes()
     {
-        Assert.False(MtuModes.TryParse("100", out _, out _));
+        Assert.False(MtuModes.TryParse("0", out _, out _));
         Assert.False(MtuModes.TryParse("9000", out _, out _));
         Assert.False(MtuModes.TryParse("wide", out _, out _));
     }
 
-    [Fact]
-    public void Mode_TurnsDownASizeBelowTheSmallestOne()
+    [Theory]
+    [InlineData(1, 576)]
+    [InlineData(575, 576)]
+    [InlineData(576, 576)]
+    [InlineData(1200, 1200)]
+    [InlineData(1279, 1279)]
+    [InlineData(1280, 1280)]
+    public void Custom_UsesTheActiveIpFamilyMinimum(int requested, int ipv4)
     {
-        Assert.False(MtuModes.TryParse("1279", out _, out _));
-        Assert.False(MtuModes.TryParse("576", out _, out _));
-
-        Assert.True(MtuModes.TryParse("1280", out var mode, out var size));
-        Assert.Equal(MtuMode.Custom, mode);
-        Assert.Equal(1280, size);
+        Assert.Equal(ipv4, MtuPlan.Resolve(MtuMode.Custom, requested, Plain, ipv6: false));
+        Assert.Equal(1280, MtuPlan.Resolve(MtuMode.Custom, requested, Plain, ipv6: true));
     }
 
     [Fact]
-    public void AStoredSize_IsRaisedToTheSmallestOne()
+    public void Config_UsesTheDeclaredIpv4Size()
     {
-        Assert.Equal(0, MtuModes.Raised(0));
-        Assert.Equal(1280, MtuModes.Raised(576));
-        Assert.Equal(1280, MtuModes.Raised(1279));
-        Assert.Equal(1420, MtuModes.Raised(1420));
+        Assert.Equal(1200, MtuPlan.Resolve(MtuMode.Config, 0, WithMtu(Plain, 1200), ipv6: false));
+        Assert.Equal(1280, MtuPlan.Resolve(MtuMode.Auto, 0, WithMtu(Plain, 1200), ipv6: false));
+    }
+
+    [Fact]
+    public void ResolveForLink_UsesTheEffectiveIpv6Mode()
+    {
+        var config = WithMtu(Plain, 1200);
+        var transport = new ConfigTransport("office", false, 1200, MtuMode: MtuMode.Custom) { Ipv6Mode = Ipv6Mode.Off };
+        Assert.Equal(1200, MtuPlan.ResolveForLink(transport, config));
+        Assert.Equal(1280, MtuPlan.ResolveForLink(transport with { Ipv6Mode = Ipv6Mode.On }, config));
+    }
+
+    [Theory]
+    [InlineData("1", 1)]
+    [InlineData("1200", 1200)]
+    [InlineData("1280", 1280)]
+    public void Mode_PreservesTheRequestedSize(string input, int expected)
+    {
+        Assert.True(MtuModes.TryParse(input, out var mode, out var size));
+        Assert.Equal(MtuMode.Custom, mode);
+        Assert.Equal(expected, size);
     }
 
     [Fact]

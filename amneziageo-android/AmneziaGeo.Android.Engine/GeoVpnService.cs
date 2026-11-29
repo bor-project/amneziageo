@@ -1319,7 +1319,7 @@ public sealed class GeoVpnService : VpnService
             }
 
             // The mode says where the size comes from: the link, the config text, or the one stored for it.
-            var size = MtuPlan.ResolveForLink(MtuModes.From(mtuMode), mtu, underlay, carrier is not null);
+            var size = MtuPlan.ResolveForLink(MtuModes.From(mtuMode), mtu, underlay, carrier is not null, ipv6);
             Report($"packets leave at {size} bytes ({MtuModes.Text(MtuModes.From(mtuMode))})");
             var excluded = _liveTun ? rules.Carried : [];
             Past(false);

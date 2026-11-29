@@ -135,15 +135,15 @@ public sealed class ConfigCommandsTests : IDisposable
     }
 
     [Fact]
-    public async Task ConfigMtu_TurnsDownASizeBelowTheSmallestOne()
+    public async Task ConfigMtu_AcceptsARequestedMtuFromOne()
     {
         var link = new Link([new ConfigEntry("office", "10.9.1.1:51821", false, "idle", [])]);
 
-        Assert.Equal(Exit.Usage, await ConfigCommands.RunAsync(link, ["mtu", "office", "1279"]));
-        Assert.Equal(Exit.Ok, await ConfigCommands.RunAsync(link, ["mtu", "office", "1280"]));
+        Assert.Equal(Exit.Usage, await ConfigCommands.RunAsync(link, ["mtu", "office", "0"]));
+        Assert.Equal(Exit.Ok, await ConfigCommands.RunAsync(link, ["mtu", "office", "1"]));
 
         Assert.Single(link.Sent);
-        Assert.Equal("1280", link.Args[0][2]);
+        Assert.Equal("1", link.Args[0][2]);
     }
 
     [Fact]
@@ -151,11 +151,11 @@ public sealed class ConfigCommandsTests : IDisposable
     {
         var link = new Link([new ConfigEntry("office", "10.9.1.1:51821", false, "idle", [])]);
 
-        Assert.Equal(Exit.Ok, await ConfigCommands.RunAsync(link, ["websocket", "office", "on", "--mtu", "1300"]));
-        Assert.Equal(Exit.Usage, await ConfigCommands.RunAsync(link, ["websocket", "office", "on", "--mtu", "1279"]));
+        Assert.Equal(Exit.Ok, await ConfigCommands.RunAsync(link, ["websocket", "office", "on", "--mtu", "1200"]));
+        Assert.Equal(Exit.Usage, await ConfigCommands.RunAsync(link, ["websocket", "office", "on", "--mtu", "0"]));
 
         Assert.Single(link.Sent);
-        Assert.Equal(["1300", "custom"], new[] { link.Args[0][2], link.Args[0][4] });
+        Assert.Equal(["1200", "custom"], new[] { link.Args[0][2], link.Args[0][4] });
     }
 
     [Fact]

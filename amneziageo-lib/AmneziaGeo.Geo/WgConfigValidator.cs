@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Geo;
 
@@ -339,7 +340,7 @@ public static class WgConfigValidator
 
     private static void ParseMtu(string s)
     {
-        if (!int.TryParse(s, out var mtu) || mtu < 576 || mtu > 65535)
+        if (!int.TryParse(s, out var mtu) || mtu is < MtuModes.MinMtu or > 65535)
         {
             throw new WgConfigFormatException("Invalid MTU", s);
         }

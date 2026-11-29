@@ -197,7 +197,7 @@ public sealed class SchemaMigrationTests
     }
 
     [Fact]
-    public async Task InitializeAsync_OnASizeBelowTheSmallestOne_RaisesIt()
+    public async Task InitializeAsync_PreservesAnExplicitLowMtuFromALegacyStore()
     {
         var path = Path.Combine(Path.GetTempPath(), $"ageo-schema-small-{Guid.NewGuid():N}.db");
         try
@@ -209,7 +209,7 @@ public sealed class SchemaMigrationTests
 
             var transport = await store.GetConfigTransportAsync("office");
             Assert.Equal(MtuMode.Custom, transport?.MtuMode);
-            Assert.Equal(1280, transport?.Mtu);
+            Assert.Equal(1200, transport?.Mtu);
         }
         finally
         {
@@ -218,7 +218,7 @@ public sealed class SchemaMigrationTests
     }
 
     [Fact]
-    public async Task SetConfigTransportAsync_OnASizeBelowTheSmallestOne_StoresTheSmallest()
+    public async Task SetConfigTransportAsync_PreservesRequestedSizeAcrossRestart()
     {
         var path = Path.Combine(Path.GetTempPath(), $"ageo-schema-floor-{Guid.NewGuid():N}.db");
         try
@@ -228,7 +228,9 @@ public sealed class SchemaMigrationTests
             await store.SetConfigTransportAsync(new ConfigTransport("office", false, 1200, MtuMode: MtuMode.Custom));
             await store.SetConfigTransportAsync(new ConfigTransport("home", false, 0, MtuMode: MtuMode.Custom));
 
-            Assert.Equal(1280, (await store.GetConfigTransportAsync("office"))?.Mtu);
+            var reopened = new SqliteStateStore(path);
+            await reopened.InitializeAsync();
+            Assert.Equal(1200, (await reopened.GetConfigTransportAsync("office"))?.Mtu);
             Assert.Equal(0, (await store.GetConfigTransportAsync("home"))?.Mtu);
         }
         finally

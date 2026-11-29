@@ -250,6 +250,25 @@ public sealed class Ipv6PlanTests
         Assert.False(editor.IsDirty);
     }
 
+    [Fact]
+    public void ManualMtuShowsTheAppliedMinimumWithoutChangingTheRequest()
+    {
+        var editor = new ConfigTransportViewModel(new Recorder(), "sample", false, 1, false,
+            mtuMode: MtuMode.Custom, ipv6Mode: Ipv6Mode.Off, ipv6Available: true);
+
+        Assert.Equal("1", editor.Mtu);
+        Assert.True(editor.ShowResolvedMtu);
+        Assert.Equal(Loc.Instance.Get("Transport_MtuResolved", MtuModes.LinkMinimum(false)), editor.ResolvedMtuText);
+
+        editor.Mtu = "1200";
+        Assert.False(editor.ShowResolvedMtu);
+
+        editor.Ipv6Mode = (int)Ipv6Mode.On;
+        Assert.Equal("1200", editor.Mtu);
+        Assert.True(editor.ShowResolvedMtu);
+        Assert.Equal(Loc.Instance.Get("Transport_MtuResolved", 1280), editor.ResolvedMtuText);
+    }
+
     [Theory]
     [InlineData(true, Ipv6Mode.On, false)]
     [InlineData(true, Ipv6Mode.Off, true)]

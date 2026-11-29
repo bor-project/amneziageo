@@ -147,12 +147,31 @@ if (-not (Test-Path (Join-Path $goRoot 'bin\go.exe'))) { throw "no Go toolchain 
 $goExe = Join-Path $goRoot 'bin\go.exe'
 
 # ---- 3. build, mirroring build.cmd's environment ----
+$addressConfig = Join-Path $submodule 'addressconfig.go'
+$addressSource = [IO.File]::ReadAllText($addressConfig)
+$mtuBlock = '(?m)^\t\tipif\.NLMTU = uint32\(conf\.Interface\.MTU\)\r?\n\t\ttun\.ForceMTU\(int\(ipif\.NLMTU\)\)'
+if ([regex]::Matches($addressSource, $mtuBlock).Count -ne 1) {
+    throw 'Unexpected MTU configuration in addressconfig.go'
+}
+$mtuSource = @'
+		ipif.NLMTU = uint32(conf.Interface.MTU)
+		if family == windows.AF_INET6 && ipif.NLMTU < 1280 {
+			ipif.NLMTU = 1280
+		}
+		tun.ForceMTU(int(conf.Interface.MTU))
+'@
+$overlay = New-TemporaryFile
+$overlaySource = $overlay.FullName + '.go'
+
 $saved = @{}
 foreach ($v in @('GOOS', 'GOARCH', 'GOARM', 'GOROOT', 'GOPATH', 'GOCACHE', 'GOTOOLCHAIN', 'GOFLAGS', 'CGO_ENABLED', 'CGO_CFLAGS', 'CGO_LDFLAGS', 'CC', 'PATH', 'PATHEXT')) {
     $saved[$v] = [Environment]::GetEnvironmentVariable($v)
 }
 
 try {
+    [IO.File]::WriteAllText($overlaySource, [regex]::Replace($addressSource, $mtuBlock, $mtuSource))
+    $mapping = @{ Replace = @{ $addressConfig = $overlaySource } } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($overlay.FullName, $mapping)
     $env:GOOS        = 'windows'
     $env:GOARM       = '7'
     $env:GOROOT      = $goRoot
@@ -180,7 +199,7 @@ try {
             New-Item -ItemType Directory -Force -Path (Join-Path $submodule $a) | Out-Null
 
             Write-Host "== building $a\tunnel.dll =="
-            & $goExe build -buildmode c-shared -ldflags '-w -s' -trimpath -o "$a\tunnel.dll"
+            & $goExe build -overlay $overlay.FullName -buildmode c-shared -ldflags '-w -s' -trimpath -o "$a\tunnel.dll"
             if ($LASTEXITCODE -ne 0) { throw "go build failed for $a ($LASTEXITCODE)" }
 
             $header = Join-Path $submodule "$a\tunnel.h"
@@ -189,6 +208,7 @@ try {
     } finally { Pop-Location }
 } finally {
     foreach ($v in $saved.Keys) { [Environment]::SetEnvironmentVariable($v, $saved[$v]) }
+    Remove-Item -LiteralPath $overlay.FullName, $overlaySource -ErrorAction SilentlyContinue
 }
 
 # ---- 4. report what came out ----

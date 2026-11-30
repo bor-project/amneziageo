@@ -3182,6 +3182,11 @@
   <data name="Proxies_HelloUnavailable" xml:space="preserve"><value>Сервер конфигурации вернул ошибку сервиса.</value></data>
   <data name="Proxies_HelloFailed" xml:space="preserve"><value>Не удалось обновить каталог сервера конфигурации.</value></data>
   <data name="Proxies_RefreshSourceFailed" xml:space="preserve"><value>{0}: {1}</value></data>
+  <data name="Proxies_DiagnosticsMixed" xml:space="preserve"><value>Проблемы с прокси ({0})</value></data>
+  <data name="Proxies_DiagnosticsUnavailable" xml:space="preserve"><value>Недоступные прокси ({0})</value></data>
+  <data name="Proxies_DiagnosticsRefresh" xml:space="preserve"><value>Ошибки обновления ({0})</value></data>
+  <data name="Proxies_UnavailableGroup" xml:space="preserve"><value>Недоступные прокси</value></data>
+  <data name="Proxies_RefreshFailureGroup" xml:space="preserve"><value>Ошибки обновления</value></data>
   <data name="Main_RecheckUpdatesButton" xml:space="preserve">
     <value>Проверить снова</value>
   </data>

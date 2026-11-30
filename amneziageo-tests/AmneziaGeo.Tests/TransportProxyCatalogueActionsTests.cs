@@ -70,6 +70,10 @@ public sealed class TransportProxyCatalogueActionsTests
         var used = catalog.Items[1];
         Assert.True(used.Unavailable);
         Assert.Equal(TransportProxyWords.Fault("proxy-auth"), used.Fault);
+        Assert.True(catalog.HasDiagnostics);
+        Assert.False(catalog.IsDiagnosticsExpanded);
+        Assert.Contains("proxy.example:443/unknown", catalog.UnavailableProxyDetails);
+        Assert.DoesNotContain("proxy.example:443/second", catalog.UnavailableProxyDetails);
         Assert.Empty(catalog.CatalogueError);
         Assert.Equal(Second, context.SelectedProxyChoice?.Reference);
         Assert.True(context.SelectedProxyEnabled);
@@ -80,6 +84,7 @@ public sealed class TransportProxyCatalogueActionsTests
         used.ToggleSelectedCommand.Execute(null);
         Assert.False(context.SelectedProxyEnabled);
         Assert.Equal(First, Assert.Single(catalog.Items).Reference);
+        Assert.Contains("proxy.example:443/second", catalog.UnavailableProxyDetails);
     }
 
     [Fact]
@@ -444,6 +449,10 @@ public sealed class TransportProxyCatalogueActionsTests
 
         Assert.Equal(2, catalog.Items.Count);
         Assert.Empty(catalog.CatalogueError);
+        Assert.True(catalog.HasRefreshFailures);
+        Assert.False(catalog.IsDiagnosticsExpanded);
+        Assert.Contains("other-profile", catalog.RefreshFailureDetails);
+        Assert.Contains(TransportProxyWords.Fault("hello-auth"), catalog.RefreshFailureDetails);
         Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient
             && one.Args[0].Contains("(other-profile)", StringComparison.Ordinal)
             && one.Args[0].Contains(TransportProxyWords.Fault("hello-auth"), StringComparison.Ordinal));
@@ -451,6 +460,14 @@ public sealed class TransportProxyCatalogueActionsTests
         Assert.True(context.SelectedProxyEnabled);
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpRefreshSubscription or IpcContract.OpSelectTransportProxy);
         Assert.True(catalog.CanRefresh);
+
+        catalog.IsDiagnosticsExpanded = true;
+        agent.RefreshReply = Task.FromResult(Reply(result.Items));
+        await catalog.RefreshCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.False(catalog.HasDiagnostics);
+        Assert.False(catalog.IsDiagnosticsExpanded);
+        Assert.Empty(catalog.RefreshFailureDetails);
     }
 
     [Fact]
@@ -497,7 +514,7 @@ public sealed class TransportProxyCatalogueActionsTests
     {
         public ConcurrentQueue<IpcCommand> Commands { get; } = new();
         public IReadOnlyList<TransportProxySummary> Summaries { get; init; } = [];
-        public Task<IpcAck>? RefreshReply { get; init; }
+        public Task<IpcAck>? RefreshReply { get; set; }
         public Func<IpcCommand, Task<IpcAck>> Probe { get; set; } = _ => Task.FromResult(Reply(new TransportProxyProbeResult(TransportProxyAvailability.Available)));
         public event Action? Connected { add { } remove { } }
         public event Action? Disconnected { add { } remove { } }

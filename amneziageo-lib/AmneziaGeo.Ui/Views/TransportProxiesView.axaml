@@ -57,6 +57,26 @@
             <TextBlock Text="{Binding CatalogueError}" Classes="fieldwarn" TextWrapping="Wrap" />
             <Button Classes="methodpick" Content="{l:Tr Proxies_Retry}" Command="{Binding RetryCommand}" HorizontalAlignment="Left" />
           </StackPanel>
+          <Expander x:Name="CatalogueDiagnostics" IsVisible="{Binding HasDiagnostics}" IsExpanded="{Binding IsDiagnosticsExpanded, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="12,8"
+                    AutomationProperties.Name="{Binding DiagnosticsTitle}">
+            <Expander.Header>
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                <PathIcon Data="{DynamicResource AgAlertGeometry}" Foreground="{DynamicResource AgWarnBrush}" Width="14" Height="14" />
+                <TextBlock Grid.Column="1" Text="{Binding DiagnosticsTitle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+              </Grid>
+            </Expander.Header>
+            <StackPanel Spacing="10">
+              <StackPanel Spacing="4" IsVisible="{Binding HasUnavailableProxies}">
+                <TextBlock Text="{l:Tr Proxies_UnavailableGroup}" FontWeight="SemiBold" IsVisible="{Binding HasMixedDiagnostics}" />
+                <TextBlock x:Name="UnavailableProxyDetails" Text="{Binding UnavailableProxyDetails}" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Spacing="4" IsVisible="{Binding HasRefreshFailures}">
+                <TextBlock Text="{l:Tr Proxies_RefreshFailureGroup}" FontWeight="SemiBold" IsVisible="{Binding HasMixedDiagnostics}" />
+                <TextBlock x:Name="RefreshFailureDetails" Text="{Binding RefreshFailureDetails}" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </StackPanel>
+          </Expander>
           <TextBlock Text="{l:Tr Proxies_Empty}" Classes="muted" IsVisible="{Binding IsEmpty}" />
           <ItemsControl x:Name="Cards" ItemsSource="{Binding Items}" Margin="0,0,-8,0" controls:ListMotion.Enabled="True">
             <ItemsControl.ItemContainerTheme>

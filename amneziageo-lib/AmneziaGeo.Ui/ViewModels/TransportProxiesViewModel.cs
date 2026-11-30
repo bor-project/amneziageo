@@ -27,6 +27,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private IReadOnlyList<TransportProxySummary> _catalogue = [];
     private ProxyReference? _usedProxyReference;
     private readonly Dictionary<ProxyReference, ScopedProbe> _scopedProbes = [];
+    private IReadOnlyList<TransportProxySummary> _unavailableProxies = [];
+    private IReadOnlyList<ProxyCatalogRefreshFailure> _refreshFailures = [];
     private sealed record ScopedProbe(string Definition, string Target, TransportProxyProbeResult Result);
     public ActionSheetViewModel Sheet => _host.Sheet;
     public string Title => Editor?.Title ?? Loc.Instance.Get("Proxies_Title");
@@ -45,7 +47,21 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private bool _isCatalogueLoading;
     [ObservableProperty]
     private string _catalogueError = string.Empty;
+    [ObservableProperty]
+    private bool _isDiagnosticsExpanded;
     public bool ShowCatalogueError => IsCatalogue && CatalogueError.Length > 0;
+    public bool HasUnavailableProxies => _unavailableProxies.Count > 0;
+    public bool HasRefreshFailures => _refreshFailures.Count > 0;
+    public bool HasDiagnostics => HasUnavailableProxies || HasRefreshFailures;
+    public bool HasMixedDiagnostics => HasUnavailableProxies && HasRefreshFailures;
+    public string DiagnosticsTitle => Loc.Instance.Get(HasMixedDiagnostics ? "Proxies_DiagnosticsMixed"
+        : HasUnavailableProxies ? "Proxies_DiagnosticsUnavailable" : "Proxies_DiagnosticsRefresh",
+        _unavailableProxies.Count + _refreshFailures.Count);
+    public string UnavailableProxyDetails => string.Join(Environment.NewLine, _unavailableProxies.Select(one =>
+        TransportProxyWords.Address(one.Host, one.Port, one.Path) + " · "
+        + TransportProxyWords.Fault(one.Fault.Length == 0 ? "proxy-unavailable" : one.Fault, one.Diagnostic)));
+    public string RefreshFailureDetails => string.Join(Environment.NewLine, _refreshFailures.Select(one =>
+        Loc.Instance.Get("Proxies_RefreshSourceFailed", one.Config, TransportProxyWords.Fault(one.Code))));
     partial void OnIsCatalogueLoadingChanged(bool value) => RefreshSections();
     partial void OnCatalogueErrorChanged(string value) => RefreshSections();
 
@@ -96,6 +112,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
             Editor?.RefreshWords();
             OnPropertyChanged(nameof(Title));
+            RefreshDiagnostics();
         };
     }
 
@@ -112,8 +129,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     partial void OnIsLoadingChanged(bool value) => RefreshSections();
     partial void OnIsSavingChanged(bool value) => RefreshEditBar();
     partial void OnIsProbingChanged(bool value) => RefreshActions();
-    partial void OnIsRefreshingChanged(bool value) => RefreshActions();
-    partial void OnIsCheckingAllChanged(bool value) => RefreshSections();
+    partial void OnIsRefreshingChanged(bool value)
+    {
+        RefreshActions();
+        RefreshDiagnostics();
+    }
+
+    partial void OnIsCheckingAllChanged(bool value)
+    {
+        RefreshSections();
+        RefreshDiagnostics();
+    }
 
     partial void OnEditorChanged(TransportProxyEditorViewModel? oldValue, TransportProxyEditorViewModel? newValue)
     {
@@ -184,6 +210,22 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         CheckAllCommand.NotifyCanExecuteChanged();
     }
 
+    private void RefreshDiagnostics()
+    {
+        if (!HasDiagnostics && !IsRefreshing && !IsCheckingAll)
+        {
+            IsDiagnosticsExpanded = false;
+        }
+
+        OnPropertyChanged(nameof(HasDiagnostics));
+        OnPropertyChanged(nameof(HasMixedDiagnostics));
+        OnPropertyChanged(nameof(HasUnavailableProxies));
+        OnPropertyChanged(nameof(HasRefreshFailures));
+        OnPropertyChanged(nameof(DiagnosticsTitle));
+        OnPropertyChanged(nameof(UnavailableProxyDetails));
+        OnPropertyChanged(nameof(RefreshFailureDetails));
+    }
+
     private void CancelCatalogueOperation()
     {
         var cancellation = _catalogueCancellation;
@@ -197,11 +239,18 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private void InvalidateProbeScope()
     {
         _contextGeneration++;
+        _unavailableProxies = [];
+        _refreshFailures = [];
+        IsDiagnosticsExpanded = false;
         CancelCatalogueOperation();
         _scopedProbes.Clear();
         if (_catalogue.Count > 0)
         {
             Apply(_catalogue);
+        }
+        else
+        {
+            RefreshDiagnostics();
         }
     }
 
@@ -266,6 +315,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private void ApplyRows(IReadOnlyList<TransportProxySummary> summaries)
     {
         _usedProxyReference = _configContext?.UsedProxyReference;
+        _unavailableProxies = [];
         if (_configContext is { } context)
         {
             var used = _usedProxyReference is { } reference
@@ -273,6 +323,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                     ? TransportProxyPresentation.FindRunning(summaries, reference)
                     : TransportProxyPresentation.FindExact(summaries, reference))
                 : null;
+            _unavailableProxies = summaries.Where(one => one.Reference != used?.Reference && context.AllowsProxy(one)
+                && _scopedProbes.TryGetValue(one.Reference, out var probe) && !TransportProxyWords.Verified(probe.Result)).ToArray();
             summaries = summaries.Where(one => one.Reference == used?.Reference || IsVerifiedFor(one, context))
                 .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context) : one).ToArray();
             if (used is null && _usedProxyReference is { } missing)
@@ -326,6 +378,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         RefreshSelection();
 
         RefreshSections();
+        RefreshDiagnostics();
     }
 
     private bool IsVerifiedFor(TransportProxySummary summary, ConfigTransportViewModel context) => context.AllowsProxy(summary)
@@ -416,28 +469,26 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             }
             if (TransportProxyWords.Read<List<TransportProxySummary>>(ack) is { } summaries)
             {
+                _refreshFailures = [];
                 _scopedProbes.Clear();
                 Apply(summaries);
             }
             else if (TransportProxyWords.RefreshResult(ack) is { } result)
             {
+                RecordRefreshFailures(context, result.Failures);
                 _scopedProbes.Clear();
                 Apply(result.Items);
-                foreach (var failure in result.Failures)
-                {
-                    context.LogProxyRefreshFailure(failure.Config, failure.Code);
-                }
             }
             else
             {
-                context.LogProxyRefreshFailure(config, ack.Message);
+                RecordRefreshFailures(context, [new(config, ack.Message)]);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             if (generation == _contextGeneration)
             {
-                context.LogProxyRefreshFailure(config, "hello-timeout");
+                RecordRefreshFailures(context, [new(config, "hello-timeout")]);
             }
         }
         catch (Exception ex)
@@ -445,7 +496,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             System.Diagnostics.Trace.TraceError("{0}", ex);
             if (generation == _contextGeneration)
             {
-                context.LogProxyRefreshFailure(config, "hello-refresh-failed");
+                RecordRefreshFailures(context, [new(config, "hello-refresh-failed")]);
             }
         }
         finally
@@ -458,6 +509,15 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         }
 
         await CheckPendingAsync();
+    }
+
+    private void RecordRefreshFailures(ConfigTransportViewModel context, IReadOnlyList<ProxyCatalogRefreshFailure> failures)
+    {
+        _refreshFailures = failures;
+        foreach (var failure in failures)
+        {
+            context.LogProxyRefreshFailure(failure.Config, failure.Code);
+        }
     }
 
     [RelayCommand(CanExecute = nameof(CanCheckAll))]

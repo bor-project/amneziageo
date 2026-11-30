@@ -36,7 +36,8 @@ internal sealed class AndroidCliHost : ICliHost
     /// <inheritdoc/>
     public async Task<IAgentLink?> ConnectAsync(TimeSpan commandTimeout, TimeSpan connectWait, CancellationToken ct)
     {
-        var agent = AndroidAgentConnection.Current ?? new AndroidAgentConnection();
+        var agent = AndroidAgentConnection.GetOrCreate();
+        await agent.PreloadAsync().WaitAsync(ct).ConfigureAwait(false);
         agent.Start();
 
         // Waits for the loaded snapshot, not the first one: routing lists and transports arrive with the store.

@@ -33,6 +33,7 @@ public sealed class MainActivity : AvaloniaMainActivity
     private static TaskCompletionSource<bool>? _storagePermission;
     private static TaskCompletionSource<bool>? _notificationPermission;
     private static bool _notificationRequested;
+    private bool _startupReported;
 
     /// <summary>
     /// Raised when the activity comes back to the foreground; screens that sent the user to system settings
@@ -182,6 +183,7 @@ public sealed class MainActivity : AvaloniaMainActivity
         App.FollowSystemTheme(Resources?.Configuration);
         AndroidSystemBars.Refresh();
         Resumed?.Invoke();
+        ReportStartupReady();
 
         // Asked once per process: the update and VPN notices otherwise never post past API 33.
         if (!_notificationRequested)
@@ -189,6 +191,27 @@ public sealed class MainActivity : AvaloniaMainActivity
             _notificationRequested = true;
             _ = RequestNotificationPermissionAsync();
         }
+    }
+
+    internal void ReportStartupReady()
+    {
+        if (_startupReported || !App.MainContentReady || Window?.DecorView is not { } decorView)
+        {
+            return;
+        }
+
+        _startupReported = true;
+        decorView.PostOnAnimation(new Java.Lang.Runnable(() => decorView.Post(() =>
+        {
+            if (Current == this && Shown && !IsFinishing && !IsDestroyed)
+            {
+                ReportFullyDrawn();
+            }
+            else
+            {
+                _startupReported = false;
+            }
+        })));
     }
 
     /// <inheritdoc/>

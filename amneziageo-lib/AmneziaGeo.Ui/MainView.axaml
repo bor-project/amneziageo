@@ -352,481 +352,529 @@
       </DockPanel>
     </Border>
 
-    <!-- SETTINGS screen: back to home (left), the app name centered in the wide layout, connect control (right),
-         over the section rail and content pane. -->
-      <Border Classes="card" Height="48" Padding="12,0"
-              Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=shellHead}"
-              VerticalAlignment="Top" IsVisible="{Binding IsSettings}" IsEnabled="{Binding !ShowTermsGate}">
-        <Grid ColumnDefinitions="Auto,*,Auto">
-          <!-- Back: compact section detail steps back to the rail, otherwise home. Every screen autosaves, so
-               navigation is never locked; deletion is confirmed inline. -->
-          <Button Grid.Column="0" Classes="backbtn" VerticalAlignment="Center"
-                  Click="OnBackClick"
-                  ToolTip.Tip="{l:Tr Main_BackTooltip}">
-            <PathIcon Data="{DynamicResource AgBackGeometry}" Width="18" Height="18"
-                      Foreground="{DynamicResource AgMutedBrush}" />
-          </Button>
+    <ContentControl x:Name="SettingsHost" IsVisible="{Binding IsSettings}"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+      <ContentControl.Resources>
+        <DataTemplate x:Key="SettingsShell" x:DataType="vm:MainWindowViewModel">
+          <Grid>
+            <!-- SETTINGS screen: back to home (left), the app name centered in the wide layout, connect control (right),
+                 over the section rail and content pane. -->
+              <Border Classes="card" Height="48" Padding="12,0"
+                      Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=shellHead}"
+                      VerticalAlignment="Top" IsVisible="{Binding IsSettings}" IsEnabled="{Binding !ShowTermsGate}">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <!-- Back: compact section detail steps back to the rail, otherwise home. Every screen autosaves, so
+                       navigation is never locked; deletion is confirmed inline. -->
+                  <Button Grid.Column="0" Classes="backbtn" VerticalAlignment="Center"
+                          Click="OnBackClick"
+                          ToolTip.Tip="{l:Tr Main_BackTooltip}">
+                    <PathIcon Data="{DynamicResource AgBackGeometry}" Width="18" Height="18"
+                              Foreground="{DynamicResource AgMutedBrush}" />
+                  </Button>
 
-          <!-- Connect control (right), the same pill the compact home header carries. -->
-          <controls:ConnectPill Grid.Column="2" DataContext="{Binding Home}" />
+                  <!-- Connect control (right), the same pill the compact home header carries. -->
+                  <controls:ConnectPill Grid.Column="2" DataContext="{Binding Home}" />
 
-          <!-- App name of the wide layout and the running download centred on the window, moved aside when the
-               edges crowd them. -->
-          <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3">
-            <controls:HeaderTitle>
-              <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
-                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                         Foreground="{DynamicResource AgMutedBrush}"
-                         IsVisible="{Binding ShowHeaderName}" />
-            </controls:HeaderTitle>
-            <Panel IsVisible="{Binding HeaderDownloadVisible}">
-              <controls:HeaderDownload DataContext="{Binding General}" />
-            </Panel>
-          </controls:HeaderCenter>
-        </Grid>
-      </Border>
-
-    <Grid x:Name="SettingsBody" IsVisible="{Binding IsSettings}" IsEnabled="{Binding !ShowTermsGate}" RowDefinitions="48,*"
-          Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=shellBody}">
-      <Grid.ColumnDefinitions>
-        <!-- Section rail column, drag-resizable via the GridSplitter.
-             MaxWidth capped so that even at the rail's widest the content pane keeps its MinWidth at the
-             window's MinWidth: railMax(320) + splitter(5) + contentMin(440) + hMargins(24) = 789 <= Window.MinWidth(800).
-             With the old 360 cap a wide rail + small window pushed the content below its min (hscroll is
-             Disabled), so its widest fixed control (the 320px segmented toggle) spilled left/down out of the pane. -->
-        <ColumnDefinition Width="260" MinWidth="210" MaxWidth="320" />
-        <ColumnDefinition Width="Auto" />
-        <!-- Content floored: the splitter can never starve it below its min, so the
-             disabled-hscroll pane fits/wraps instead of clipping right-side controls. -->
-        <ColumnDefinition Width="*" MinWidth="440" />
-      </Grid.ColumnDefinitions>
-
-      <!-- Section rail. -->
-      <Border x:Name="RailPane" Grid.Column="0" Grid.Row="1" Classes="card" Margin="0,3,0,0" Padding="0"
-              IsVisible="{Binding ShowRail}">
-        <ScrollViewer>
-          <StackPanel x:Name="RailMenu" Classes="railmenu" Classes.compact="{Binding IsCompact}" Margin="12,12"
-                      KeyboardNavigation.TabNavigation="Continue" KeyDown="OnRailKeyDown">
-              <Button x:Name="RailConfig" Classes="rowselect" Classes.active="{Binding IsSettingsConfig}" Margin="0,3"
-                      XYFocus.Up="{Binding ElementName=RailGeneral}"
-                      Command="{Binding SelectSettingsCommand}" CommandParameter="config">
-                <Grid ColumnDefinitions="Auto,*" Margin="12,7">
-                  <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
-                    <Ellipse Width="16" Height="16" StrokeThickness="2"
-                             Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
-                             IsVisible="{Binding IsSettingsConfig}"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
-                    <TextBlock Text="{l:Tr Main_RailConfigTitle}" FontWeight="SemiBold" FontSize="13.5" />
-                    <TextBlock Text="{l:Tr Main_RailConfigSubtitle}" FontSize="11.5" Classes="muted"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
+                  <!-- App name of the wide layout and the running download centred on the window, moved aside when the
+                       edges crowd them. -->
+                  <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3">
+                    <controls:HeaderTitle>
+                      <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                                 Foreground="{DynamicResource AgMutedBrush}"
+                                 IsVisible="{Binding ShowHeaderName}" />
+                    </controls:HeaderTitle>
+                    <Panel IsVisible="{Binding HeaderDownloadVisible}">
+                      <controls:HeaderDownload DataContext="{Binding General}" />
+                    </Panel>
+                  </controls:HeaderCenter>
                 </Grid>
-              </Button>
+              </Border>
 
-              <Button Classes="rowselect" Classes.active="{Binding IsSettingsRouting}" Margin="0,3"
-                      Command="{Binding SelectSettingsCommand}" CommandParameter="routing">
-                <Grid ColumnDefinitions="Auto,*" Margin="12,7">
-                  <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
-                    <Ellipse Width="16" Height="16" StrokeThickness="2"
-                             Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
-                             IsVisible="{Binding IsSettingsRouting}"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
-                    <TextBlock Text="{l:Tr Main_RailRoutingTitle}" FontWeight="SemiBold" FontSize="13.5" />
-                    <TextBlock Text="{l:Tr Main_RailRoutingSubtitle}" FontSize="11.5" Classes="muted"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
-                </Grid>
-              </Button>
+            <Grid x:Name="SettingsBody" IsVisible="{Binding IsSettings}" IsEnabled="{Binding !ShowTermsGate}" RowDefinitions="48,*"
+                  Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=shellBody}">
+              <Grid.ColumnDefinitions>
+                <!-- Section rail column, drag-resizable via the GridSplitter.
+                     MaxWidth capped so that even at the rail's widest the content pane keeps its MinWidth at the
+                     window's MinWidth: railMax(320) + splitter(5) + contentMin(440) + hMargins(24) = 789 <= Window.MinWidth(800).
+                     With the old 360 cap a wide rail + small window pushed the content below its min (hscroll is
+                     Disabled), so its widest fixed control (the 320px segmented toggle) spilled left/down out of the pane. -->
+                <ColumnDefinition Width="260" MinWidth="210" MaxWidth="320" />
+                <ColumnDefinition Width="Auto" />
+                <!-- Content floored: the splitter can never starve it below its min, so the
+                     disabled-hscroll pane fits/wraps instead of clipping right-side controls. -->
+                <ColumnDefinition Width="*" MinWidth="440" />
+              </Grid.ColumnDefinitions>
+
+              <!-- Section rail. -->
+              <Border x:Name="RailPane" Grid.Column="0" Grid.Row="1" Classes="card" Margin="0,3,0,0" Padding="0"
+                      IsVisible="{Binding ShowRail}">
+                <ScrollViewer>
+                  <StackPanel x:Name="RailMenu" Classes="railmenu" Classes.compact="{Binding IsCompact}" Margin="12,12"
+                              KeyboardNavigation.TabNavigation="Continue" KeyDown="OnRailKeyDown">
+                      <Button x:Name="RailConfig" Classes="rowselect" Classes.active="{Binding IsSettingsConfig}" Margin="0,3"
+                              XYFocus.Up="{Binding ElementName=RailGeneral}"
+                              Command="{Binding SelectSettingsCommand}" CommandParameter="config">
+                        <Grid ColumnDefinitions="Auto,*" Margin="12,7">
+                          <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse Width="16" Height="16" StrokeThickness="2"
+                                     Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
+                                     IsVisible="{Binding IsSettingsConfig}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Grid>
+                          <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr Main_RailConfigTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                            <TextBlock Text="{l:Tr Main_RailConfigSubtitle}" FontSize="11.5" Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Grid>
+                      </Button>
+
+                      <Button Classes="rowselect" Classes.active="{Binding IsSettingsRouting}" Margin="0,3"
+                              Command="{Binding SelectSettingsCommand}" CommandParameter="routing">
+                        <Grid ColumnDefinitions="Auto,*" Margin="12,7">
+                          <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse Width="16" Height="16" StrokeThickness="2"
+                                     Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
+                                     IsVisible="{Binding IsSettingsRouting}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Grid>
+                          <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr Main_RailRoutingTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                            <TextBlock Text="{l:Tr Main_RailRoutingSubtitle}" FontSize="11.5" Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Grid>
+                      </Button>
 
 
 
-              <Button Classes="rowselect" Classes.active="{Binding IsSettingsConnections}" Margin="0,3"
-                      Command="{Binding SelectSettingsCommand}" CommandParameter="connections">
-                <Grid ColumnDefinitions="Auto,*" Margin="12,7">
-                  <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
-                    <Ellipse Width="16" Height="16" StrokeThickness="2"
-                             Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
-                             IsVisible="{Binding IsSettingsConnections}"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
-                    <TextBlock Text="{l:Tr Main_RailConnectionsTitle}" FontWeight="SemiBold" FontSize="13.5" />
-                    <TextBlock Text="{l:Tr Main_RailConnectionsSubtitle}" FontSize="11.5" Classes="muted"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
-                </Grid>
-              </Button>
+                      <Button Classes="rowselect" Classes.active="{Binding IsSettingsConnections}" Margin="0,3"
+                              Command="{Binding SelectSettingsCommand}" CommandParameter="connections">
+                        <Grid ColumnDefinitions="Auto,*" Margin="12,7">
+                          <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse Width="16" Height="16" StrokeThickness="2"
+                                     Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
+                                     IsVisible="{Binding IsSettingsConnections}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Grid>
+                          <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr Main_RailConnectionsTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                            <TextBlock Text="{l:Tr Main_RailConnectionsSubtitle}" FontSize="11.5" Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Grid>
+                      </Button>
 
-              <!-- Гео-источники стоят за ссылкой в маршрутизации: собственного пункта у них нет. -->
+                      <!-- Гео-источники стоят за ссылкой в маршрутизации: собственного пункта у них нет. -->
 
-              <Button Classes="rowselect" Classes.active="{Binding IsSettingsLogs}" Margin="0,3"
-                      Command="{Binding SelectSettingsCommand}" CommandParameter="logs">
-                <Grid ColumnDefinitions="Auto,*" Margin="12,7">
-                  <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
-                    <Ellipse Width="16" Height="16" StrokeThickness="2"
-                             Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
-                             IsVisible="{Binding IsSettingsLogs}"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
-                    <TextBlock Text="{l:Tr Main_RailLogsTitle}" FontWeight="SemiBold" FontSize="13.5" />
-                    <TextBlock Text="{l:Tr Main_RailLogsSubtitle}" FontSize="11.5" Classes="muted"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
-                </Grid>
-              </Button>
+                      <Button Classes="rowselect" Classes.active="{Binding IsSettingsLogs}" Margin="0,3"
+                              Command="{Binding SelectSettingsCommand}" CommandParameter="logs">
+                        <Grid ColumnDefinitions="Auto,*" Margin="12,7">
+                          <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse Width="16" Height="16" StrokeThickness="2"
+                                     Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
+                                     IsVisible="{Binding IsSettingsLogs}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Grid>
+                          <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr Main_RailLogsTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                            <TextBlock Text="{l:Tr Main_RailLogsSubtitle}" FontSize="11.5" Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Grid>
+                      </Button>
 
-              <Button x:Name="RailGeneral" Classes="rowselect" Classes.active="{Binding IsSettingsGeneral}" Margin="0,3"
-                      XYFocus.Down="{Binding ElementName=RailConfig}"
-                      Command="{Binding SelectSettingsCommand}" CommandParameter="general">
-                <Grid ColumnDefinitions="Auto,*" Margin="12,7">
-                  <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
-                    <Ellipse Width="16" Height="16" StrokeThickness="2"
-                             Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
-                             IsVisible="{Binding IsSettingsGeneral}"
-                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                  </Grid>
-                  <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
-                    <TextBlock Text="{l:Tr Main_RailGeneralTitle}" FontWeight="SemiBold" FontSize="13.5" />
-                    <TextBlock Text="{l:Tr Main_RailGeneralSubtitle}" FontSize="11.5" Classes="muted"
-                               TextTrimming="CharacterEllipsis" />
-                  </StackPanel>
-                </Grid>
-              </Button>
-            </StackPanel>
-          </ScrollViewer>
-      </Border>
+                      <Button x:Name="RailGeneral" Classes="rowselect" Classes.active="{Binding IsSettingsGeneral}" Margin="0,3"
+                              XYFocus.Down="{Binding ElementName=RailConfig}"
+                              Command="{Binding SelectSettingsCommand}" CommandParameter="general">
+                        <Grid ColumnDefinitions="Auto,*" Margin="12,7">
+                          <Grid Grid.Column="0" Classes="railradio" Width="18" Height="18" VerticalAlignment="Center">
+                            <Ellipse Width="16" Height="16" StrokeThickness="2"
+                                     Stroke="{DynamicResource AgBorder2Brush}" Fill="Transparent"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AgAccentBrush}"
+                                     IsVisible="{Binding IsSettingsGeneral}"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center" />
+                          </Grid>
+                          <StackPanel Grid.Column="1" Classes="railtext" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Tr Main_RailGeneralTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                            <TextBlock Text="{l:Tr Main_RailGeneralSubtitle}" FontSize="11.5" Classes="muted"
+                                       TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                        </Grid>
+                      </Button>
+                    </StackPanel>
+                  </ScrollViewer>
+              </Border>
 
-      <!-- Draggable divider between rail and content (wide mode only). Unfocusable: a pointer affordance that
-           otherwise swallows the rail's right press and strands D-pad focus on a 5px strip. -->
-      <GridSplitter Grid.Column="1" Grid.Row="1" Width="5" IsVisible="{Binding ShowSplitter}"
-                    ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
-                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                    Focusable="False" IsTabStop="False"
-                    Background="Transparent" Margin="0,3,0,0" />
+              <!-- Draggable divider between rail and content (wide mode only). Unfocusable: a pointer affordance that
+                   otherwise swallows the rail's right press and strands D-pad focus on a 5px strip. -->
+              <GridSplitter Grid.Column="1" Grid.Row="1" Width="5" IsVisible="{Binding ShowSplitter}"
+                            ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                            HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                            Focusable="False" IsTabStop="False"
+                            Background="Transparent" Margin="0,3,0,0" />
 
-      <!-- Content pane. -->
-      <Border x:Name="ContentPane" Grid.Column="2" Grid.Row="1" Classes="card" Margin="0,3,0,0" Padding="0"
-              IsVisible="{Binding ShowContent}" KeyDown="OnContentKeyDown">
-        <!-- Rows rather than a DockPanel: tab order follows the declaration, so the footer comes after
-             the content and a remote reaches Save by tabbing on from the last field. -->
-        <Grid RowDefinitions="*,Auto">
-        <!-- ALL insets live on the inner Grid's Margin, none on the ScrollViewer. A ScrollViewer Padding is
-             applied asymmetrically between the measure and arrange passes, so the padded side is pushed past
-             the presenter's clip: horizontally it shoved stretched fields off the edge; vertically the
-             bottom 16px of a scrolled-to-max section (e.g. the config «Удалить» button) landed below the
-             viewport's clip and was unreachable even at max scroll. A Grid Margin is applied identically in
-             both passes, so the top+bottom inset survives and the last control always scrolls fully into view. -->
-        <!-- Never scroll sideways: long values (source URLs) trim/wrap instead of overflowing the card. -->
-        <ScrollViewer Grid.Row="0" x:Name="ContentScroll" HorizontalScrollBarVisibility="Disabled" Classes.proxies="{Binding IsSettingsProxies}">
-          <ScrollViewer.Styles>
-            <Style Selector="ScrollViewer.proxies"><Setter Property="VerticalScrollBarVisibility" Value="Disabled" /></Style>
-          </ScrollViewer.Styles>
-          <Grid Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=paneInset}">
+              <!-- Content pane. -->
+              <Border x:Name="ContentPane" Grid.Column="2" Grid.Row="1" Classes="card" Margin="0,3,0,0" Padding="0"
+                      IsVisible="{Binding ShowContent}" KeyDown="OnContentKeyDown">
+                <!-- Rows rather than a DockPanel: tab order follows the declaration, so the footer comes after
+                     the content and a remote reaches Save by tabbing on from the last field. -->
+                <Border.Resources>
+                  <DataTemplate x:Key="SettingsDetail" x:DataType="vm:MainWindowViewModel">
+                    <Grid RowDefinitions="*,Auto">
+                    <!-- ALL insets live on the inner Grid's Margin, none on the ScrollViewer. A ScrollViewer Padding is
+                         applied asymmetrically between the measure and arrange passes, so the padded side is pushed past
+                         the presenter's clip: horizontally it shoved stretched fields off the edge; vertically the
+                         bottom 16px of a scrolled-to-max section (e.g. the config «Удалить» button) landed below the
+                         viewport's clip and was unreachable even at max scroll. A Grid Margin is applied identically in
+                         both passes, so the top+bottom inset survives and the last control always scrolls fully into view. -->
+                    <!-- Never scroll sideways: long values (source URLs) trim/wrap instead of overflowing the card. -->
+                    <ScrollViewer Grid.Row="0" x:Name="ContentScroll" HorizontalScrollBarVisibility="Disabled" Classes.proxies="{Binding IsSettingsProxies}">
+                      <ScrollViewer.Styles>
+                        <Style Selector="ScrollViewer.proxies"><Setter Property="VerticalScrollBarVisibility" Value="Disabled" /></Style>
+                      </ScrollViewer.Styles>
+                      <Grid Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=paneInset}">
 
-            <!-- Each section is built when it is first opened, not when the shell loads: six section trees cost
-                 seconds on a TV and a session opens one or two. A hidden control is never measured, so the
-                 template stays unrealized until the section is shown; the built view is kept afterwards, so
-                 switching back is free. The viewport-derived sizes stay outside the templates: an element-name
-                 binding does not cross a template's name scope. -->
+                        <!-- Each section is built when it is first opened, not when the shell loads: six section trees cost
+                             seconds on a TV and a session opens one or two. A hidden control is never measured, so the
+                             template stays unrealized until the section is shown; the built view is kept afterwards, so
+                             switching back is free. The viewport-derived sizes stay outside the templates: an element-name
+                             binding does not cross a template's name scope. -->
 
-            <!-- CONFIG SECTION: cap height to the viewport minus the Grid's 24px inset. -->
-            <ContentControl IsVisible="{Binding IsSettingsConfig}" Content="{Binding Config}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            MinHeight="{Binding #ContentScroll.Viewport.Height, Converter={x:Static svc:SubtractConverter.Instance}, ConverterParameter=24}">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:ConfigViewModel">
-                  <views:ConfigView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- CONFIG SECTION: cap height to the viewport minus the Grid's 24px inset. -->
+                        <ContentControl IsVisible="{Binding IsSettingsConfig}" Content="{Binding Config}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                        MinHeight="{Binding #ContentScroll.Viewport.Height, Converter={x:Static svc:SubtractConverter.Instance}, ConverterParameter=24}">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:ConfigViewModel">
+                              <views:ConfigView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- ROUTING SECTION -->
-            <ContentControl IsVisible="{Binding IsSettingsRouting}" Content="{Binding Routing}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:RoutingViewModel">
-                  <views:RoutingView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- ROUTING SECTION -->
+                        <ContentControl IsVisible="{Binding IsSettingsRouting}" Content="{Binding Routing}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:RoutingViewModel">
+                              <views:RoutingView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <ContentControl IsVisible="{Binding IsSettingsProxies}" Content="{Binding Proxies}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            Height="{Binding #ContentScroll.Viewport.Height, Converter={x:Static svc:SubtractConverter.Instance}, ConverterParameter=24}">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:TransportProxiesViewModel">
-                  <views:TransportProxiesView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <ContentControl IsVisible="{Binding IsSettingsProxies}" Content="{Binding Proxies}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                        Height="{Binding #ContentScroll.Viewport.Height, Converter={x:Static svc:SubtractConverter.Instance}, ConverterParameter=24}">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:TransportProxiesViewModel">
+                              <views:TransportProxiesView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- CONNECTIONS SECTION -->
-            <ContentControl IsVisible="{Binding IsSettingsConnections}" Content="{Binding Connections}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:ConnectionsViewModel">
-                  <views:ConnectionsView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- CONNECTIONS SECTION -->
+                        <ContentControl IsVisible="{Binding IsSettingsConnections}" Content="{Binding Connections}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:ConnectionsViewModel">
+                              <views:ConnectionsView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- SOURCES SECTION -->
-            <ContentControl IsVisible="{Binding IsSettingsSources}" Content="{Binding Sources}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:SourcesViewModel">
-                  <views:SourcesView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- SOURCES SECTION -->
+                        <ContentControl IsVisible="{Binding IsSettingsSources}" Content="{Binding Sources}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:SourcesViewModel">
+                              <views:SourcesView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- PROBE SECTION: opened by the link beside the probe run, and stepped back to the journal. -->
-            <ContentControl IsVisible="{Binding IsSettingsProbe}" Content="{Binding Probe}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:ProbeSettingsViewModel">
-                  <views:ProbeSettingsView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- PROBE SECTION: opened by the link beside the probe run, and stepped back to the journal. -->
+                        <ContentControl IsVisible="{Binding IsSettingsProbe}" Content="{Binding Probe}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:ProbeSettingsViewModel">
+                              <views:ProbeSettingsView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- LEGAL: текст из «О приложении», шаг назад возвращает туда же. -->
-            <ContentControl IsVisible="{Binding IsSettingsLegal}" Content="{Binding Legal}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:LegalViewModel">
-                  <views:LegalPageView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- LEGAL: текст из «О приложении», шаг назад возвращает туда же. -->
+                        <ContentControl IsVisible="{Binding IsSettingsLegal}" Content="{Binding Legal}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:LegalViewModel">
+                              <views:LegalPageView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- DIAGNOSTICS SECTION: the viewport (minus the Grid's 24px inset) so only the pane body scrolls,
-                 and more than the viewport when the pane is too low for a readable body - then this screen
-                 scrolls for the difference. The viewer holds the height, since only it knows what its head takes. -->
-            <ContentControl IsVisible="{Binding IsSettingsLogs}" Content="{Binding Diagnostics}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                            Height="{Binding Diagnostics.Logs.SectionHeight}">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:DiagnosticsViewModel">
-                  <views:DiagnosticsView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- DIAGNOSTICS SECTION: the viewport (minus the Grid's 24px inset) so only the pane body scrolls,
+                             and more than the viewport when the pane is too low for a readable body - then this screen
+                             scrolls for the difference. The viewer holds the height, since only it knows what its head takes. -->
+                        <ContentControl IsVisible="{Binding IsSettingsLogs}" Content="{Binding Diagnostics}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                        Height="{Binding Diagnostics.Logs.SectionHeight}">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:DiagnosticsViewModel">
+                              <views:DiagnosticsView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
-            <!-- GENERAL SECTION -->
-            <ContentControl IsVisible="{Binding IsSettingsGeneral}" Content="{Binding General}"
-                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-              <ContentControl.ContentTemplate>
-                <DataTemplate x:DataType="vm:GeneralViewModel">
-                  <views:GeneralView />
-                </DataTemplate>
-              </ContentControl.ContentTemplate>
-            </ContentControl>
+                        <!-- GENERAL SECTION -->
+                        <ContentControl IsVisible="{Binding IsSettingsGeneral}" Content="{Binding General}"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:GeneralViewModel">
+                              <views:GeneralView />
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
 
+                      </Grid>
+                    </ScrollViewer>
+                      <StackPanel Grid.Row="1">
+                        <!-- Static footer for config: import-draft or open-config edits. Save / Cancel + unsaved indicator. -->
+                        <ContentControl IsVisible="{Binding Config.ShowSaveBar}" Content="{Binding}"
+                                        HorizontalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainWindowViewModel">
+                              <Border
+                                      Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
+                                      BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
+                                <StackPanel Spacing="8">
+                                  <!-- Shows why the draft was not saved. -->
+                                  <TextBlock Text="{Binding Config.SectionConfigStatus}" Classes="fieldwarn" FontSize="12"
+                                             IsVisible="{Binding Config.SectionConfigStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                  <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
+                                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                                    <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
+                                          Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                                      <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
+                                               Margin="0,4,0,0" />
+                                      <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                                 VerticalAlignment="Center" />
+                                    </Grid>
+                                    <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
+                                                 HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
+                                                 Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                                 Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
+                                      <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Click="OnFooterAction"
+                                              Command="{Binding Config.CancelSectionCommand}" />
+                                      <Button Classes="accent" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Padding="6" Click="OnFooterAction"
+                                              Command="{Binding Config.SaveSectionCommand}"
+                                              IsVisible="{Binding Config.ShowSaveButton}"
+                                              Classes.unverified="{Binding Config.SaveUnverified}"
+                                              Classes.busy="{Binding Config.IsLoadingSubscription}"
+                                              IsEnabled="{Binding Config.CanSave}">
+                                        <Button.Styles>
+                                          <Style Selector="Button.busy:disabled">
+                                            <Setter Property="Opacity" Value="1" />
+                                          </Style>
+                                          <Style Selector="Button.busy TextBlock">
+                                            <Setter Property="Opacity" Value="0" />
+                                          </Style>
+                                        </Button.Styles>
+                                        <!-- Пока читается подписка, на месте текста крутится дуга. -->
+                                        <Panel>
+                                          <TextBlock Text="{l:Tr Main_SaveButton}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                          <Ellipse Classes="connspin" Classes.spinning="{Binding Config.IsLoadingSubscription}"
+                                                   Width="16" Height="16" Stroke="{Binding $parent[Button].Foreground}"
+                                                   StrokeThickness="2" StrokeDashArray="7,15" StrokeLineCap="Round"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Panel>
+                                      </Button>
+                                    </UniformGrid>
+                                  </Grid>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                        <!-- Static footer for routing: import-draft or open-list edits. Save / Cancel + unsaved indicator. -->
+                        <ContentControl IsVisible="{Binding Routing.ShowSaveBar}" Content="{Binding}"
+                                        HorizontalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainWindowViewModel">
+                              <Border
+                                      Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
+                                      BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
+                                <StackPanel Spacing="8">
+                                  <!-- Says why Save is off before the button is reached. -->
+                                  <TextBlock Text="{Binding Routing.RouteBudgetWarning}"
+                                             IsVisible="{Binding Routing.ShowRouteBudgetWarning}"
+                                             Foreground="{DynamicResource AgWarnBrush}" FontSize="12" TextWrapping="Wrap" />
+                                  <!-- Список пишется: правила разворачиваются по гео-базам, это заметно долго. -->
+                                  <ProgressBar IsIndeterminate="{Binding Routing.IsSaving}" IsVisible="{Binding Routing.IsSaving}"
+                                               HorizontalAlignment="Stretch" />
+                                  <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
+                                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                                    <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
+                                          Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                                      <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
+                                               Margin="0,4,0,0" />
+                                      <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                                 VerticalAlignment="Center" />
+                                    </Grid>
+                                    <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
+                                                 HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
+                                                 Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                                 Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
+                                      <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Click="OnFooterAction"
+                                              Command="{Binding Routing.CancelSectionCommand}" />
+                                      <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Padding="6" Click="OnFooterAction"
+                                              Command="{Binding Routing.SaveSectionCommand}"
+                                              IsVisible="{Binding Routing.ShowSaveButton}"
+                                              IsEnabled="{Binding Routing.CanSave}" />
+                                    </UniformGrid>
+                                  </Grid>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                        <ContentControl IsVisible="{Binding Proxies.ShowSaveBar}" Content="{Binding}"
+                                        HorizontalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainWindowViewModel">
+                              <Border
+                                      Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
+                                      BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
+                                <StackPanel Spacing="8">
+                                  <ProgressBar IsIndeterminate="{Binding Proxies.IsSaving}" IsVisible="{Binding Proxies.IsSaving}"
+                                               HorizontalAlignment="Stretch" />
+                                  <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
+                                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                                    <Grid IsVisible="{Binding Proxies.HasUnsavedChanges}" Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
+                                          Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                                      <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
+                                               Margin="0,4,0,0" />
+                                      <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                                 VerticalAlignment="Center" />
+                                    </Grid>
+                                    <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
+                                                 HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
+                                                 Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                                 Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
+                                      <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Click="OnFooterAction"
+                                              Command="{Binding Proxies.CancelSectionCommand}" />
+                                      <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
+                                              Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                              Padding="6" Click="OnFooterAction"
+                                              Command="{Binding Proxies.SaveSectionCommand}"
+                                              IsEnabled="{Binding Proxies.CanSave}" />
+                                    </UniformGrid>
+                                  </Grid>
+                                </StackPanel>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                        <!-- Static footer for connections: access point edits. Save / Cancel + unsaved indicator. -->
+                        <ContentControl IsVisible="{Binding Connections.ShowSaveBar}" Content="{Binding}"
+                                        HorizontalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainWindowViewModel">
+                              <Border
+                                      Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
+                                      BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
+                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                                  <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
+                                        Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                                    <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
+                                             Margin="0,4,0,0" />
+                                    <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                  </Grid>
+                                  <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
+                                               HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
+                                               Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                               Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
+                                    <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
+                                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                            Click="OnFooterAction"
+                                            Command="{Binding Connections.CancelSectionCommand}" />
+                                    <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
+                                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                            Padding="6" Click="OnFooterAction"
+                                            Command="{Binding Connections.SaveSectionCommand}"
+                                            IsEnabled="{Binding Connections.CanSave}" />
+                                  </UniformGrid>
+                                </Grid>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                        <!-- Static footer shared by the editable sections: a saved change that needs a reconnect takes the
+                             strip the Save bar just left, offering the reconnect in place of Save / Cancel. -->
+                        <ContentControl IsVisible="{Binding ShowReconnectBar}" Content="{Binding}"
+                                        HorizontalContentAlignment="Stretch">
+                          <ContentControl.ContentTemplate>
+                            <DataTemplate x:DataType="vm:MainWindowViewModel">
+                              <Border
+                                      Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
+                                      BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
+                                <!-- Compact drops the reconnect actions under the prompt so they never overlap it. -->
+                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
+                                  <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
+                                        Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                                    <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
+                                             Margin="0,4,0,0" />
+                                    <TextBlock Grid.Column="1" Text="{l:Tr Main_ReconnectPrompt}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                  </Grid>
+                                  <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
+                                               HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
+                                               Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                               Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
+                                    <Button Classes="methodpick" Content="{l:Tr Main_ReconnectLaterButton}" HorizontalAlignment="Stretch"
+                                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                            Click="OnFooterAction"
+                                            Command="{Binding DismissReconnectCommand}" />
+                                    <Button Classes="accent" Content="{l:Tr Main_ReconnectApplyButton}" HorizontalAlignment="Stretch"
+                                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
+                                            Padding="6" Click="OnFooterAction"
+                                            Command="{Binding Home.ReconnectCommand}" />
+                                  </UniformGrid>
+                                </Grid>
+                              </Border>
+                            </DataTemplate>
+                          </ContentControl.ContentTemplate>
+                        </ContentControl>
+                      </StackPanel>
+                    </Grid>
+                  </DataTemplate>
+                </Border.Resources>
+              </Border>
+            </Grid>
           </Grid>
-        </ScrollViewer>
-          <StackPanel Grid.Row="1">
-            <!-- Static footer for config: import-draft or open-config edits. Save / Cancel + unsaved indicator. -->
-            <Border IsVisible="{Binding Config.ShowSaveBar}"
-                    Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
-                    BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
-              <StackPanel Spacing="8">
-                <!-- Shows why the draft was not saved. -->
-                <TextBlock Text="{Binding Config.SectionConfigStatus}" Classes="fieldwarn" FontSize="12"
-                           IsVisible="{Binding Config.SectionConfigStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
-                  <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
-                        Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
-                    <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
-                             Margin="0,4,0,0" />
-                    <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                               VerticalAlignment="Center" />
-                  </Grid>
-                  <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
-                               HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
-                               Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
-                               Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
-                    <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Click="OnFooterAction"
-                            Command="{Binding Config.CancelSectionCommand}" />
-                    <Button Classes="accent" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Padding="6" Click="OnFooterAction"
-                            Command="{Binding Config.SaveSectionCommand}"
-                            IsVisible="{Binding Config.ShowSaveButton}"
-                            Classes.unverified="{Binding Config.SaveUnverified}"
-                            Classes.busy="{Binding Config.IsLoadingSubscription}"
-                            IsEnabled="{Binding Config.CanSave}">
-                      <Button.Styles>
-                        <Style Selector="Button.busy:disabled">
-                          <Setter Property="Opacity" Value="1" />
-                        </Style>
-                        <Style Selector="Button.busy TextBlock">
-                          <Setter Property="Opacity" Value="0" />
-                        </Style>
-                      </Button.Styles>
-                      <!-- Пока читается подписка, на месте текста крутится дуга. -->
-                      <Panel>
-                        <TextBlock Text="{l:Tr Main_SaveButton}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        <Ellipse Classes="connspin" Classes.spinning="{Binding Config.IsLoadingSubscription}"
-                                 Width="16" Height="16" Stroke="{Binding $parent[Button].Foreground}"
-                                 StrokeThickness="2" StrokeDashArray="7,15" StrokeLineCap="Round"
-                                 HorizontalAlignment="Center" VerticalAlignment="Center" />
-                      </Panel>
-                    </Button>
-                  </UniformGrid>
-                </Grid>
-              </StackPanel>
-            </Border>
-            <!-- Static footer for routing: import-draft or open-list edits. Save / Cancel + unsaved indicator. -->
-            <Border IsVisible="{Binding Routing.ShowSaveBar}"
-                    Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
-                    BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
-              <StackPanel Spacing="8">
-                <!-- Says why Save is off before the button is reached. -->
-                <TextBlock Text="{Binding Routing.RouteBudgetWarning}"
-                           IsVisible="{Binding Routing.ShowRouteBudgetWarning}"
-                           Foreground="{DynamicResource AgWarnBrush}" FontSize="12" TextWrapping="Wrap" />
-                <!-- Список пишется: правила разворачиваются по гео-базам, это заметно долго. -->
-                <ProgressBar IsIndeterminate="{Binding Routing.IsSaving}" IsVisible="{Binding Routing.IsSaving}"
-                             HorizontalAlignment="Stretch" />
-                <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
-                  <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
-                        Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
-                    <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
-                             Margin="0,4,0,0" />
-                    <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                               VerticalAlignment="Center" />
-                  </Grid>
-                  <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
-                               HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
-                               Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
-                               Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
-                    <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Click="OnFooterAction"
-                            Command="{Binding Routing.CancelSectionCommand}" />
-                    <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Padding="6" Click="OnFooterAction"
-                            Command="{Binding Routing.SaveSectionCommand}"
-                            IsVisible="{Binding Routing.ShowSaveButton}"
-                            IsEnabled="{Binding Routing.CanSave}" />
-                  </UniformGrid>
-                </Grid>
-              </StackPanel>
-            </Border>
-            <Border IsVisible="{Binding Proxies.ShowSaveBar}"
-                    Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
-                    BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
-              <StackPanel Spacing="8">
-                <ProgressBar IsIndeterminate="{Binding Proxies.IsSaving}" IsVisible="{Binding Proxies.IsSaving}"
-                             HorizontalAlignment="Stretch" />
-                <!-- Compact drops the Save / Cancel pair under the unsaved-changes label so they never overlap it. -->
-                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
-                  <Grid IsVisible="{Binding Proxies.HasUnsavedChanges}" Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
-                        Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
-                    <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
-                             Margin="0,4,0,0" />
-                    <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                               VerticalAlignment="Center" />
-                  </Grid>
-                  <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
-                               HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
-                               Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
-                               Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
-                    <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Click="OnFooterAction"
-                            Command="{Binding Proxies.CancelSectionCommand}" />
-                    <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
-                            Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                            Padding="6" Click="OnFooterAction"
-                            Command="{Binding Proxies.SaveSectionCommand}"
-                            IsEnabled="{Binding Proxies.CanSave}" />
-                  </UniformGrid>
-                </Grid>
-              </StackPanel>
-            </Border>
-            <!-- Static footer for connections: access point edits. Save / Cancel + unsaved indicator. -->
-            <Border IsVisible="{Binding Connections.ShowSaveBar}"
-                    Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
-                    BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
-                <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
-                      Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
-                  <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
-                           Margin="0,4,0,0" />
-                  <TextBlock Grid.Column="1" Text="{l:Tr Main_UnsavedChanges}" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                             VerticalAlignment="Center" />
-                </Grid>
-                <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
-                             HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
-                             Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
-                             Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
-                  <Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" HorizontalAlignment="Stretch"
-                          Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                          Click="OnFooterAction"
-                          Command="{Binding Connections.CancelSectionCommand}" />
-                  <Button Classes="accent" Content="{l:Tr Main_SaveButton}" HorizontalAlignment="Stretch"
-                          Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                          Padding="6" Click="OnFooterAction"
-                          Command="{Binding Connections.SaveSectionCommand}"
-                          IsEnabled="{Binding Connections.CanSave}" />
-                </UniformGrid>
-              </Grid>
-            </Border>
-            <!-- Static footer shared by the editable sections: a saved change that needs a reconnect takes the
-                 strip the Save bar just left, offering the reconnect in place of Save / Cancel. -->
-            <Border IsVisible="{Binding ShowReconnectBar}"
-                    Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
-                    BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
-              <!-- Compact drops the reconnect actions under the prompt so they never overlap it. -->
-              <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="8">
-                <Grid Grid.Row="0" Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
-                      Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
-                  <Ellipse Grid.Column="0" Width="8" Height="8" Fill="{DynamicResource AgWarnBrush}" VerticalAlignment="Top"
-                           Margin="0,4,0,0" />
-                  <TextBlock Grid.Column="1" Text="{l:Tr Main_ReconnectPrompt}" Classes="muted" FontSize="12" TextWrapping="Wrap"
-                             VerticalAlignment="Center" />
-                </Grid>
-                <UniformGrid Rows="1" ColumnSpacing="8" VerticalAlignment="Center"
-                             HorizontalAlignment="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchR}"
-                             Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
-                             Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}">
-                  <Button Classes="methodpick" Content="{l:Tr Main_ReconnectLaterButton}" HorizontalAlignment="Stretch"
-                          Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                          Click="OnFooterAction"
-                          Command="{Binding DismissReconnectCommand}" />
-                  <Button Classes="accent" Content="{l:Tr Main_ReconnectApplyButton}" HorizontalAlignment="Stretch"
-                          Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w120}"
-                          Padding="6" Click="OnFooterAction"
-                          Command="{Binding Home.ReconnectCommand}" />
-                </UniformGrid>
-              </Grid>
-            </Border>
-          </StackPanel>
-        </Grid>
-      </Border>
-    </Grid>
+        </DataTemplate>
+      </ContentControl.Resources>
+    </ContentControl>
 
     <!-- Floating notification toasts (reconnect notice, app update); shown over home and settings. In the narrow
          layout the action of a toast stands under its text. -->

@@ -2,7 +2,10 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Markup.Xaml;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -30,8 +33,10 @@ public sealed partial class App : Avalonia.Application
 
     private static UiPreferences? _preferences;
     private static MainWindowViewModel? _viewModel;
-    private AndroidAgentConnection? _connection;
+    private static readonly Queue<string> PendingImports = new();
     private Control? _mainView;
+
+    internal static bool MainContentReady { get; private set; }
 
     /// <inheritdoc/>
     public override void OnFrameworkInitializationCompleted()
@@ -54,6 +59,13 @@ public sealed partial class App : Avalonia.Application
         }
 
         var clock = Stopwatch.StartNew();
+        var preparation = Task.Run(() =>
+        {
+            var prefs = UiPreferences.Load();
+            var connection = AndroidAgentConnection.GetOrCreate();
+            return (prefs, connection, preload: connection.PreloadAsync());
+        });
+
         WeightedSystemFonts.Register(FontManager.Current);
         AvaloniaXamlLoader.Load(this);
         Stage("styles", clock);
@@ -86,7 +98,47 @@ public sealed partial class App : Avalonia.Application
         // Name what the system lets the app do in the background.
         AndroidBackgroundLimits.Register();
 
-        var prefs = UiPreferences.Load();
+        var host = new Border
+        {
+            Child = new Avalonia.Controls.ProgressBar
+            {
+                IsIndeterminate = true,
+                Width = 150,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        host[!Border.BackgroundProperty] = new DynamicResourceExtension("AgBgBrush");
+        host.Loaded += InitializeWindow;
+        _mainView = host;
+        return host;
+
+        async void InitializeWindow(object? sender, RoutedEventArgs e)
+        {
+            host.Loaded -= InitializeWindow;
+            var (prefs, connection, preload) = await preparation.ConfigureAwait(false);
+            var viewModel = await Dispatcher.UIThread.InvokeAsync(
+                () => BuildMainView(host, prefs, connection), DispatcherPriority.Background);
+            await preload.ConfigureAwait(false);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var agentClock = Stopwatch.StartNew();
+                viewModel.Start();
+                viewModel.General.BeginAutoUpdateChecks();
+                _viewModel = viewModel;
+                while (PendingImports.TryDequeue(out var text))
+                {
+                    viewModel.ImportFromOutside(text);
+                }
+
+                Stage("agent", agentClock);
+            }, DispatcherPriority.Background);
+        }
+    }
+
+    private MainWindowViewModel BuildMainView(Border host, UiPreferences prefs, AndroidAgentConnection connection)
+    {
+        var clock = Stopwatch.StartNew();
         _preferences = prefs;
         RequestedThemeVariant = prefs.Theme switch
         {
@@ -94,16 +146,12 @@ public sealed partial class App : Avalonia.Application
             "dark" => ThemeVariant.Dark,
             _ => ThemeVariant.Default,
         };
+        FollowSystemTheme(global::Android.App.Application.Context.Resources?.Configuration);
         Loc.Instance.ApplyStartupCulture(prefs.Language);
-        Stage("preferences", clock);
-
-        // The console may have raised the agent of this process already: the window joins that one.
-        var connection = AndroidAgentConnection.Current ?? new AndroidAgentConnection();
-        _connection = connection;
         var viewModel = new MainWindowViewModel(connection, prefs);
-        _viewModel = viewModel;
         MainActivity.ShownChanged += viewModel.WindowShown;
         MainActivity.Resumed += viewModel.General.Background.Reload;
+        viewModel.WindowShown(MainActivity.Shown);
         Stage("view models", clock);
 
         var mainView = new SharedMainView
@@ -112,29 +160,22 @@ public sealed partial class App : Avalonia.Application
         };
         Stage("views", clock);
 
-        _mainView = Framed(HandFrame.Enlarged(new MobileSelectHost(mainView), UiPlatform.HandScale));
+        mainView.LayoutUpdated += ReportMainContent;
+        host.Child = HandFrame.Enlarged(new MobileSelectHost(mainView), UiPlatform.HandScale);
         Stage("host", clock);
+        return viewModel;
 
-        // Brings the agent up after the first frame: opening the stores and projecting the first snapshot
-        // cost seconds on a TV, and home already stands on its loader until the agent answers.
-        Dispatcher.UIThread.Post(() =>
+        void ReportMainContent(object? sender, EventArgs e)
         {
-            var agentClock = Stopwatch.StartNew();
-            viewModel.Start();
-            viewModel.General.BeginAutoUpdateChecks();
-            Stage("agent", agentClock);
-        }, DispatcherPriority.Background);
-        return _mainView;
-    }
+            if (!viewModel.Home.IsReady)
+            {
+                return;
+            }
 
-    // Holds the head clear of the status and navigation bars: Avalonia pads the root it hosts by the bars, and the
-    // frame stands outside the scale, so it keeps the size the bars are drawn at.
-    private static Control Framed(Control view)
-    {
-        return new Border
-        {
-            Child = view,
-        };
+            mainView.LayoutUpdated -= ReportMainContent;
+            MainContentReady = true;
+            MainActivity.Current?.ReportStartupReady();
+        }
     }
 
     // How much over the laid-out size the head is drawn on this device.
@@ -174,7 +215,17 @@ public sealed partial class App : Avalonia.Application
     /// </summary>
     internal static void ImportFromOutside(string text)
     {
-        Dispatcher.UIThread.Post(() => _viewModel?.ImportFromOutside(text));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_viewModel is { } viewModel)
+            {
+                viewModel.ImportFromOutside(text);
+            }
+            else
+            {
+                PendingImports.Enqueue(text);
+            }
+        });
     }
 
     // Times one startup step into logcat: a weak TV spends seconds here and only the device shows which step.

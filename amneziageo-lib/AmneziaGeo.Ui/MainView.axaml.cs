@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Markup.Xaml.Templates;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AmneziaGeo.Localization;
@@ -23,6 +24,11 @@ public sealed partial class MainView : UserControl
 {
     private MainWindowViewModel? _vm;
     private TopLevel? _topLevel;
+    private Grid? _settingsBody;
+    private ScrollViewer? _contentScroll;
+    private Border? _contentPane;
+    private Border? _railPane;
+    private StackPanel? _railMenu;
 
     // Кто открыл шторку: ему возвращается фокус, когда она уходит.
     private Control? _sheetOrigin;
@@ -40,7 +46,6 @@ public sealed partial class MainView : UserControl
         HomeRestartHint.FocusFallback = HomePowerButton;
         DataContextChanged += OnDataContextChanged;
         SizeChanged += OnViewSizeChanged;
-        ContentScroll.SizeChanged += OnContentSizeChanged;
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -56,7 +61,7 @@ public sealed partial class MainView : UserControl
         if (_vm is not null)
         {
             _vm.WindowWidth = Bounds.Width > 0 ? Bounds.Width : 987;
-            _vm.Diagnostics.Logs.ViewportHeight = ContentScroll.Bounds.Height;
+            _vm.Diagnostics.Logs.ViewportHeight = _contentScroll?.Bounds.Height ?? 0;
             _vm.PropertyChanged += OnViewModelPropertyChanged;
             _vm.Home.PropertyChanged += OnHomePropertyChanged;
             _vm.Sheet.PropertyChanged += OnSheetPropertyChanged;
@@ -249,7 +254,7 @@ public sealed partial class MainView : UserControl
             return HomePowerButton.IsEffectivelyVisible && HomePowerButton.Focus(NavigationMethod.Directional);
         }
 
-        return (ContentPane.IsEffectivelyVisible && Controls.PaneFocus.FocusFirst(ContentPane))
+        return (_contentPane?.IsEffectivelyVisible == true && Controls.PaneFocus.FocusFirst(_contentPane))
             || FocusRail(NavigationMethod.Directional);
     }
 
@@ -314,9 +319,9 @@ public sealed partial class MainView : UserControl
         // Out of the content pane the step back lands in the section menu, not on home; a sub-view of the
         // section closes first, as it always did.
         if (!_vm.SettingsStepsBack
-            && RailPane.IsEffectivelyVisible
+            && _railPane?.IsEffectivelyVisible == true
             && _topLevel?.FocusManager?.GetFocusedElement() is Visual inPane
-            && ContentPane.IsVisualAncestorOf(inPane)
+            && _contentPane?.IsVisualAncestorOf(inPane) == true
             && FocusRail(NavigationMethod.Directional))
         {
             return true;
@@ -345,7 +350,7 @@ public sealed partial class MainView : UserControl
         if (e.PropertyName is nameof(MainWindowViewModel.SettingsDetailOpen) && _vm?.SettingsDetailOpen == true
             && UiPlatform.WalksFocus)
         {
-            Dispatcher.UIThread.Post(() => Controls.PaneFocus.FocusFirst(ContentPane), DispatcherPriority.Loaded);
+            Dispatcher.UIThread.Post(() => Controls.PaneFocus.FocusFirst(_contentPane), DispatcherPriority.Loaded);
         }
 
         if (e.PropertyName is nameof(MainWindowViewModel.IsHome)
@@ -358,7 +363,13 @@ public sealed partial class MainView : UserControl
         // Текст из «О приложении» открывается с начала, а не с прокрутки раздела, откуда пришли.
         if (e.PropertyName is nameof(MainWindowViewModel.IsSettingsLegal) && _vm?.IsSettingsLegal == true)
         {
-            Dispatcher.UIThread.Post(() => ContentScroll.Offset = default, DispatcherPriority.Loaded);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_contentScroll is { } scroll)
+                {
+                    scroll.Offset = default;
+                }
+            }, DispatcherPriority.Loaded);
         }
     }
 
@@ -401,7 +412,12 @@ public sealed partial class MainView : UserControl
     // Puts the focus on the open section row.
     private bool FocusRail(NavigationMethod method)
     {
-        var rows = RailMenu.Children.OfType<Button>();
+        if (_railMenu is null)
+        {
+            return false;
+        }
+
+        var rows = _railMenu.Children.OfType<Button>();
         var target = rows.FirstOrDefault(b => b.Classes.Contains("active")) ?? rows.FirstOrDefault();
         return target?.Focus(method) == true;
     }
@@ -410,12 +426,12 @@ public sealed partial class MainView : UserControl
     // nothing in the pane leaves the remote in the menu (#201).
     private void OnRailKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || e.Key is not Key.Right || !ContentPane.IsEffectivelyVisible)
+        if (e.Handled || e.Key is not Key.Right || _contentPane?.IsEffectivelyVisible != true)
         {
             return;
         }
 
-        e.Handled = Controls.PaneFocus.FocusFirst(ContentPane);
+        e.Handled = Controls.PaneFocus.FocusFirst(_contentPane);
     }
 
     // A footer action takes its own bar off the screen; without this the focus falls out of the pane onto the
@@ -431,12 +447,12 @@ public sealed partial class MainView : UserControl
             () =>
             {
                 if (_topLevel?.FocusManager?.GetFocusedElement() is Visual focused
-                    && ContentPane.IsVisualAncestorOf(focused))
+                    && _contentPane?.IsVisualAncestorOf(focused) == true)
                 {
                     return;
                 }
 
-                Controls.PaneFocus.FocusFirst(ContentPane);
+                Controls.PaneFocus.FocusFirst(_contentPane);
             },
             DispatcherPriority.Loaded);
     }
@@ -597,19 +613,24 @@ public sealed partial class MainView : UserControl
     // Content -> rail. A control on the pane's left edge hands the focus back to the section menu.
     private void OnContentKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!e.Handled && e.Key is Key.Down or Key.Up)
+        if (sender is not Visual pane)
         {
-            e.Handled = MoveInTabOrder(ContentPane, e.Key is Key.Down);
             return;
         }
 
-        if (e.Handled || e.Key is not Key.Left || !RailPane.IsEffectivelyVisible)
+        if (!e.Handled && e.Key is Key.Down or Key.Up)
+        {
+            e.Handled = MoveInTabOrder(pane, e.Key is Key.Down);
+            return;
+        }
+
+        if (e.Handled || e.Key is not Key.Left || _railPane?.IsEffectivelyVisible != true)
         {
             return;
         }
 
         if (_topLevel?.FocusManager?.GetFocusedElement() is not Visual focused
-            || Controls.PaneFocus.HasNeighbour(ContentPane, focused, NavigationDirection.Left))
+            || Controls.PaneFocus.HasNeighbour(pane, focused, NavigationDirection.Left))
         {
             return;
         }
@@ -622,12 +643,30 @@ public sealed partial class MainView : UserControl
     // are set here rather than by visibility alone.
     private void ApplySettingsLayout()
     {
-        if (_vm is null)
+        if (_vm?.IsSettings != true)
         {
             return;
         }
 
-        var cols = SettingsBody.ColumnDefinitions;
+        if (_settingsBody is null)
+        {
+            var shell = BuildSettingsTemplate(SettingsHost, "SettingsShell");
+            _settingsBody = shell.FindControl<Grid>("SettingsBody")!;
+            _railPane = shell.FindControl<Border>("RailPane")!;
+            _railMenu = shell.FindControl<StackPanel>("RailMenu")!;
+            _contentPane = shell.FindControl<Border>("ContentPane")!;
+            SettingsHost.Content = shell;
+        }
+
+        if (_vm.ShowContent && _contentScroll is null && _contentPane is { } pane)
+        {
+            var detail = BuildSettingsTemplate(pane, "SettingsDetail");
+            _contentScroll = detail.FindControl<ScrollViewer>("ContentScroll")!;
+            _contentScroll.SizeChanged += OnContentSizeChanged;
+            pane.Child = detail;
+        }
+
+        var cols = _settingsBody.ColumnDefinitions;
         if (!_vm.IsCompact)
         {
             cols[0].MinWidth = 210;
@@ -655,5 +694,13 @@ public sealed partial class MainView : UserControl
             cols[2].MinWidth = 0;
             cols[2].Width = new GridLength(0);
         }
+    }
+
+    private static Control BuildSettingsTemplate(Control host, string key)
+    {
+        var template = (DataTemplate)host.Resources[key]!;
+        var content = TemplateContent.Load(template.Content)!;
+        NameScope.SetNameScope(content.Result, content.NameScope);
+        return content.Result;
     }
 }

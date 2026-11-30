@@ -90,6 +90,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private readonly AndroidUpdater _updater;
     private readonly ServerOffers _offers;
     private readonly object _loadGate = new();
+    private readonly object _startGate = new();
     // Null until the store has been read: the snapshot says "not loaded yet", not "no lists".
     private IReadOnlyList<RoutingListEntry>? _routingSummaries;
     private IReadOnlyDictionary<string, ConfigTransport> _transports = new Dictionary<string, ConfigTransport>(StringComparer.Ordinal);
@@ -123,7 +124,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     // Per-source download volume while a base is being fetched.
     private readonly ConcurrentDictionary<string, GeoDownload> _sourceProgress = new(StringComparer.Ordinal);
-    private Task? _initTask;
+    private readonly Lazy<Task> _loadTask;
+    private readonly Lazy<Task> _initTask;
     private Task? _geoFilesTask;
     private VpnBridge.Listener? _events;
     private readonly object _linkGate = new();
@@ -216,7 +218,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     /// <summary>
     /// The in-process agent instance.
     /// </summary>
-    public static AndroidAgentConnection? Current { get; private set; }
+    public static AndroidAgentConnection? Current => Instance.IsValueCreated ? Instance.Value : null;
+
+    private static readonly Lazy<AndroidAgentConnection> Instance = new(() => new());
+
+    internal static AndroidAgentConnection GetOrCreate() => Instance.Value;
 
     /// <summary>
     /// Latest snapshot pushed to the listeners.
@@ -235,7 +241,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     /// <summary>
     /// ctor
     /// </summary>
-    public AndroidAgentConnection()
+    private AndroidAgentConnection()
     {
         _configNames = new ConfigNameClaims(_configs);
         var dir = Application.Context.FilesDir?.AbsolutePath ?? ".";
@@ -265,8 +271,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 : Task.FromResult(new HelloReply(null, false)),
             askManual: (point, ct) => ServerHello.AskAsync(point,
                 (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct));
-        Current = this;
+        _loadTask = new(() => Task.Run(EnsureLoaded));
+        _initTask = new(() => Task.Run(InitAsync));
     }
+
+    internal Task PreloadAsync() => _loadTask.Value;
 
     // Whether the tunnel of a config is up now: the hello then goes inside it.
     private bool Carries(string config) =>
@@ -295,6 +304,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     }
 
     public void Start()
+    {
+        lock (_startGate)
+        {
+            StartCore();
+        }
+    }
+
+    private void StartCore()
     {
         if (_disposed)
         {
@@ -420,6 +437,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     private async Task<IpcAck> DispatchAsync(IpcCommand command)
     {
+        await PreloadAsync().ConfigureAwait(false);
         if (command.Op is IpcContract.OpListTransportProxies or IpcContract.OpGetTransportProxy
             or IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy
             or IpcContract.OpSelectTransportProxy or IpcContract.OpProbeTransportProxy or IpcContract.OpProbeTransportProxyDraft)
@@ -2043,11 +2061,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     }
 
     // Initializes the SQLite store and seeds default geo sources once.
-    private Task EnsureInitAsync() => _initTask ??= InitAsync();
+    private Task EnsureInitAsync() => _initTask.Value;
 
     private async Task InitAsync()
     {
-        EnsureLoaded();
+        await PreloadAsync().ConfigureAwait(false);
         await _log.InitializeAsync().ConfigureAwait(false);
         _ = Task.Run(PruneLogsAsync);
         _log.Info("agent", "android agent started");

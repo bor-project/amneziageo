@@ -105,9 +105,6 @@ internal static class TransportProxyWords
         }
     }
 
-    public static string RefreshFault(ProxyCatalogRefreshResult result) => string.Join(Environment.NewLine,
-        result.Failures.Select(one => Loc.Instance.Get("Proxies_RefreshSourceFailed", one.Config, Fault(one.Code))));
-
     public static T? Read<T>(IpcAck ack)
     {
         if (!ack.Ok)

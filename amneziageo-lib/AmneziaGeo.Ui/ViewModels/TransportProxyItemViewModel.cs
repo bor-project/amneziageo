@@ -12,7 +12,7 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
     public TransportProxySummary Summary { get; private set; }
     public ProxyReference Reference => Summary.Reference;
     public string Name => Summary.Name;
-    public string Address => TransportProxyWords.Address(Summary.Host, Summary.Port, Summary.Path);
+    public string Address => Summary.Missing && Summary.Host.Length == 0 ? Name : TransportProxyWords.Address(Summary.Host, Summary.Port, Summary.Path);
     public string Transport => TransportProxyPresentation.Transport(Summary.Transport, Summary.Http?.Method);
     public bool IsHttpGet => Summary.Transport == "http" && Summary.Http is { Version: 2, Method: "GET" };
     public bool Cdn => Summary.Cdn;
@@ -45,7 +45,8 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
     public string Source => Summary.Local ? Loc.Instance.Get("Proxies_Local")
         : Summary.Sources.Count > 0 ? string.Join(", ", Summary.Sources) : Loc.Instance.Get("Proxies_Server");
     public string Availability => TransportProxyWords.Availability(Summary.Availability, Summary.Missing);
-    public string Fault => Summary.Fault.Length > 0 && !Summary.Missing ? TransportProxyWords.Fault(Summary.Fault, Summary.Diagnostic) : string.Empty;
+    public string Fault => Summary.Missing ? Loc.Instance.Get("Proxies_Missing")
+        : Summary.Fault.Length > 0 ? TransportProxyWords.Fault(Summary.Fault, Summary.Diagnostic) : string.Empty;
     public string Scope => TransportProxyPresentation.Scope(Summary);
     public string ScopeTargets => TransportProxyPresentation.ScopeTargets(Summary);
     public string ActionText => Loc.Instance.Get(Summary.Local && !Summary.Missing ? "Proxies_Settings" : "Proxies_View");

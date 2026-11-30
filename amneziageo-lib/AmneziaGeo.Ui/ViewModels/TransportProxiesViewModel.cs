@@ -25,6 +25,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private int _contextGeneration;
     private CancellationTokenSource? _catalogueCancellation;
     private IReadOnlyList<TransportProxySummary> _catalogue = [];
+    private ProxyReference? _usedProxyReference;
     private readonly Dictionary<ProxyReference, ScopedProbe> _scopedProbes = [];
     private sealed record ScopedProbe(string Definition, string Target, TransportProxyProbeResult Result);
     public ActionSheetViewModel Sheet => _host.Sheet;
@@ -252,11 +253,34 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                 _scopedProbes.Remove(probeReference);
             }
         }
-        summaries = summaries.Select(WithScopedProbe).ToArray();
-        _configContext?.RefreshProxyCatalog(summaries);
-        var offered = summaries;
-        summaries = _configContext is { } context ? summaries.Where(one => context.AllowsProxy(one)
-            && TransportProxyWords.Verified(_scopedProbes.GetValueOrDefault(one.Reference)?.Result)).ToArray() : summaries;
+        var offered = summaries.Select(WithScopedProbe).ToArray();
+        _configContext?.RefreshProxyCatalog(offered);
+        if (Editor is { Reference: { } reference } editor)
+        {
+            editor.ApplySummary(offered.FirstOrDefault(one => one.Reference == reference));
+        }
+
+        ApplyRows(offered);
+    }
+
+    private void ApplyRows(IReadOnlyList<TransportProxySummary> summaries)
+    {
+        _usedProxyReference = _configContext?.UsedProxyReference;
+        if (_configContext is { } context)
+        {
+            var used = _usedProxyReference is { } reference
+                ? (context.RunningProxy?.Reference == reference
+                    ? TransportProxyPresentation.FindRunning(summaries, reference)
+                    : TransportProxyPresentation.FindExact(summaries, reference))
+                : null;
+            summaries = summaries.Where(one => one.Reference == used?.Reference || IsVerifiedFor(one, context))
+                .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context) : one).ToArray();
+            if (used is null && _usedProxyReference is { } missing)
+            {
+                summaries = [.. summaries, MissingProxy(missing, context.RunningProxy?.Front)];
+            }
+        }
+
         if (_prefs.ProxyCardOrder.Count > 0)
         {
             var positions = _prefs.ProxyCardOrder.Select((reference, index) => (reference, index))
@@ -294,11 +318,6 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             }
         }
 
-        if (Editor is { Reference: { } reference } editor)
-        {
-            editor.ApplySummary(offered.FirstOrDefault(one => one.Reference == reference));
-        }
-
         foreach (var row in Items)
         {
             row.ApplyUsage(_configs, summaries);
@@ -307,6 +326,37 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         RefreshSelection();
 
         RefreshSections();
+    }
+
+    private bool IsVerifiedFor(TransportProxySummary summary, ConfigTransportViewModel context) => context.AllowsProxy(summary)
+        && _scopedProbes.TryGetValue(summary.Reference, out var probe) && probe.Target == _targetIdentity
+        && probe.Definition == TransportProxyWords.Definition(summary) && TransportProxyWords.Verified(probe.Result);
+
+    private static TransportProxySummary MissingProxy(ProxyReference reference, RunningProxyFront? front) =>
+        new(reference, front?.Name ?? reference.Id, front?.Transport ?? string.Empty, front?.Host ?? string.Empty,
+            front?.Port ?? 0, front?.Path ?? string.Empty, front?.Local == true, front is null ? [] : [front.Source],
+            TransportProxyAvailability.Unavailable, "proxy-missing", Missing: true, Http: front?.Http, Quic: front?.Quic,
+            UseCertificate: front?.UseCertificate ?? true);
+
+    private TransportProxySummary DescribeUsedProxy(TransportProxySummary summary, ConfigTransportViewModel context)
+    {
+        if (summary.Missing || summary.Fault == "proxy-platform-unsupported")
+        {
+            return summary;
+        }
+
+        if (!context.AllowsProxy(summary))
+        {
+            return summary with { Availability = TransportProxyAvailability.Unavailable, Fault = "proxy-target-denied", Diagnostic = null };
+        }
+
+        if (!_scopedProbes.ContainsKey(summary.Reference))
+        {
+            return summary with { Availability = TransportProxyAvailability.Unknown, Fault = string.Empty, Diagnostic = null, Checked = null };
+        }
+
+        return summary is { Availability: not TransportProxyAvailability.Available, Fault.Length: 0 }
+            ? summary with { Fault = "proxy-unavailable" } : summary;
     }
 
     [RelayCommand]
@@ -346,7 +396,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task Refresh()
     {
-        if (!CanRefresh)
+        if (!CanRefresh || _configContext is not { } context)
         {
             return;
         }
@@ -354,11 +404,12 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         _catalogueCancellation = cancellation;
         var generation = _contextGeneration;
+        var config = ConfigurationName;
         IsRefreshing = true;
         CatalogueError = string.Empty;
         try
         {
-            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpAskServers, [ConfigurationName])).WaitAsync(cancellation.Token);
+            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpAskServers, [config])).WaitAsync(cancellation.Token);
             if (generation != _contextGeneration || cancellation.IsCancellationRequested)
             {
                 return;
@@ -372,22 +423,21 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             {
                 _scopedProbes.Clear();
                 Apply(result.Items);
-                CatalogueError = TransportProxyWords.RefreshFault(result);
+                foreach (var failure in result.Failures)
+                {
+                    context.LogProxyRefreshFailure(failure.Config, failure.Code);
+                }
             }
             else
             {
-                await LoadAsync();
-                if (generation == _contextGeneration)
-                {
-                    CatalogueError = TransportProxyWords.Fault(ack.Message);
-                }
+                context.LogProxyRefreshFailure(config, ack.Message);
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             if (generation == _contextGeneration)
             {
-                CatalogueError = Loc.Instance.Get("Proxies_RequestFailed");
+                context.LogProxyRefreshFailure(config, "hello-timeout");
             }
         }
         catch (Exception ex)
@@ -395,7 +445,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             System.Diagnostics.Trace.TraceError("{0}", ex);
             if (generation == _contextGeneration)
             {
-                CatalogueError = Loc.Instance.Get("Proxies_RequestFailed");
+                context.LogProxyRefreshFailure(config, "hello-refresh-failed");
             }
         }
         finally
@@ -599,6 +649,10 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         {
             RefreshSelection();
         }
+        if (e.PropertyName == nameof(ConfigTransportViewModel.UsedProxyReference) && _usedProxyReference != _configContext?.UsedProxyReference)
+        {
+            ApplyRows(_catalogue.Select(WithScopedProbe).ToArray());
+        }
         if (_configContext is { } context && _targetIdentity != context.ProxyTargetIdentity)
         {
             _targetIdentity = context.ProxyTargetIdentity;
@@ -610,12 +664,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
     private void SelectProxy(TransportProxyItemViewModel item, bool enabled)
     {
-        if (_configContext is { } context && Items.Contains(item) && context.AllowsProxy(item.Summary)
-            && _scopedProbes.TryGetValue(item.Reference, out var probe) && probe.Target == _targetIdentity
-            && probe.Definition == TransportProxyWords.Definition(item.Summary) && TransportProxyWords.Verified(probe.Result))
+        if (_configContext is { } context && Items.Contains(item))
         {
-            context.SelectFromPicker(item.Summary, enabled);
-            context.ApplySelectedProxyCheck(item.Summary, probe.Result);
+            if (!enabled && context.SelectedProxyChoice?.Reference == item.Reference)
+            {
+                context.SelectFromPicker(item.Summary, false);
+            }
+            else if (enabled && IsVerifiedFor(item.Summary, context))
+            {
+                context.SelectFromPicker(item.Summary, true);
+                context.ApplySelectedProxyCheck(item.Summary, _scopedProbes[item.Reference].Result);
+            }
         }
 
         RefreshSelection();
@@ -626,7 +685,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         foreach (var row in Items)
         {
             row.ApplySelection(_configContext?.SelectedProxyChoice?.Reference, true,
-                _configContext?.AllowsProxy(row.Summary) == true);
+                _configContext is { } context && IsVerifiedFor(row.Summary, context));
         }
     }
 

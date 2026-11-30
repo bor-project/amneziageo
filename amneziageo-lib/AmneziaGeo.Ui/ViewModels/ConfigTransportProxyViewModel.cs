@@ -127,6 +127,8 @@ internal sealed partial class ConfigTransportViewModel
             ? Loc.Instance.Get("Proxies_TargetDenied") : string.Empty;
     public bool CanViewSelectedProxy => SelectedSummary is { Missing: false };
     public bool ShowRunningProxy => _proxyIsRunning;
+    public RunningTransportProxy? RunningProxy => _proxyIsRunning ? _runningProxy : null;
+    public ProxyReference? UsedProxyReference => RunningProxy?.Reference ?? (SelectedProxyEnabled ? SelectedProxyChoice?.Reference : null);
     public bool RunningProxyIsHttpGet => _runningProxy?.Front is { Transport: "http", Http: { Version: 2, Method: "GET" } };
     public string RunningProxyDetails => TransportProxyPresentation.Running(_proxySummaries, _runningProxy);
     public bool CanViewRunningProxy => _proxyIsRunning && TransportProxyPresentation.FindRunning(_proxySummaries, _runningProxy?.Reference) is { Missing: false };
@@ -166,7 +168,8 @@ internal sealed partial class ConfigTransportViewModel
             nameof(SelectedProxyTargets), nameof(SelectedProxyAvailability), nameof(SelectedProxyAvailable), nameof(SelectedProxyFault),
             nameof(CanViewSelectedProxy), nameof(SelectedProxyIsHttpGet), nameof(ShowRunningProxy), nameof(RunningProxyDetails),
             nameof(RunningProxyIsHttpGet), nameof(CanViewRunningProxy), nameof(SelectedProxyProvider), nameof(SelectedProxyAddress),
-            nameof(SelectedProxyProtocol), nameof(SelectedProxyCdn), nameof(SelectedProxyEnabled), nameof(CanEnableSelectedProxy) })
+            nameof(SelectedProxyProtocol), nameof(SelectedProxyCdn), nameof(SelectedProxyEnabled), nameof(CanEnableSelectedProxy),
+            nameof(UsedProxyReference) })
         {
             OnPropertyChanged(name);
         }

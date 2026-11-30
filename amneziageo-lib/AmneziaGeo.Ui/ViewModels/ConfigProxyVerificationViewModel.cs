@@ -137,11 +137,14 @@ internal sealed partial class ConfigTransportViewModel
         if (!TransportProxyWords.Verified(result))
         {
             var id = reference?.Id ?? "draft";
-            _ = WriteProxyCheckLogAsync($"Proxy configuration check ({id}): {TransportProxyWords.Fault(result.Fault, result.Diagnostic)}");
+            _ = WriteProxyLogAsync($"Proxy configuration check ({id}): {TransportProxyWords.Fault(result.Fault, result.Diagnostic)}");
         }
     }
 
-    private async Task WriteProxyCheckLogAsync(string message)
+    public void LogProxyRefreshFailure(string config, string code) =>
+        _ = WriteProxyLogAsync($"Proxy catalog refresh ({config}): {TransportProxyWords.Fault(code)}");
+
+    private async Task WriteProxyLogAsync(string message)
     {
         try
         {

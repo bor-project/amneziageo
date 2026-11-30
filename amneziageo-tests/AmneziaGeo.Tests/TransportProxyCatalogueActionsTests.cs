@@ -39,7 +39,7 @@ public sealed class TransportProxyCatalogueActionsTests
     }
 
     [Fact]
-    public async Task FailedAndUnconfirmedChecksHideEvenGloballyAvailableProxies()
+    public async Task FailedChecksHideAlternativesAndExplainTheEnabledProxy()
     {
         var unknown = First with { Id = "unknown" };
         var summaries = new[] { Summary(First) with { Anonymous = true }, Summary(Second), Summary(unknown) }
@@ -63,16 +63,48 @@ public sealed class TransportProxyCatalogueActionsTests
         await CurrentChecks(catalog).ConfigureAwait(false);
         catalog.Apply(Snapshot(summaries));
 
-        var approved = Assert.Single(catalog.Items);
-        Assert.Equal(First, approved.Reference);
+        Assert.Equal([First, Second], catalog.Items.Select(one => one.Reference));
+        var approved = catalog.Items[0];
         Assert.True(approved.Available);
         Assert.NotNull(approved.Summary.Checked);
+        var used = catalog.Items[1];
+        Assert.True(used.Unavailable);
+        Assert.Equal(TransportProxyWords.Fault("proxy-auth"), used.Fault);
         Assert.Empty(catalog.CatalogueError);
         Assert.Equal(Second, context.SelectedProxyChoice?.Reference);
         Assert.True(context.SelectedProxyEnabled);
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpSelectTransportProxy or IpcContract.OpSetConnection);
         Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient
             && one.Args[0].Contains(TransportProxyWords.Fault("proxy-auth"), StringComparison.Ordinal));
+
+        used.ToggleSelectedCommand.Execute(null);
+        Assert.False(context.SelectedProxyEnabled);
+        Assert.Equal(First, Assert.Single(catalog.Items).Reference);
+    }
+
+    [Fact]
+    public async Task AFailedRunningProxyStaysVisibleUntilTheSessionStops()
+    {
+        var agent = new Agent
+        {
+            Summaries = [Summary(First), Summary(Second)],
+            Probe = command => Task.FromResult(Reference(command) == First
+                ? new IpcAck(false, "proxy-target-denied") : Reply(new TransportProxyProbeResult(TransportProxyAvailability.Available))),
+        };
+        var context = Settings(agent);
+        context.ApplyProxyCatalog(agent.Summaries, Second, true, false);
+        context.ApplyRunningProxy(new RunningTransportProxy(First, "vpn.example", 51820), true);
+        var catalog = Catalogue(agent, context);
+
+        await CurrentChecks(catalog).ConfigureAwait(false);
+
+        Assert.Equal([First, Second], catalog.Items.Select(one => one.Reference));
+        Assert.Equal(TransportProxyWords.Fault("proxy-target-denied"), catalog.Items[0].Fault);
+        Assert.False(catalog.Items[0].SelectionEnabled);
+        Assert.Empty(catalog.Items[1].Fault);
+
+        context.ApplyRunningProxy(null, false);
+        Assert.Equal(Second, Assert.Single(catalog.Items).Reference);
     }
 
     [Fact]
@@ -237,7 +269,10 @@ public sealed class TransportProxyCatalogueActionsTests
         Assert.True(context.SelectedProxyEnabled);
         Assert.Equal("1380", context.Mtu);
         Assert.True(context.IsDirty);
-        Assert.Empty(host.Proxies.Items);
+        var used = Assert.Single(host.Proxies.Items);
+        Assert.Equal(Second, used.Reference);
+        Assert.False(used.Available);
+        Assert.Empty(used.Fault);
         pending.SetResult(Reply(new TransportProxyProbeResult(TransportProxyAvailability.Available)));
         await CurrentChecks(host.Proxies).ConfigureAwait(false);
 
@@ -342,7 +377,8 @@ public sealed class TransportProxyCatalogueActionsTests
         Assert.Single(catalog.Items);
         Assert.Equal(First, context.SelectedProxyChoice?.Reference);
         Assert.True(context.SelectedProxyEnabled);
-        Assert.NotEmpty(catalog.CatalogueError);
+        Assert.Empty(catalog.CatalogueError);
+        Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient && one.Args[0].Contains("(vpn)", StringComparison.Ordinal));
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpRefreshSubscription or IpcContract.OpSelectTransportProxy);
     }
 
@@ -388,7 +424,7 @@ public sealed class TransportProxyCatalogueActionsTests
     }
 
     [Fact]
-    public async Task PartialRefreshAppliesFreshItemsAndShowsTheFailedSourceWithoutChangingTheDraft()
+    public async Task PartialRefreshAppliesFreshItemsAndLogsTheFailedSourceWithoutChangingTheDraft()
     {
         var result = new ProxyCatalogRefreshResult([Summary(First), Summary(Second)],
             [new ProxyCatalogRefreshFailure("other-profile", "hello-auth")]);
@@ -407,8 +443,10 @@ public sealed class TransportProxyCatalogueActionsTests
         await CurrentChecks(catalog).ConfigureAwait(false);
 
         Assert.Equal(2, catalog.Items.Count);
-        Assert.Contains("other-profile", catalog.CatalogueError);
-        Assert.DoesNotContain("hello-auth", catalog.CatalogueError);
+        Assert.Empty(catalog.CatalogueError);
+        Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient
+            && one.Args[0].Contains("(other-profile)", StringComparison.Ordinal)
+            && one.Args[0].Contains(TransportProxyWords.Fault("hello-auth"), StringComparison.Ordinal));
         Assert.Equal(First, context.SelectedProxyChoice?.Reference);
         Assert.True(context.SelectedProxyEnabled);
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpRefreshSubscription or IpcContract.OpSelectTransportProxy);
@@ -425,7 +463,8 @@ public sealed class TransportProxyCatalogueActionsTests
         await CurrentChecks(catalog).ConfigureAwait(false);
 
         Assert.Equal(First, Assert.Single(catalog.Items).Reference);
-        Assert.NotEmpty(catalog.CatalogueError);
+        Assert.Empty(catalog.CatalogueError);
+        Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient && one.Args[0].Contains("(vpn)", StringComparison.Ordinal));
     }
 
     private static ConfigTransportViewModel Settings(Agent agent, string name = "vpn", string endpoint = "vpn.example:51820")

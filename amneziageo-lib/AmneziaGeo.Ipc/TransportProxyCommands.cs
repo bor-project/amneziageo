@@ -73,22 +73,21 @@ public static class TransportProxyCommands
                         args.Count == 2 || args[2] == "on").ConfigureAwait(false);
                     return new IpcAck(true, "");
 
+                case IpcContract.OpProbeTransportProxy when args.Count == 5 && args[1].Length == 0:
+                    var draftCandidate = await catalog.ResolveImportedCandidateAsync(Reference(args[0]),
+                        Destination(args[2], args[3]), args[4], ct).ConfigureAwait(false);
+                    return Reply(await ProbeCandidateAsync(draftCandidate, store, ct, probe, probeTarget).ConfigureAwait(false));
+
                 case IpcContract.OpProbeTransportProxy when args.Count is 2 or 4:
                     var candidate = await catalog.ResolveCandidateAsync(args[1], Reference(args[0]), ct, args.Count == 4 ? Destination(args[2], args[3]) : null).ConfigureAwait(false);
-                    return Reply(await (probeTarget is not null ? probeTarget(candidate, ct)
-                        : candidate.Record.Proxy.Transport == "quic" && probe is not null ? probe(candidate.Record, ct)
-                        : TransportProxyProbes.CheckAsync(candidate.Record, ct,
-                            target: new ProxyDestination(candidate.TargetHost, candidate.TargetPort))).ConfigureAwait(false));
+                    return Reply(await ProbeCandidateAsync(candidate, store, ct, probe, probeTarget).ConfigureAwait(false));
 
                 case IpcContract.OpProbeTransportProxyDraft when args.Count is 3 or 5:
                     var proposed = JsonSerializer.Deserialize<OfferedProxy>(args[2], IpcJson.Options)
                         ?? throw new TransportProxyFault("bad-proxy");
                     var resolved = await catalog.ResolveDraftAsync(args[0], args[1].Length == 0 ? null : args[1], proposed, ct,
                         args.Count == 5 ? Destination(args[3], args[4]) : null).ConfigureAwait(false);
-                    return Reply(await (probeTarget is not null ? probeTarget(resolved, ct)
-                        : resolved.Record.Proxy.Transport == "quic" && probe is not null ? probe(resolved.Record, ct)
-                        : TransportProxyProbes.CheckAsync(resolved.Record, ct,
-                            target: new ProxyDestination(resolved.TargetHost, resolved.TargetPort))).ConfigureAwait(false));
+                    return Reply(await ProbeCandidateAsync(resolved, store, ct, probe, probeTarget).ConfigureAwait(false));
 
                 case IpcContract.OpProbeTransportProxy when args.Count == 1:
                     return Reply(await catalog.ProbeAsync(Reference(args[0]), probe ?? (async (record, token) =>
@@ -107,6 +106,25 @@ public static class TransportProxyCommands
         {
             return new IpcAck(false, "bad-proxy");
         }
+    }
+
+    private static async Task<TransportProxyProbeResult> ProbeCandidateAsync(ResolvedTransportProxy candidate, IStateStore store, CancellationToken ct,
+        Func<CatalogTransportProxy, CancellationToken, Task<TransportProxyProbeResult>>? probe,
+        Func<ResolvedTransportProxy, CancellationToken, Task<TransportProxyProbeResult>>? probeTarget)
+    {
+        if (probeTarget is not null)
+        {
+            return await probeTarget(candidate, ct).ConfigureAwait(false);
+        }
+        if (candidate.Record.Proxy.Transport == "quic" && probe is not null)
+        {
+            return await probe(candidate.Record, ct).ConfigureAwait(false);
+        }
+
+        var legacyConfig = candidate.Record.LegacyOffered
+            ? await store.GetConfigTextAsync(candidate.Record.LegacyPublisher, ct).ConfigureAwait(false) : null;
+        return await TransportProxyProbes.CheckAsync(candidate.Record, ct, legacyConfig: legacyConfig,
+            target: new ProxyDestination(candidate.TargetHost, candidate.TargetPort)).ConfigureAwait(false);
     }
 
     private static ProxyDestination Destination(string host, string port)

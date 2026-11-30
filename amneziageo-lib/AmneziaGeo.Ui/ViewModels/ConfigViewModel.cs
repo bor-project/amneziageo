@@ -1271,6 +1271,7 @@ internal partial class ConfigViewModel : ViewModelBase
         ConfigTransport.ServerListsOnly = item?.ServerListsOnly ?? false;
         ConfigTransport.ServerOurs = item?.ServerOurs ?? false;
         SeedProxyChoice(ConfigTransport);
+        ConfigTransport.StartSelectedProxyChecks();
         RefreshEditBar();
     }
 
@@ -1353,6 +1354,7 @@ internal partial class ConfigViewModel : ViewModelBase
             oldValue.ProxyListRequested -= OpenConfigProxyList;
             oldValue.ProbeChanged -= OnEditScopeDirty;
             oldValue.CancelProbe();
+            oldValue.StopSelectedProxyChecks();
         }
 
         if (newValue is not null)

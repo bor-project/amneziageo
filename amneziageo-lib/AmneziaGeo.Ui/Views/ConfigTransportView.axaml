@@ -32,13 +32,12 @@
       <Grid RowDefinitions="Auto,Auto" HorizontalAlignment="Stretch">
         <StackPanel Spacing="7" Margin="0,4,0,10">
           <TextBlock Text="{Binding SelectedProxyAddress}" FontSize="13" TextWrapping="Wrap"
-                     MinHeight="18" LineHeight="18" MaxLines="2" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding SelectedProxyFault}" Classes="fieldwarn" TextWrapping="Wrap" FontSize="12"
-                     IsVisible="{Binding SelectedProxyFault, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                     MinHeight="18" LineHeight="18" MaxLines="2" VerticalAlignment="Center"
+                     IsVisible="{Binding SelectedProxyAddress, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
         </StackPanel>
         <Border Grid.Row="1" Classes="cardfoot" BorderThickness="0" CornerRadius="0" Padding="0,0,0,8">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <controls:TagStrip Spacing="6" RowSpacing="6" IsVisible="{Binding HasSelectedProxy}">
+            <controls:TagStrip Spacing="6" RowSpacing="6" IsVisible="{Binding ShowSelectedProxy}">
               <Border Classes="cardchip cardtag" ToolTip.Tip="{Binding SelectedProxyProvider}">
                 <TextBlock Text="{Binding SelectedProxyProvider}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
               </Border>

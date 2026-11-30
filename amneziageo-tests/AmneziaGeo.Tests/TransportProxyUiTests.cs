@@ -397,7 +397,7 @@ public sealed class TransportProxyUiTests
     public async Task AvailabilityProbeCompletesWithoutReplacingTheEditor()
     {
         var pending = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var agent = new Agent { ProbeReply = pending.Task, Summaries = [Summary(First)] };
+        var agent = new Agent { Summaries = [Summary(First)] };
         var catalog = new MainWindowViewModel(agent, new UiPreferences(persist: false)).Proxies;
         catalog.Apply(Snapshot([Summary(First)]));
         await catalog.OpenCardCommand.ExecuteAsync(catalog.Items[0]).ConfigureAwait(false);
@@ -405,6 +405,7 @@ public sealed class TransportProxyUiTests
         catalog.OpenForConfiguration(Settings(agent));
         await catalog.OpenCardCommand.ExecuteAsync(catalog.Items[0]).ConfigureAwait(false);
         editor = catalog.Editor;
+        agent.ProbeReply = pending.Task;
         var probe = catalog.ProbeCommand.ExecuteAsync(null);
         Assert.True(catalog.IsProbing);
         Assert.Same(editor, catalog.Editor);
@@ -501,7 +502,7 @@ public sealed class TransportProxyUiTests
         Assert.True(editor.ConnectionChanged);
     }
 
-    private static ConfigTransportViewModel Settings(Agent agent) => new(agent, "vpn", false, 1420, false);
+    private static ConfigTransportViewModel Settings(Agent agent) => new(agent, "vpn", false, 1420, false, endpoint: "vpn.example:51820");
 
     [Fact]
     public async Task ALocalRestrictionRequiresValidTargetsAndTravelsInTheSavedDefinition()
@@ -1086,7 +1087,7 @@ public sealed class TransportProxyUiTests
         public bool RejectSave { get; init; }
         public bool RejectSelection { get; init; }
         public Task<IpcAck>? SelectionReply { get; set; }
-        public Task<IpcAck>? ProbeReply { get; init; }
+        public Task<IpcAck>? ProbeReply { get; set; }
         public event Action? Connected { add { } remove { } }
         public event Action? Disconnected { add { } remove { } }
         public event Action<StatusSnapshot>? SnapshotReceived { add { } remove { } }

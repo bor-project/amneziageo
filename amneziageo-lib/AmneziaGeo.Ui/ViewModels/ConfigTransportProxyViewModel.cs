@@ -26,13 +26,16 @@ internal sealed partial class ConfigTransportViewModel
     public event Action<ConfigTransportViewModel>? ProxyListRequested;
     public ProxyDestination? ProxyDestination => _draftProxyTarget ?? (ProxyTargetRules.NormalizeHost(ConfigServices.Host("[Peer]\nEndpoint = " + _endpoint)) is { } host
         ? new ProxyDestination(host, ConfigServices.EndpointPort("[Peer]\nEndpoint = " + _endpoint)) : null);
-    public string ProxyTargetIdentity => $"{_draftProxyTarget?.Host}:{_draftProxyTarget?.Port}|{_draftProxyServerKey}|{_endpoint}";
+    public string ProxyTargetIdentity => $"{ConfigName}|{_draftProxyTarget?.Host}:{_draftProxyTarget?.Port}|{_draftProxyServerKey}|{_endpoint}";
     public string SelectedProxyProvider => SelectedSummary is { } summary ? TransportProxyPresentation.Source(summary.Local, summary.Sources) : string.Empty;
-    public string SelectedProxyAddress => SelectedSummary is { } summary ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path) : Loc.Instance.Get("Proxies_NotSelected");
+    public string SelectedProxyAddress => ShowSelectedProxy && SelectedSummary is { } summary
+        ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
+        : HasSelectedProxy ? string.Empty : Loc.Instance.Get("Proxies_NotSelected");
     public string SelectedProxyProtocol => SelectedSummary is { } summary ? TransportProxyPresentation.Transport(summary.Transport, summary.Http?.Method) : string.Empty;
     public bool SelectedProxyCdn => SelectedSummary?.Cdn == true;
     public bool CanEnableSelectedProxy => HasSelectedProxy && (_selectedProxyEnabled
-        || SelectedSummary is { Missing: false } summary && ProxyCompatible(summary));
+        || SelectedSummary is { Missing: false } summary && ProxyCompatible(summary)
+        && (!_checkSelectedProxy || ShowSelectedProxy));
     public bool SelectedProxyEnabled
     {
         get => HasSelectedProxy && _selectedProxyEnabled;
@@ -158,7 +161,8 @@ internal sealed partial class ConfigTransportViewModel
 
     private void RefreshProxyDetails()
     {
-        foreach (var name in new[] { nameof(HasSelectedProxy), nameof(SelectedProxyDetails), nameof(SelectedProxyScope),
+        UpdateSelectedProxyCheck();
+        foreach (var name in new[] { nameof(HasSelectedProxy), nameof(ShowSelectedProxy), nameof(SelectedProxyDetails), nameof(SelectedProxyScope),
             nameof(SelectedProxyTargets), nameof(SelectedProxyAvailability), nameof(SelectedProxyAvailable), nameof(SelectedProxyFault),
             nameof(CanViewSelectedProxy), nameof(SelectedProxyIsHttpGet), nameof(ShowRunningProxy), nameof(RunningProxyDetails),
             nameof(RunningProxyIsHttpGet), nameof(CanViewRunningProxy), nameof(SelectedProxyProvider), nameof(SelectedProxyAddress),

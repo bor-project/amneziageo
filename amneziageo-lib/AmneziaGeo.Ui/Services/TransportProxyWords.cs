@@ -10,6 +10,19 @@ internal static class TransportProxyWords
     public static string Address(string host, int port, string path) =>
         $"{(host.Contains(':') ? $"[{host}]" : host)}:{port}/{path.TrimStart('/')}";
 
+    public static string Definition(TransportProxySummary summary) => summary.DefinitionStamp.Length > 0
+        ? summary.DefinitionStamp
+        : JsonSerializer.Serialize(summary with
+        {
+            Availability = TransportProxyAvailability.Unknown,
+            Fault = string.Empty,
+            Checked = null,
+            Diagnostic = null,
+        }, IpcJson.Options);
+
+    public static bool Verified(TransportProxyProbeResult? result) =>
+        result is { Availability: TransportProxyAvailability.Available, Fault.Length: 0 };
+
     public static string Availability(TransportProxyAvailability availability, bool missing = false) =>
         Loc.Instance.Get(missing ? "Proxies_Missing" : availability switch
         {

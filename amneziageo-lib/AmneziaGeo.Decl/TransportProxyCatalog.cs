@@ -274,6 +274,23 @@ public sealed class TransportProxyCatalog
     }
 
     /// <summary>
+    /// Resolves a proxy for an imported configuration.
+    /// </summary>
+    public async Task<ResolvedTransportProxy> ResolveImportedCandidateAsync(ProxyReference reference, ProxyDestination target,
+        string serverKey, CancellationToken ct = default)
+    {
+        var key = new byte[32];
+        if (!Convert.TryFromBase64String(serverKey, key, out var length) || length != key.Length)
+        {
+            throw new TransportProxyFault("bad-endpoint");
+        }
+
+        var context = await ContextAsync(ct).ConfigureAwait(false);
+        var endpoint = new Context(new ServiceTarget(target.Host, target.Port, string.Empty, serverKey), target.Port);
+        return await ResolveReferenceAsync(string.Empty, reference, endpoint, context, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Validates a local draft against its configuration.
     /// </summary>
     public async Task<ResolvedTransportProxy> ResolveDraftAsync(string config, string? id, OfferedProxy draft, CancellationToken ct = default, ProxyDestination? target = null)
@@ -436,7 +453,8 @@ public sealed class TransportProxyCatalog
                 continue;
             }
 
-            var probe = _probes.TryGetValue(record.Reference, out var remembered) && remembered.Stamp == Stamp(record)
+            var recordStamp = Stamp(record);
+            var probe = _probes.TryGetValue(record.Reference, out var remembered) && remembered.Stamp == recordStamp
                 ? remembered.Result : new TransportProxyProbeResult(TransportProxyAvailability.Unknown);
             var invalid = DefinitionFault(record);
             if (invalid.Length == 0 && !ProxyTransportModes.RuntimeSupported(record.Proxy, _fullRuntime))
@@ -451,6 +469,9 @@ public sealed class TransportProxyCatalog
             var compatible = context.Where(pair => Choose(group, pair.Key) is { } forConfig
                 && DefinitionFault(forConfig.Record).Length == 0 && ProxyTransportModes.RuntimeSupported(forConfig.Record.Proxy, _fullRuntime)
                 && TargetFault(forConfig.Record, pair.Value) is null).Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
+            var definitionStamp = group.Count() == 1 ? recordStamp : Convert.ToHexString(SHA256.HashData(
+                JsonSerializer.SerializeToUtf8Bytes(group.OrderBy(one => one.Publisher, StringComparer.Ordinal)
+                    .ThenBy(one => one.Record.Proxy.Updated).Select(one => new { one.Publisher, Stamp = Stamp(one.Record) }), Json)));
             summaries.Add(new TransportProxySummary(record.Reference, definition.Name, definition.Transport, definition.Host,
                 definition.Port, record.Legacy ? "" : definition.Path, record.Local,
                 [.. group.Select(one => one.Origin).Where(origin => origin.Length > 0).Distinct(StringComparer.Ordinal)],
@@ -462,7 +483,7 @@ public sealed class TransportProxyCatalog
                     .Where(one => UpgradedRunning(state, candidates, one, "")?.Record.Reference == record.Reference)],
                 Http: definition.Http, Quic: definition.Quic, UseCertificate: ProxyTransportModes.UsesCertificate(definition),
                 OwnerConfig: record.OwnerConfig, Scope: definition.Scope, Anonymous: definition.Anonymous, Cdn: definition.Cdn,
-                Tls: definition.Tls, HasToken: definition.Auth.Credential.Length > 0, DefinitionStamp: Stamp(record), Diagnostic: probe.Diagnostic));
+                Tls: definition.Tls, HasToken: definition.Auth.Credential.Length > 0, DefinitionStamp: definitionStamp, Diagnostic: probe.Diagnostic));
         }
 
         foreach (var reference in state.Selections.Where(one => context.ContainsKey(one.Config)).Select(one => one.Reference).OfType<ProxyReference>().Distinct()

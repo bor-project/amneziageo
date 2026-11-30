@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Globalization;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
@@ -21,7 +20,6 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private string? _returnConfig;
     private ConfigTransportViewModel? _configContext;
     private string _targetIdentity = string.Empty;
-    private string? _storedEndpoint;
     private int _contextGeneration;
     private CancellationTokenSource? _catalogueCancellation;
     private IReadOnlyList<TransportProxySummary> _catalogue = [];
@@ -32,8 +30,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     public bool CanAdd => _configContext is not null && ConfigurationName.Length > 0 && !IsRefreshing && !IsCheckingAll;
     public bool IsScoped => _configContext is not null;
     public bool IsCompact => PaneWidth > 0 && PaneWidth < UiLayout.CompactWidth;
-    public bool CanRefresh => IsCatalogue && IsScoped && ConfigurationName.Length > 0 && !IsCatalogueLoading && !IsRefreshing && !IsCheckingAll;
-    public bool CanCheckAll => CanRefresh && Items.Any(one => _configContext?.AllowsProxy(one.Summary) == true);
+    private bool CatalogueIdle => IsCatalogue && IsScoped && !IsCatalogueLoading && !IsRefreshing && !IsCheckingAll && !IsProbing;
+    public bool CanRefresh => CatalogueIdle && ConfigurationName.Length > 0;
+    public bool CanCheckAll => CatalogueIdle && _configContext is { CanCheckProxyDestination: true } context && _catalogue.Any(context.AllowsProxy);
     [ObservableProperty]
     private bool _isRefreshing;
     [ObservableProperty]
@@ -56,7 +55,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     public bool CanSave => Editor is { Editable: true, IsVerified: true } && !IsSaving;
     public bool CanDelete => Editor is { Editable: true, IsNew: false };
     public bool CanProbe => Editor is not null && ConfigurationName.Length > 0 && !IsProbing && !IsRefreshing && !IsCheckingAll;
-    public bool IsEmpty => IsCatalogue && !IsCatalogueLoading && CatalogueError.Length == 0 && Items.Count == 0;
+    public bool IsEmpty => IsCatalogue && !IsCatalogueLoading && !IsCheckingAll && CatalogueError.Length == 0 && Items.Count == 0;
     public int CatalogColumns => IsCompact ? 1 : 2;
 
     [ObservableProperty]
@@ -107,9 +106,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     }
     partial void OnIsLoadingChanged(bool value) => RefreshSections();
     partial void OnIsSavingChanged(bool value) => RefreshEditBar();
-    partial void OnIsProbingChanged(bool value) => OnPropertyChanged(nameof(CanProbe));
+    partial void OnIsProbingChanged(bool value) => RefreshActions();
     partial void OnIsRefreshingChanged(bool value) => RefreshActions();
-    partial void OnIsCheckingAllChanged(bool value) => RefreshActions();
+    partial void OnIsCheckingAllChanged(bool value) => RefreshSections();
 
     partial void OnEditorChanged(TransportProxyEditorViewModel? oldValue, TransportProxyEditorViewModel? newValue)
     {
@@ -182,8 +181,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
     private void CancelCatalogueOperation()
     {
-        _catalogueCancellation?.Cancel();
+        var cancellation = _catalogueCancellation;
         _catalogueCancellation = null;
+        cancellation?.Cancel();
         IsRefreshing = false;
         IsCheckingAll = false;
         IsProbing = false;
@@ -220,26 +220,21 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
     public void Apply(StatusSnapshot snapshot)
     {
-        if (_configContext is { } context)
-        {
-            var endpoint = snapshot.Configs.FirstOrDefault(one => one.Name == context.ConfigName)?.Endpoint;
-            if (_storedEndpoint is not null && _storedEndpoint != endpoint)
-            {
-                Editor?.InvalidateVerification();
-                InvalidateProbeScope();
-            }
-            _storedEndpoint = endpoint;
-        }
         _configs = snapshot.Configs;
         if (snapshot.TransportProxies is { } summaries)
         {
             Apply(summaries);
         }
-
-        foreach (var row in Items)
+        else
         {
-            row.ApplyUsage(_configs, Items.Select(one => one.Summary).ToArray());
+            var visible = Items.Select(one => one.Summary).ToArray();
+            foreach (var row in Items)
+            {
+                row.ApplyUsage(_configs, visible);
+            }
         }
+
+        _ = CheckPendingAsync();
     }
 
     private void Apply(IReadOnlyList<TransportProxySummary> summaries)
@@ -247,8 +242,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         _catalogue = summaries;
         foreach (var probeReference in _scopedProbes.Keys.ToArray())
         {
-            if (!summaries.Any(one => one.Reference == probeReference && !one.Missing
-                && Definition(one) == _scopedProbes[probeReference].Definition && _scopedProbes[probeReference].Target == _targetIdentity))
+            if (!summaries.Any(one => one.Reference == probeReference && _configContext?.AllowsProxy(one) == true
+                && TransportProxyWords.Definition(one) == _scopedProbes[probeReference].Definition && _scopedProbes[probeReference].Target == _targetIdentity))
             {
                 _scopedProbes.Remove(probeReference);
             }
@@ -256,8 +251,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         summaries = summaries.Select(WithScopedProbe).ToArray();
         _configContext?.RefreshProxyCatalog(summaries);
         var offered = summaries;
-        summaries = _configContext is null ? summaries : summaries.Where(one => _configContext.AllowsProxy(one)
-            || one.Reference == _configContext.SelectedProxyChoice?.Reference).ToArray();
+        summaries = _configContext is { } context ? summaries.Where(one => context.AllowsProxy(one)
+            && TransportProxyWords.Verified(_scopedProbes.GetValueOrDefault(one.Reference)?.Result)).ToArray() : summaries;
         var present = summaries.Select(one => one.Reference).ToHashSet();
         for (var at = Items.Count - 1; at >= 0; at--)
         {
@@ -301,27 +296,28 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         RefreshSections();
     }
 
-    private static string Definition(TransportProxySummary summary) => summary.DefinitionStamp.Length > 0
-        ? summary.DefinitionStamp
-        : JsonSerializer.Serialize(summary with { Availability = TransportProxyAvailability.Unknown, Fault = string.Empty, Checked = null, Diagnostic = null }, IpcJson.Options);
-
     private TransportProxySummary WithScopedProbe(TransportProxySummary summary) => _scopedProbes.TryGetValue(summary.Reference, out var probe)
         ? summary with { Availability = probe.Result.Availability, Fault = probe.Result.Fault, Checked = probe.Result.Checked, Diagnostic = probe.Result.Diagnostic }
         : summary;
 
     private void KeepScopedProbe(TransportProxySummary summary, TransportProxyProbeResult result, int generation, string target)
     {
-        if (generation != _contextGeneration || target != _targetIdentity
-            || Items.FirstOrDefault(one => one.Reference == summary.Reference) is not { } row
-            || row.Summary.Missing || Definition(row.Summary) != Definition(summary))
+        if (generation != _contextGeneration || target != _targetIdentity || _configContext is not { } context
+            || !_catalogue.Any(one => one.Reference == summary.Reference && context.AllowsProxy(one)
+                && TransportProxyWords.Definition(one) == TransportProxyWords.Definition(summary)))
         {
             return;
         }
 
         var checkedResult = result with { Checked = result.Checked ?? DateTimeOffset.UtcNow };
-        _scopedProbes[summary.Reference] = new(Definition(summary), target, checkedResult);
-        row.Apply(WithScopedProbe(row.Summary));
+        _scopedProbes[summary.Reference] = new(TransportProxyWords.Definition(summary), target, checkedResult);
+        context.ApplySelectedProxyCheck(summary, result);
+        Apply(_catalogue);
     }
+
+    private Task CheckPendingAsync() => CanCheckAll && _configContext is { } context
+        && _catalogue.Any(one => context.AllowsProxy(one) && !_scopedProbes.ContainsKey(one.Reference))
+        ? CheckAllCommand.ExecuteAsync(true) : Task.CompletedTask;
 
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task Refresh()
@@ -345,10 +341,12 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             }
             if (TransportProxyWords.Read<List<TransportProxySummary>>(ack) is { } summaries)
             {
+                _scopedProbes.Clear();
                 Apply(summaries);
             }
             else if (TransportProxyWords.RefreshResult(ack) is { } result)
             {
+                _scopedProbes.Clear();
                 Apply(result.Items);
                 CatalogueError = TransportProxyWords.RefreshFault(result);
             }
@@ -384,39 +382,53 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                 IsRefreshing = false;
             }
         }
+
+        await CheckPendingAsync();
     }
 
     [RelayCommand(CanExecute = nameof(CanCheckAll))]
-    private async Task CheckAll()
+    private async Task CheckAll(bool? pendingOnly)
     {
-        if (!CanCheckAll || _configContext is not { } context)
+        if (!CanCheckAll || _configContext is not { ProxyDestination: { } target } context)
         {
             return;
         }
 
-        var candidates = Items.Where(one => context.AllowsProxy(one.Summary)).Select(one => one.Summary).ToArray();
-        var config = ConfigurationName;
-        var target = context.ProxyDestination;
+        var candidates = _catalogue.Where(one => context.AllowsProxy(one)
+            && (pendingOnly != true || !_scopedProbes.ContainsKey(one.Reference))).ToArray();
         var identity = _targetIdentity;
         var generation = _contextGeneration;
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var cancellation = new CancellationTokenSource();
         using var slots = new SemaphoreSlim(2, 2);
         _catalogueCancellation = cancellation;
         IsCheckingAll = true;
-        CatalogueError = string.Empty;
+        if (pendingOnly != true)
+        {
+            _scopedProbes.Clear();
+            Apply(_catalogue);
+        }
+
+        var completedInScope = false;
         try
         {
-            var results = await Task.WhenAll(candidates.Select(CheckOneAsync));
-            foreach (var (summary, result) in results)
+            var probes = candidates.Select(CheckOneAsync).ToList();
+            while (probes.Count > 0)
             {
-                if (result is not null)
+                var completed = await Task.WhenAny(probes);
+                probes.Remove(completed);
+                var (summary, result) = await completed;
+                if (generation != _contextGeneration || !ReferenceEquals(_catalogueCancellation, cancellation))
                 {
-                    KeepScopedProbe(summary, result, generation, identity);
+                    continue;
                 }
-            }
-            if (cancellation.IsCancellationRequested && generation == _contextGeneration)
-            {
-                CatalogueError = Loc.Instance.Get("Proxies_RequestFailed");
+
+                if (result is null)
+                {
+                    result = new(TransportProxyAvailability.Unavailable, "proxy-no-answer", Diagnostic: new("connect", "timeout"));
+                    context.LogProxyCheckFailure(summary.Reference, result);
+                }
+
+                KeepScopedProbe(summary, result, generation, identity);
             }
         }
         finally
@@ -425,7 +437,13 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             {
                 _catalogueCancellation = null;
                 IsCheckingAll = false;
+                completedInScope = generation == _contextGeneration;
             }
+        }
+
+        if (completedInScope)
+        {
+            await CheckPendingAsync();
         }
 
         async Task<(TransportProxySummary Summary, TransportProxyProbeResult? Result)> CheckOneAsync(TransportProxySummary summary)
@@ -433,37 +451,27 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             try
             {
                 await slots.WaitAsync(cancellation.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-            {
-                return (summary, null);
-            }
-
-            try
-            {
-                var args = new List<string> { JsonSerializer.Serialize(summary.Reference, IpcJson.Options), config };
-                if (target is not null)
+                try
                 {
-                    args.Add(target.Host);
-                    args.Add(target.Port.ToString(CultureInfo.InvariantCulture));
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15));
+                    try
+                    {
+                        return (summary, await context.CheckProxyAsync(summary, target, deadline.Token).ConfigureAwait(false));
+                    }
+                    catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+                    {
+                        return (summary, null);
+                    }
                 }
-                var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpProbeTransportProxy, args)).WaitAsync(cancellation.Token).ConfigureAwait(false);
-                var result = TransportProxyWords.Read<TransportProxyProbeResult>(ack)
-                    ?? new(TransportProxyAvailability.Unavailable, ack.Ok ? "proxy-bad-answer" : ack.Message);
-                return (summary, result);
+                finally
+                {
+                    slots.Release();
+                }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 return (summary, null);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Trace.TraceError("{0}", ex);
-                return (summary, new(TransportProxyAvailability.Unavailable, "proxy-no-answer"));
-            }
-            finally
-            {
-                slots.Release();
             }
         }
     }
@@ -508,6 +516,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                 IsCatalogueLoading = false;
             }
         }
+
+        if (generation == _loadGeneration)
+        {
+            await CheckPendingAsync();
+        }
     }
 
     [RelayCommand]
@@ -528,7 +541,6 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         DetachContext();
         _configContext = context;
         _targetIdentity = context.ProxyTargetIdentity;
-        _storedEndpoint = _configs.FirstOrDefault(one => one.Name == context.ConfigName)?.Endpoint;
         context.PropertyChanged += OnContextPropertyChanged;
         _returnConfig = context.ConfigName;
         Editor = null;
@@ -546,7 +558,6 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             context.PropertyChanged -= OnContextPropertyChanged;
         }
         _configContext = null;
-        _storedEndpoint = null;
         _loadGeneration++;
         IsCatalogueLoading = false;
         InvalidateProbeScope();
@@ -569,12 +580,20 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             _targetIdentity = context.ProxyTargetIdentity;
             Editor?.InvalidateVerification();
             InvalidateProbeScope();
+            _ = CheckPendingAsync();
         }
     }
 
     private void SelectProxy(TransportProxyItemViewModel item, bool enabled)
     {
-        _configContext?.SelectFromPicker(item.Summary, enabled);
+        if (_configContext is { } context && Items.Contains(item) && context.AllowsProxy(item.Summary)
+            && _scopedProbes.TryGetValue(item.Reference, out var probe) && probe.Target == _targetIdentity
+            && probe.Definition == TransportProxyWords.Definition(item.Summary) && TransportProxyWords.Verified(probe.Result))
+        {
+            context.SelectFromPicker(item.Summary, enabled);
+            context.ApplySelectedProxyCheck(item.Summary, probe.Result);
+        }
+
         RefreshSelection();
     }
 
@@ -633,7 +652,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         }
     }
 
-    public bool TryNavigateBack()
+    public bool TryNavigateBack() => TryNavigateBack(checkPending: true);
+
+    private bool TryNavigateBack(bool checkPending)
     {
         if (Editor is null && !IsLoading)
         {
@@ -651,6 +672,10 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         CancelCatalogueOperation();
         Editor = null;
         IsLoading = false;
+        if (checkPending)
+        {
+            _ = CheckPendingAsync();
+        }
         if (_configContext is null && _returnConfig is { } config)
         {
             _returnConfig = null;
@@ -681,8 +706,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                     _host.ArmReconnectPrompt();
                 }
 
+                TryNavigateBack(checkPending: false);
                 await LoadAsync();
-                TryNavigateBack();
             }
         }
         finally
@@ -728,7 +753,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             return;
         }
 
-        TryNavigateBack();
+        TryNavigateBack(checkPending: false);
         await LoadAsync();
     }
 
@@ -745,17 +770,45 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         _catalogueCancellation = cancellation;
         var generation = _contextGeneration;
         var identity = _targetIdentity;
-        var summary = Items.FirstOrDefault(one => one.Reference == editor.Reference)?.Summary;
+        var summary = _catalogue.FirstOrDefault(one => one.Reference == editor.Reference);
         try
         {
-            await editor.CheckAsync(ConfigurationName, _configContext?.ProxyDestination).WaitAsync(cancellation.Token);
-            if (Editor == editor && !editor.IsDirty && summary is not null && editor.LastProbeResult is { } result)
+            var context = _configContext;
+            await editor.CheckAsync(ConfigurationName, context?.ProxyDestination, showFailure: context is null).WaitAsync(cancellation.Token);
+            if (context is not null && Editor == editor && generation == _contextGeneration && editor.LastProbeResult is { } result)
             {
-                KeepScopedProbe(summary, result, generation, identity);
+                context.LogProxyCheckFailure(editor.Reference, result);
+                if (!editor.IsDirty && summary is not null && context.ProxyDestination is not null)
+                {
+                    KeepScopedProbe(summary, result, generation, identity);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+            if (ReferenceEquals(_catalogueCancellation, cancellation))
+            {
+                var result = new TransportProxyProbeResult(TransportProxyAvailability.Unavailable,
+                    "proxy-no-answer", Diagnostic: new("connect", "timeout"));
+                _configContext?.LogProxyCheckFailure(editor.Reference, result);
+                if (summary is not null && !editor.IsDirty)
+                {
+                    KeepScopedProbe(summary, result, generation, identity);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("{0}", ex);
+            if (ReferenceEquals(_catalogueCancellation, cancellation))
+            {
+                var result = new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-no-answer");
+                _configContext?.LogProxyCheckFailure(editor.Reference, result);
+                if (summary is not null && !editor.IsDirty)
+                {
+                    KeepScopedProbe(summary, result, generation, identity);
+                }
+            }
         }
         finally
         {

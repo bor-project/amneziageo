@@ -343,11 +343,11 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         }
     }
 
-    public void ApplyAvailability(TransportProxyProbeResult result)
+    private void ApplyAvailability(TransportProxyProbeResult result, bool showFailure)
     {
         _availability = result.Availability;
         OnPropertyChanged(nameof(Availability));
-        StatusMessage = result.Fault.Length == 0 ? string.Empty : TransportProxyWords.Fault(result.Fault, result.Diagnostic);
+        StatusMessage = !showFailure || result.Fault.Length == 0 ? string.Empty : TransportProxyWords.Fault(result.Fault, result.Diagnostic);
     }
 
     public void ApplySummary(TransportProxySummary? summary)
@@ -399,7 +399,7 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         OnPropertyChanged(nameof(IsVerified));
     }
 
-    public async Task CheckAsync(string config, ProxyDestination? target = null)
+    public async Task CheckAsync(string config, ProxyDestination? target = null, bool showFailure = true)
     {
         InvalidateVerification();
         if (_missing || config.Length == 0 || Editable && !CanCommit())
@@ -421,15 +421,11 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
             return;
         }
 
-        if (TransportProxyWords.Read<TransportProxyProbeResult>(ack) is not { } result)
-        {
-            StatusMessage = TransportProxyWords.Fault(ack.Message);
-            return;
-        }
-
+        var result = TransportProxyWords.Read<TransportProxyProbeResult>(ack)
+            ?? new(TransportProxyAvailability.Unavailable, ack.Ok ? "proxy-bad-answer" : ack.Message);
         LastProbeResult = result;
-        ApplyAvailability(result);
-        _verified = result.Availability == TransportProxyAvailability.Available && result.Fault.Length == 0;
+        _verified = TransportProxyWords.Verified(result);
+        ApplyAvailability(result, showFailure);
         if (_verified)
         {
             StatusMessage = Loc.Instance.Get("Proxies_CheckPassed");

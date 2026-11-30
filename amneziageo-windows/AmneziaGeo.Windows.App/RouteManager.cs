@@ -70,11 +70,10 @@ internal sealed partial class RouteManager
         }
     }
 
-    // Deletes the remembered route for this exact (dest, prefix, interface). Returns false when we did not install
-    // it (caller falls back to the table scan) or when the remembered row no longer matches the OS entry.
-    private bool TryDeleteRemembered(IPAddress ip, byte prefix, uint ifIndex)
+    // Deletes a recorded route.
+    private bool TryDeleteRemembered(IPAddress ip, byte prefix, uint ifIndex, bool requireManaged = false)
     {
-        MIB_IPFORWARD_ROW2 row;
+        var row = default(MIB_IPFORWARD_ROW2);
         lock (_addedLock)
         {
             if (!_added.Remove(KeyOf(ip, prefix, ifIndex), out row))
@@ -83,7 +82,7 @@ internal sealed partial class RouteManager
             }
         }
 
-        return DeleteIpForwardEntry2(ref row) == NoError;
+        return (!requireManaged || Managed(ProtocolThere(row))) && DeleteIpForwardEntry2(ref row) == NoError;
     }
 
     /// <summary>
@@ -272,13 +271,12 @@ internal sealed partial class RouteManager
 
         var row = NewRow(address, 32, interfaceIndex, gateway);
         var result = CreateIpForwardEntry2(ref row);
-        var ok = result is NoError or ErrorObjectAlreadyExists;
-        if (ok)
+        if (result == NoError)
         {
             Remember(address, 32, interfaceIndex, row);
         }
 
-        return ok;
+        return result is NoError or ErrorObjectAlreadyExists;
     }
 
     /// <summary>
@@ -286,10 +284,7 @@ internal sealed partial class RouteManager
     /// </summary>
     public void RemoveDirectHost(IPAddress address, uint interfaceIndex)
     {
-        if (!TryDeleteRemembered(address, 32, interfaceIndex))
-        {
-            DeleteManagedRoutes(address, interfaceIndex, 32);
-        }
+        TryDeleteRemembered(address, 32, interfaceIndex, requireManaged: true);
     }
 
     /// <summary>
@@ -306,7 +301,7 @@ internal sealed partial class RouteManager
         row.Metric = 0;
         var result = CreateIpForwardEntry2(ref row);
         var ok = result is NoError or ErrorObjectAlreadyExists;
-        if (ok)
+        if (result == NoError)
         {
             Remember(address, 32, interfaceIndex, row);
         }

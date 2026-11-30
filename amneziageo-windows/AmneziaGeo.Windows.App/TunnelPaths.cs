@@ -210,6 +210,16 @@ internal static class TunnelPaths
         return EnumerateState("lan-state*.txt");
     }
 
+    private static string HostRoutesRoot() => Path.Combine(MachineRoot(), "host-routes");
+
+    public static string HostRouteDirectory(string tunnel) => Path.Combine(HostRoutesRoot(), $"tunnel-{Sanitize(tunnel)}");
+
+    public static IEnumerable<string> HostRouteDirectories()
+    {
+        var root = HostRoutesRoot();
+        return Directory.Exists(root) ? Directory.EnumerateDirectories(root, "tunnel-*") : [];
+    }
+
     /// <summary>
     /// The state files the named tunnels own, so a sweep leaves a live tunnel's record in place.
     /// </summary>

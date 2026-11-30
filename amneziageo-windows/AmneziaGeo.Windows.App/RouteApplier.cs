@@ -78,14 +78,14 @@ internal sealed class RouteApplier(
         if (routes.OwnPath(address) is { } own)
         {
             interfaceIndex = own.InterfaceIndex;
-            return Routed(address, routes.AddDirectHost(address, own.Gateway, interfaceIndex));
+            return Routed(address, routes.AddDirectHost(tunnelName, address, own.Gateway, interfaceIndex));
         }
 
         // An address on a network of this machine is reached on-link through the adapter that network is on.
         if (routes.OnLinkIndex(address) is { } onLink)
         {
             interfaceIndex = onLink;
-            return Routed(address, routes.AddDirectHost(address, null, interfaceIndex));
+            return Routed(address, routes.AddDirectHost(tunnelName, address, null, interfaceIndex));
         }
 
         var hop = ResolveHop();
@@ -96,7 +96,7 @@ internal sealed class RouteApplier(
         }
 
         var gateway = BypassGateway(hop.Gateway, () => RouteManager.GatewayOn(address, hop.InterfaceIndex));
-        return Routed(address, routes.AddDirectHost(address, gateway, interfaceIndex));
+        return Routed(address, routes.AddDirectHost(tunnelName, address, gateway, interfaceIndex));
     }
 
     // Aborts the attempts to the address that set out through the tunnel before its route existed.
@@ -115,7 +115,7 @@ internal sealed class RouteApplier(
     /// </summary>
     public void RemoveRoute(IPAddress address, uint interfaceIndex)
     {
-        routes.RemoveDirectHost(address, interfaceIndex);
+        routes.RemoveDirectHost(tunnelName, address, interfaceIndex);
     }
 
     /// <summary>

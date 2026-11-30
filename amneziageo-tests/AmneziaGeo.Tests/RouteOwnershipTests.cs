@@ -58,4 +58,31 @@ public sealed class RouteOwnershipTests
     {
         Assert.False(RouteManager.Ours(Refused, Recorded(Record), Record));
     }
+
+    [Fact]
+    public void OwnedHostRouteRecordKeepsItsExactInterfaceAndHop()
+    {
+        var route = new RouteManager.HostRoute(0x077100cb, 0x0101a8c0, 19, 1689399783849984, 1, 10_000);
+
+        Assert.Equal(route, RouteManager.HostRoute.Parse(route.Serialize()));
+        Assert.NotEqual(route.FileName, (route with { NextHop = 0 }).FileName);
+        Assert.NotEqual(route.FileName, (route with { Metric = 0 }).FileName);
+        Assert.Null(RouteManager.HostRoute.Parse(route.Serialize().TrimEnd()));
+        Assert.Null(RouteManager.HostRoute.Parse("203.0.113.7 19 192.168.1.1\n"));
+        Assert.Null(RouteManager.HostRoute.Parse("1 0 19 0 1 10000\n"));
+    }
+
+    [Theory]
+    [InlineData(3u, 0u, 1u, 9u, 19_300L, true)]
+    [InlineData(2u, 0u, 1u, 9u, 19_300L, false)]
+    [InlineData(3u, 2u, 1u, 9u, 19_300L, false)]
+    [InlineData(3u, 0u, 41u, 9u, 19_300L, false)]
+    [InlineData(3u, 0u, 1u, 1u, 19_300L, false)]
+    [InlineData(3u, 0u, 1u, 0u, 9_999L, false)]
+    public void OnlyAnUnchangedManuallyCreatedHostRouteMatches(uint protocol, uint origin, uint metric, uint age, long now, bool matches)
+    {
+        var route = new RouteManager.HostRoute(0x077100cb, 0, 19, 1689399783849984, 1, 10_000);
+
+        Assert.Equal(matches, route.Matches(protocol, origin, metric, age, now));
+    }
 }

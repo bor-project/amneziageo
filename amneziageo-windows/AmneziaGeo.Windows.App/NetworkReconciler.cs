@@ -19,6 +19,7 @@ internal sealed class NetworkReconciler(DnsConfigurator dns, RouteManager routes
             keep: keep, abortIf: abortIf), "encrypted names restore");
         Step(() => routes.RestoreSavedExclusions(abortIf, keep), "route exclusion restore");
         Step(() => routes.RestoreSavedLanExclusions(abortIf, keep), "lan exclusion restore");
+        Step(() => routes.ReconcileHostRoutes(abortIf, keep), "host route restore");
         logger.LogDebug("network state reconciled");
     }
 
@@ -32,6 +33,7 @@ internal sealed class NetworkReconciler(DnsConfigurator dns, RouteManager routes
             tunnel: tunnel), "encrypted names restore");
         Step(() => routes.RemoveEndpointExclusions(tunnel), "route exclusion restore");
         Step(() => routes.RemoveLanExclusions(tunnel), "lan exclusion restore");
+        Step(() => routes.ReconcileHostRoutes(tunnel), "host route restore");
         logger.LogDebug("network state of {Tunnel} reconciled", tunnel);
     }
 

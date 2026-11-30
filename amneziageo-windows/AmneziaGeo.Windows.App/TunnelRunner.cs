@@ -121,6 +121,11 @@ internal sealed class TunnelRunner(
 
         try
         {
+            if (turn.Held)
+            {
+                routes.RestoreHostRoutes(name);
+            }
+
             await RunInnerAsync(name);
         }
         catch (OperationCanceledException ex)
@@ -147,6 +152,11 @@ internal sealed class TunnelRunner(
         }
         finally
         {
+            if (turn.Held)
+            {
+                routes.RestoreHostRoutes(name);
+            }
+
             await RunningTransportState.ClearAsync(store, name, logger).ConfigureAwait(false);
         }
     }
@@ -892,7 +902,7 @@ internal sealed class TunnelRunner(
                 loggerFactory.CreateLogger<NamedProxyOutbound>());
             substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
-            var gateway = new HotspotGateway(proxy, routes, firewall, outbound, effectiveMtu, routing.Note, loggerFactory.CreateLogger<HotspotGateway>(), substituted);
+            var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note, loggerFactory.CreateLogger<HotspotGateway>(), substituted);
             sessionCts.Token.Register(gateway.Dispose);
             _ = Task.Run(() => gateway.RunAsync(sessionCts.Token));
         }

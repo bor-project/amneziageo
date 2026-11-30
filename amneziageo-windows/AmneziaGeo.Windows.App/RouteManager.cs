@@ -3,13 +3,14 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
 /// Manages tunnel route-table entries via iphlpapi.
 /// </summary>
-internal sealed partial class RouteManager
+internal sealed partial class RouteManager(ILogger<RouteManager> logger)
 {
     private const ushort AfInet = 2;
     private const ushort AfInet6 = 23;
@@ -71,7 +72,7 @@ internal sealed partial class RouteManager
     }
 
     // Deletes a recorded route.
-    private bool TryDeleteRemembered(IPAddress ip, byte prefix, uint ifIndex, bool requireManaged = false)
+    private bool TryDeleteRemembered(IPAddress ip, byte prefix, uint ifIndex)
     {
         var row = default(MIB_IPFORWARD_ROW2);
         lock (_addedLock)
@@ -82,7 +83,7 @@ internal sealed partial class RouteManager
             }
         }
 
-        return (!requireManaged || Managed(ProtocolThere(row))) && DeleteIpForwardEntry2(ref row) == NoError;
+        return DeleteIpForwardEntry2(ref row) == NoError;
     }
 
     /// <summary>
@@ -262,50 +263,25 @@ internal sealed partial class RouteManager
     /// <summary>
     /// Adds a host route for one address through the given physical hop.
     /// </summary>
-    public bool AddDirectHost(IPAddress address, IPAddress? gateway, uint interfaceIndex)
+    public bool AddDirectHost(string tunnel, IPAddress address, IPAddress? gateway, uint interfaceIndex)
     {
-        if (address.AddressFamily != AddressFamily.InterNetwork || interfaceIndex == 0)
-        {
-            return false;
-        }
-
-        var row = NewRow(address, 32, interfaceIndex, gateway);
-        var result = CreateIpForwardEntry2(ref row);
-        if (result == NoError)
-        {
-            Remember(address, 32, interfaceIndex, row);
-        }
-
-        return result is NoError or ErrorObjectAlreadyExists;
+        return AddOwnedHostRoute(tunnel, address, gateway, interfaceIndex, metric: 1);
     }
 
     /// <summary>
     /// Removes a host route added by <see cref="AddDirectHost"/>.
     /// </summary>
-    public void RemoveDirectHost(IPAddress address, uint interfaceIndex)
+    public void RemoveDirectHost(string tunnel, IPAddress address, uint interfaceIndex)
     {
-        TryDeleteRemembered(address, 32, interfaceIndex, requireManaged: true);
+        RemoveOwnedHostRoutes(tunnel, address, interfaceIndex, metric: 1);
     }
 
     /// <summary>
     /// Adds a host route for one address into the gateway adapter.
     /// </summary>
-    public bool AddGatewayHost(IPAddress address, uint interfaceIndex, IPAddress hop)
+    public bool AddGatewayHost(string tunnel, IPAddress address, uint interfaceIndex, IPAddress hop)
     {
-        if (address.AddressFamily != AddressFamily.InterNetwork || interfaceIndex == 0)
-        {
-            return false;
-        }
-
-        var row = NewRow(address, 32, interfaceIndex, hop);
-        row.Metric = 0;
-        var result = CreateIpForwardEntry2(ref row);
-        var ok = result is NoError or ErrorObjectAlreadyExists;
-        if (result == NoError)
-        {
-            Remember(address, 32, interfaceIndex, row);
-        }
-
+        var ok = AddOwnedHostRoute(tunnel, address, hop, interfaceIndex, metric: 0);
         RouteLog.Write("gateway +host", $"{address}/32", $"{hop} if{interfaceIndex}", ok);
         return ok;
     }
@@ -313,9 +289,9 @@ internal sealed partial class RouteManager
     /// <summary>
     /// Removes a host route added by <see cref="AddGatewayHost"/>.
     /// </summary>
-    public void RemoveGatewayHost(IPAddress address, uint interfaceIndex)
+    public void RemoveGatewayHost(string tunnel, IPAddress address, uint interfaceIndex)
     {
-        RemoveDirectHost(address, interfaceIndex);
+        RemoveOwnedHostRoutes(tunnel, address, interfaceIndex, metric: 0);
     }
 
     /// <summary>

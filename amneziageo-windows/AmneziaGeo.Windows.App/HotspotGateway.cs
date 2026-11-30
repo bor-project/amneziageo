@@ -16,7 +16,7 @@ namespace AmneziaGeo.Windows.App;
 /// a socket of this machine, which the routing table then carries exactly as it carries this machine's own
 /// traffic. It stands only while the access point does.
 /// </summary>
-internal sealed class HotspotGateway(DnsProxy proxy, RouteManager routes, WindowsFirewall firewall, IProxyOutbound outbound, int mtu, Action<IPAddress> note, ILogger<HotspotGateway> logger, SubstitutedAddresses? substituted = null) : IDisposable
+internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager routes, WindowsFirewall firewall, IProxyOutbound outbound, int mtu, Action<IPAddress> note, ILogger<HotspotGateway> logger, SubstitutedAddresses? substituted = null) : IDisposable
 {
     private const string AdapterName = "AmneziaGeo Gateway";
     // Address the adapter answers on.
@@ -242,7 +242,7 @@ internal sealed class HotspotGateway(DnsProxy proxy, RouteManager routes, Window
             _takenIndex = index;
             foreach (var address in substituted.All)
             {
-                if (!_taken.Contains(address) && routes.AddGatewayHost(address, index.Value, hop))
+                if (!_taken.Contains(address) && routes.AddGatewayHost(tunnel, address, index.Value, hop))
                 {
                     _taken.Add(address);
                 }
@@ -259,7 +259,7 @@ internal sealed class HotspotGateway(DnsProxy proxy, RouteManager routes, Window
             {
                 foreach (var address in _taken)
                 {
-                    routes.RemoveGatewayHost(address, index);
+                    routes.RemoveGatewayHost(tunnel, address, index);
                 }
             }
 

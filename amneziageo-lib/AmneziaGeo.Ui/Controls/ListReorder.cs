@@ -243,11 +243,16 @@ internal sealed class ListReorder<TRow>
                 return;
             }
 
-            card._item.BringIntoView();
             if (UiPlatform.WalksFocus)
             {
                 var target = focusEntry && card._entry.Focusable ? card._entry : card._face;
                 target.Focus(NavigationMethod.Directional);
+            }
+
+            if (card.List?.ContainerFromItem(row) is Control container
+                && container.GetVisualParent() is Control panel)
+            {
+                panel.BringIntoView(container.Bounds);
             }
         }, DispatcherPriority.Loaded);
     }

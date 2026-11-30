@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
+using AmneziaGeo.Ui.Controls;
 using AmneziaGeo.Ui.Services;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -772,6 +773,8 @@ internal partial class ConfigViewModel : ViewModelBase
         }
 
         var present = entries.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+        holdOrder |= ListReorder<ConfigItemViewModel>.IsPreviewing(Configs)
+            && present.Count == Configs.Count && Configs.All(row => present.Contains(row.Name));
         for (var i = Configs.Count - 1; i >= 0; i--)
         {
             if (!present.Contains(Configs[i].Name))

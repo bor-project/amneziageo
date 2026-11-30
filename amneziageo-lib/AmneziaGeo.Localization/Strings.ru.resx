@@ -3103,6 +3103,9 @@
   <data name="Proxies_UseCertificate" xml:space="preserve"><value>Использовать сертификат</value></data>
   <data name="Proxies_HttpMethod" xml:space="preserve"><value>Метод HTTP</value></data>
   <data name="Proxies_Rejected" xml:space="preserve"><value>Прокси отклонил подключение</value></data>
+  <data name="Main_ReorderActive" xml:space="preserve">
+    <value>Перемещение</value>
+  </data>
   <data name="Main_ReorderDone" xml:space="preserve">
     <value>Готово</value>
   </data>

@@ -279,7 +279,10 @@ public sealed partial class MainView : UserControl
             return;
         }
 
-        _vm?.NavBackCommand.Execute(null);
+        if (!CancelCardReorder())
+        {
+            _vm?.NavBackCommand.Execute(null);
+        }
     }
 
     // Escape and the back button take the back arrow's route: out of a card the remote stepped into, then
@@ -289,6 +292,11 @@ public sealed partial class MainView : UserControl
         if (_vm?.Sheet.IsOpen == true)
         {
             _vm.Sheet.CloseCommand.Execute(null);
+            return true;
+        }
+
+        if (CancelCardReorder())
+        {
             return true;
         }
 
@@ -317,6 +325,11 @@ public sealed partial class MainView : UserControl
         _vm.NavBackCommand.Execute(null);
         return true;
     }
+
+    private bool CancelCardReorder() =>
+        Controls.ListReorder<ConfigItemViewModel>.CancelPreview(this)
+        || Controls.ListReorder<RoutingListSummaryViewModel>.CancelPreview(this)
+        || Controls.ListReorder<TransportProxyItemViewModel>.CancelPreview(this);
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

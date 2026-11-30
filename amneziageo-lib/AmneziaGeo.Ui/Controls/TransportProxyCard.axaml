@@ -1,0 +1,65 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:AmneziaGeo.Ui.Controls"
+             xmlns:vm="clr-namespace:AmneziaGeo.Ui.ViewModels"
+             xmlns:svc="clr-namespace:AmneziaGeo.Ui.Services"
+             xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
+             x:Class="AmneziaGeo.Ui.Controls.TransportProxyCard"
+             x:DataType="vm:TransportProxyItemViewModel" x:CompileBindings="True">
+  <Button x:Name="FacePart" Classes="serverrow noclick" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+          VerticalAlignment="Stretch">
+    <Panel>
+      <Grid RowDefinitions="*,Auto,Auto">
+        <StackPanel Spacing="7" Margin="12,10">
+          <Grid Classes="cardhead" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBlock Text="{Binding Address}" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                       MinHeight="18" LineHeight="18" MaxLines="2" VerticalAlignment="Center" ToolTip.Tip="{Binding Address}" />
+            <Button x:Name="SelectedPart" Grid.Column="1" Classes="cardpick" ClickMode="Press" VerticalAlignment="Top" Margin="0,1,0,0"
+                    Command="{Binding ToggleSelectedCommand}" AutomationProperties.Name="{Binding Address}">
+              <Panel Width="42"><Border Classes="cardswitch" Classes.on="{Binding IsSelected}" HorizontalAlignment="Center" VerticalAlignment="Center"><Ellipse /></Border></Panel>
+            </Button>
+          </Grid>
+          <TextBlock Text="{Binding Fault}" Classes="fieldwarn" TextWrapping="Wrap" FontSize="12"
+                     Height="16" LineHeight="16" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Fault}" />
+        </StackPanel>
+        <Border x:Name="FooterPart" Grid.Row="1" Classes="cardfoot">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <controls:TagStrip Spacing="6" RowSpacing="6" VerticalAlignment="Center">
+              <Border Classes="cardchip cardtag" ToolTip.Tip="{Binding Source}">
+                <TextBlock Text="{Binding Source}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              </Border>
+              <Border Classes="cardchip cardtag">
+                <Grid ColumnDefinitions="Auto,*">
+                  <Image Source="avares://AmneziaGeo.Ui/Assets/amneziageo.png" Width="13" Height="13" Margin="0,0,4,0"
+                         VerticalAlignment="Center" IsVisible="{Binding IsHttpGet}" />
+                  <TextBlock Grid.Column="1" Text="{Binding Transport}" FontSize="11.5" FontWeight="SemiBold"
+                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <Border Classes="cardchip cardtag" IsVisible="{Binding Cdn}">
+                <TextBlock Text="CDN" FontSize="11.5" FontWeight="SemiBold" />
+              </Border>
+            </controls:TagStrip>
+            <Button x:Name="MovePart" Grid.Column="1" Classes="methodpick cardgear"
+                    ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
+              <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
+            </Button>
+            <Panel Grid.Column="2" Width="42" VerticalAlignment="Top">
+              <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
+                      ToolTip.Tip="{Binding ActionText}" AutomationProperties.Name="{Binding Address}"
+                      Command="{Binding $parent[controls:TransportProxyCard].Catalogue.OpenCardCommand}" CommandParameter="{Binding}">
+                <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
+              </Button>
+            </Panel>
+          </Grid>
+        </Border>
+        <controls:ReorderBar x:Name="ReorderPart" Grid.Row="2" IsVisible="False" />
+      </Grid>
+      <Border x:Name="MoveFramePart" BorderThickness="2" CornerRadius="12" IsHitTestVisible="False"
+              BorderBrush="{DynamicResource AgAccentBrush}" IsVisible="False" />
+      <Border BorderThickness="1" CornerRadius="12" IsHitTestVisible="False" BorderBrush="{DynamicResource AgBorder2Brush}" />
+      <Border BorderThickness="1.5" CornerRadius="12" IsHitTestVisible="False" IsVisible="{Binding IsSelected}"
+              BorderBrush="{DynamicResource AgAccentBrush}" BoxShadow="0 0 14 0 #552A6FDB" />
+    </Panel>
+  </Button>
+</UserControl>

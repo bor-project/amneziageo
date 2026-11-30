@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:AmneziaGeo.Ui.Controls"
              xmlns:vm="clr-namespace:AmneziaGeo.Ui.ViewModels"
+             xmlns:svc="clr-namespace:AmneziaGeo.Ui.Services"
              xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
              x:Class="AmneziaGeo.Ui.Controls.CatalogCard"
              x:CompileBindings="True"
@@ -107,14 +108,18 @@
         <StackPanel Grid.Row="1" Spacing="5" Margin="12,0,12,10">
         </StackPanel>
         <Border x:Name="FooterPart" Grid.Row="2" Classes="cardfoot">
-          <Grid ColumnDefinitions="Auto,*,Auto">
+          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
             <!-- Место режима: у машины с одним туннелем пусто и места не занимает. -->
             <ContentControl x:Name="ExtrasPart" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
                             Content="{Binding $parent[controls:CatalogCard].Extras}"
                             IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
             <controls:CardTags x:Name="TagsPart" Grid.Column="1" Margin="0,0,8,0" Tags="{Binding Tags}" VerticalAlignment="Center" />
             <!-- Шестерёнка встаёт под кнопку подключения: поле повторяет её ширину. -->
-            <Panel Grid.Column="2" Width="64" VerticalAlignment="Top">
+            <Button x:Name="MovePart" Grid.Column="2" Classes="methodpick cardgear"
+                    ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
+              <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
+            </Button>
+            <Panel Grid.Column="3" Width="64" VerticalAlignment="Top">
               <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
                       ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
                       Command="{Binding $parent[controls:CatalogCard].OpenCommand}" CommandParameter="{Binding}">

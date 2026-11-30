@@ -3,6 +3,7 @@ using System.Globalization;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
+using AmneziaGeo.Ui.Controls;
 using AmneziaGeo.Ui.Services;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -1402,6 +1403,8 @@ internal partial class RoutingViewModel : ViewModelBase
         }
 
         var present = entries.Select(e => e.Id).ToHashSet();
+        holdOrder |= ListReorder<RoutingListSummaryViewModel>.IsPreviewing(RoutingLists)
+            && present.Count == RoutingLists.Count && RoutingLists.All(row => present.Contains(row.Id));
         for (var i = RoutingLists.Count - 1; i >= 0; i--)
         {
             if (!present.Contains(RoutingLists[i].Id))

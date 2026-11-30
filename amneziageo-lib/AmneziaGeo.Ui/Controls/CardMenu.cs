@@ -9,11 +9,12 @@ namespace AmneziaGeo.Ui.Controls;
 /// </summary>
 internal static class CardMenu
 {
-    public static void Present(ActionSheetViewModel? sheet, string title, Action reorder)
+    public static void Present(ActionSheetViewModel sheet, string title, Action reorder)
     {
-        sheet?.Show(title, string.Empty,
+        sheet.Show(title, string.Empty,
         [
             new ActionOption(Loc.Instance.Get("Main_CardReorder"), Glyphs.Reorder, reorder),
+            new ActionOption(Loc.Instance.Get("Main_CancelButton"), Glyphs.Close, sheet.Close),
         ]);
     }
 }

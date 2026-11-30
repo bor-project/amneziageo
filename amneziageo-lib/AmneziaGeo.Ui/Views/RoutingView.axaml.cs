@@ -66,7 +66,7 @@ internal sealed partial class RoutingView : UserControl
     private void OnCatalogKey(object? sender, KeyEventArgs e)
     {
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || !IsEffectivelyVisible
-            || DataContext is not RoutingViewModel vm)
+            || DataContext is not RoutingViewModel vm || ListReorder<RoutingListSummaryViewModel>.IsPreviewing(vm.RoutingLists))
         {
             return;
         }

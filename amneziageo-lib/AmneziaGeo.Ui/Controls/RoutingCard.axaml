@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:AmneziaGeo.Ui.Controls"
              xmlns:vm="clr-namespace:AmneziaGeo.Ui.ViewModels"
+             xmlns:svc="clr-namespace:AmneziaGeo.Ui.Services"
              xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
              x:Class="AmneziaGeo.Ui.Controls.RoutingCard"
              x:CompileBindings="True"
@@ -74,10 +75,14 @@
 
         <!-- Подвал карточки: метки режимов слева, настройки списка справа. -->
         <Border x:Name="FooterPart" Grid.Row="1" Classes="cardfoot">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
             <controls:CardTags x:Name="TagsPart" Grid.Column="0" Tags="{Binding Tags}" VerticalAlignment="Center" />
             <!-- Шестерёнка встаёт под круг применения: поле повторяет его ширину. -->
-            <Panel Grid.Column="1" Width="42" VerticalAlignment="Top">
+            <Button x:Name="MovePart" Grid.Column="1" Classes="methodpick cardgear"
+                    ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
+              <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
+            </Button>
+            <Panel Grid.Column="2" Width="42" VerticalAlignment="Top">
               <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
                       ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
                       Command="{Binding $parent[controls:RoutingCard].OpenCommand}" CommandParameter="{Binding}">

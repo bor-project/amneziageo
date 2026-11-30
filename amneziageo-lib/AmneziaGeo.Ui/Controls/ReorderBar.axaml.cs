@@ -22,9 +22,16 @@ internal sealed partial class ReorderBar : UserControl
         DownPart.Click += (_, _) => MoveRequested?.Invoke(_columns);
         DonePart.Click += (_, _) => Completed?.Invoke();
         CancelPart.Click += (_, _) => Canceled?.Invoke();
+        ActionsPart.IsVisible = !UiPlatform.IsTelevision;
+        RemotePart.IsVisible = UiPlatform.IsTelevision;
         foreach (var button in new[] { LeftPart, UpPart, DownPart, RightPart, DonePart, CancelPart })
         {
             button.Focusable = !UiPlatform.IsTelevision;
+            if (!UiPlatform.WalksFocus)
+            {
+                button.MinHeight = 44;
+                button.MinWidth = Math.Max(button.MinWidth, 44);
+            }
         }
     }
 

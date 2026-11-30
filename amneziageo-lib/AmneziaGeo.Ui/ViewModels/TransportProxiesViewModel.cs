@@ -4,6 +4,7 @@ using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
+using AmneziaGeo.Ui.Controls;
 using AmneziaGeo.Ui.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -14,6 +15,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 {
     private readonly IAgentConnection _connection;
     private readonly MainWindowViewModel _host;
+    private readonly UiPreferences _prefs;
     private int _openGeneration;
     private int _loadGeneration;
     private IReadOnlyList<ConfigEntry> _configs = [];
@@ -25,6 +27,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private IReadOnlyList<TransportProxySummary> _catalogue = [];
     private readonly Dictionary<ProxyReference, ScopedProbe> _scopedProbes = [];
     private sealed record ScopedProbe(string Definition, string Target, TransportProxyProbeResult Result);
+    public ActionSheetViewModel Sheet => _host.Sheet;
     public string Title => Editor?.Title ?? Loc.Instance.Get("Proxies_Title");
     public string ConfigurationName => _returnConfig ?? string.Empty;
     public bool CanAdd => _configContext is not null && ConfigurationName.Length > 0 && !IsRefreshing && !IsCheckingAll;
@@ -78,10 +81,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     /// <summary>
     /// ctor
     /// </summary>
-    public TransportProxiesViewModel(MainWindowViewModel host, IAgentConnection connection)
+    public TransportProxiesViewModel(MainWindowViewModel host, IAgentConnection connection, UiPreferences prefs)
     {
         _host = host;
         _connection = connection;
+        _prefs = prefs;
         Loc.Instance.CultureChanged += () =>
         {
             foreach (var item in Items)
@@ -253,7 +257,16 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         var offered = summaries;
         summaries = _configContext is { } context ? summaries.Where(one => context.AllowsProxy(one)
             && TransportProxyWords.Verified(_scopedProbes.GetValueOrDefault(one.Reference)?.Result)).ToArray() : summaries;
+        if (_prefs.ProxyCardOrder.Count > 0)
+        {
+            var positions = _prefs.ProxyCardOrder.Select((reference, index) => (reference, index))
+                .ToDictionary(item => item.reference, item => item.index);
+            summaries = summaries.OrderBy(summary => positions.GetValueOrDefault(summary.Reference, int.MaxValue)).ToArray();
+        }
+
         var present = summaries.Select(one => one.Reference).ToHashSet();
+        var preview = ListReorder<TransportProxyItemViewModel>.IsPreviewing(Items)
+            && present.Count == Items.Count && Items.All(item => present.Contains(item.Reference));
         for (var at = Items.Count - 1; at >= 0; at--)
         {
             if (!present.Contains(Items[at].Reference))
@@ -274,7 +287,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             {
                 row.Apply(summary);
                 var old = Items.IndexOf(row);
-                if (old != at)
+                if (old != at && !preview)
                 {
                     Items.Move(old, at);
                 }
@@ -294,6 +307,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         RefreshSelection();
 
         RefreshSections();
+    }
+
+    [RelayCommand]
+    private void ApplyOrder()
+    {
+        var visible = Items.Select(item => item.Reference).ToArray();
+        var included = visible.ToHashSet();
+        var ordered = new Queue<ProxyReference>(visible);
+        _prefs.ProxyCardOrder = _prefs.ProxyCardOrder.Concat(visible).Distinct()
+            .Select(reference => included.Contains(reference) ? ordered.Dequeue() : reference).ToArray();
+        _prefs.Save();
     }
 
     private TransportProxySummary WithScopedProbe(TransportProxySummary summary) => _scopedProbes.TryGetValue(summary.Reference, out var probe)

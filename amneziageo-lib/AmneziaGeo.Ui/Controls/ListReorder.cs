@@ -4,233 +4,350 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AmneziaGeo.Ui.Services;
+using AmneziaGeo.Ui.ViewModels;
 
 namespace AmneziaGeo.Ui.Controls;
 
-/// <summary>
-/// Управляет режимом перемещения карточки.
-/// </summary>
 internal sealed class ListReorder<TRow>
     where TRow : class
 {
     private static readonly ReorderSession<TRow> Session = new();
     private static readonly HashSet<ListReorder<TRow>> Attached = [];
     private static readonly HashSet<Visual> Watched = [];
-    private readonly Control _item;
-    private readonly TouchListReorder<TRow>? _touch;
-    private ICommand? _dropped;
-    private readonly DispatcherTimer _hold;
-    private Point _origin;
-    private bool _pressed;
-    private bool _consumed;
+    private static ItemsControl? _watched;
     private static bool _checking;
+    private readonly Control _item;
+    private readonly Button _face;
+    private readonly Button _entry;
+    private readonly Control _footer;
+    private readonly Control _frame;
+    private readonly ReorderBar _bar;
+    private readonly Func<string> _title;
+    private readonly Func<ActionSheetViewModel?> _sheet;
+    private readonly Control[] _actions;
+    private readonly bool _faceFocusable;
+    private readonly DispatcherTimer _hold = new() { Interval = TimeSpan.FromMilliseconds(550) };
+    private IPointer? _pointer;
+    private Point _origin;
+    private bool _consumed;
 
     static ListReorder()
     {
-        Session.Changed += OnSessionChanged;
+        Session.Changed += UpdateSession;
     }
 
     /// <summary>
     /// ctor
     /// </summary>
-    public ListReorder(Control item)
+    public ListReorder(Control item, Button face, Button entry, Control footer, Control frame, ReorderBar bar,
+        Func<string> title, Func<ActionSheetViewModel?> sheet, params Control[] actions)
     {
         _item = item;
-        _touch = UiPlatform.WalksFocus ? null : new TouchListReorder<TRow>(item);
-        _hold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        _face = face;
+        _entry = entry;
+        _footer = footer;
+        _frame = frame;
+        _bar = bar;
+        _title = title;
+        _sheet = sheet;
+        _actions = actions;
+        _faceFocusable = face.Focusable;
         _hold.Tick += OnHeld;
-    }
-
-    public event Action? Requested;
-
-    public event Action? Changed;
-
-    public bool Ordering => ReferenceEquals(Session.Row, _item.DataContext)
-        && Session.Row is not null && ReferenceEquals(Session.Rows, List?.ItemsSource);
-
-    public ItemsControl? List => _item.FindAncestorOfType<ItemsControl>();
-
-    public bool Dragging => _touch?.Dragging == true;
-
-    public ICommand? Dropped
-    {
-        get => _dropped;
-        set
+        entry.Click += (_, _) =>
         {
-            _dropped = value;
-            if (_touch is not null)
+            if (UiPlatform.WalksFocus)
             {
-                _touch.Dropped = value;
+                Start();
             }
-        }
+            else
+            {
+                ShowMenu();
+            }
+        };
+        bar.MoveRequested += Move;
+        bar.Completed += () => Finish(cancel: false);
+        bar.Canceled += () => Finish(cancel: true);
+        item.AddHandler(InputElement.PointerPressedEvent, OnPressed, RoutingStrategies.Tunnel);
+        item.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel);
+        item.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel);
+        item.AddHandler(InputElement.PointerCaptureLostEvent, OnCaptureLost, RoutingStrategies.Tunnel);
     }
 
-    public int Columns() => List?.ItemsPanelRoot is UniformGrid { Columns: > 0 } grid ? grid.Columns : 1;
+    public ICommand? Dropped { get; set; }
 
-    public bool CanNudge(int delta) => Ordering && Session.CanMove(delta, Columns());
+    private ItemsControl? List => _item.FindAncestorOfType<ItemsControl>();
 
-    public void Attach()
+    private bool Ordering => Session.Row is not null && ReferenceEquals(Session.Row, _item.DataContext)
+        && ReferenceEquals(Session.Rows, List?.ItemsSource);
+
+    private int Columns => List?.ItemsPanelRoot is UniformGrid { Columns: > 0 } grid ? grid.Columns : 1;
+
+    private bool CanStart => List is { ItemsSource: ObservableCollection<TRow> { Count: > 1 } }
+        && _item.DataContext is TRow && Dropped?.CanExecute(null) == true;
+
+    public static bool IsPreviewing(ObservableCollection<TRow> rows) => ReferenceEquals(Session.Rows, rows);
+
+    public static bool CancelPreview(Visual scope)
     {
-        Attached.Add(this);
-        Changed?.Invoke();
-    }
-
-    public void Detach()
-    {
-        if (!Dragging)
-        {
-            Cancel();
-        }
-        Attached.Remove(this);
-        CheckVisibility();
-    }
-
-    public bool Hold()
-    {
-        if (List is not { ItemsSource: ObservableCollection<TRow> rows } || _item.DataContext is not TRow row)
+        var active = Attached.FirstOrDefault(item => item.Ordering && item._item.IsEffectivelyVisible
+            && item._item.GetSelfAndVisualAncestors().Contains(scope));
+        if (active is null)
         {
             return false;
         }
 
-        var drop = Dropped;
-        Session.Begin(rows, row, () =>
-        {
-            if (drop?.CanExecute(null) == true)
-            {
-                drop.Execute(null);
-            }
-        });
-        return Ordering;
+        active.Finish(cancel: true);
+        return true;
     }
 
-    public int Nudge(int delta) => Ordering ? Session.Move(delta, Columns()) : -1;
-
-    public int Fix() => Ordering ? Session.Commit() : -1;
-
-    public int Undo() => Ordering ? Session.Cancel() : -1;
-
-    public void Press(PointerPressedEventArgs e)
+    public void Attach()
     {
-        Cancel();
+        Attached.Add(this);
+        Refresh();
+    }
+
+    public void Detach()
+    {
+        StopHold();
+        _pointer = null;
         _consumed = false;
-        if (_touch is not null)
+        Attached.Remove(this);
+        CheckVisibility();
+    }
+
+    public void Refresh()
+    {
+        var ordering = Ordering;
+        _footer.IsVisible = !ordering;
+        _frame.IsVisible = ordering;
+        _face.Focusable = ordering || _faceFocusable;
+        foreach (var action in _actions)
         {
-            if (Session.Row is null && e.GetCurrentPoint(_item).Properties.IsLeftButtonPressed)
+            action.IsHitTestVisible = !ordering;
+        }
+
+        var columns = Columns;
+        _bar.Update(ordering, columns, delta => ordering && Session.CanMove(delta, columns));
+    }
+
+    public bool ShowMenu()
+    {
+        if (!CanStart || _sheet() is not { } sheet)
+        {
+            return false;
+        }
+
+        var row = _item.DataContext;
+        CardMenu.Present(sheet, _title(), () =>
+        {
+            if (ReferenceEquals(row, _item.DataContext))
             {
-                _touch.Press(e);
+                Start();
+            }
+        });
+        return true;
+    }
+
+    public bool HandleKey(KeyEventArgs e)
+    {
+        if (!Ordering)
+        {
+            return false;
+        }
+
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+        {
+            var step = CardGesture.Step(e.Key, Columns);
+            if (step != 0)
+            {
+                Move(step);
             }
 
-            return;
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Enter or Key.Space && !_bar.IsKeyboardFocusWithin)
+        {
+            Finish(cancel: false);
+            e.Handled = true;
+        }
+        else if (e.Key is Key.Escape or Key.BrowserBack)
+        {
+            Finish(cancel: true);
+            e.Handled = true;
         }
 
-        if (Session.Row is not null
-            || !e.GetCurrentPoint(_item).Properties.IsLeftButtonPressed
-            || e.Source is not Visual source
-            || source.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault() != _item.FindControl<Button>("FacePart"))
+        return true;
+    }
+
+    private void Start()
+    {
+        if (!_item.IsEffectivelyVisible || !CanStart || List?.ItemsSource is not ObservableCollection<TRow> rows
+            || _item.DataContext is not TRow row || Dropped is not { } drop)
         {
             return;
         }
 
-        _pressed = true;
+        Session.Begin(rows, row, () => drop.Execute(null));
+        Land(List, row, focusEntry: false);
+    }
+
+    private void Move(int delta)
+    {
+        var list = List;
+        var row = Session.Row;
+        if (Ordering && Session.Move(delta, Columns) >= 0)
+        {
+            Land(list, row, focusEntry: false);
+        }
+    }
+
+    private void Finish(bool cancel)
+    {
+        if (!Ordering)
+        {
+            return;
+        }
+
+        var list = List;
+        var row = Session.Row;
+        if (cancel)
+        {
+            Session.Cancel();
+        }
+        else
+        {
+            Session.Commit();
+        }
+
+        Land(list, row, focusEntry: true);
+    }
+
+    private static void Land(ItemsControl? list, TRow? row, bool focusEntry)
+    {
+        if (list is null || row is null)
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var card = Attached.FirstOrDefault(item => ReferenceEquals(item.List, list)
+                && ReferenceEquals(item._item.DataContext, row) && item._item.IsEffectivelyVisible)
+                ?? Attached.FirstOrDefault(item => ReferenceEquals(item._item.DataContext, row) && item._item.IsEffectivelyVisible);
+            if (card is null)
+            {
+                return;
+            }
+
+            card._item.BringIntoView();
+            if (UiPlatform.WalksFocus)
+            {
+                var target = focusEntry && card._entry.Focusable ? card._entry : card._face;
+                target.Focus(NavigationMethod.Directional);
+            }
+        }, DispatcherPriority.Loaded);
+    }
+
+    private void OnPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Pointer.Type != PointerType.Touch || UiPlatform.IsTelevision || Session.Row is not null
+            || !CanStart || e.Source is not Visual source
+            || source.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault() != _face)
+        {
+            return;
+        }
+
+        StopHold();
+        _consumed = false;
+        _pointer = e.Pointer;
         _origin = e.GetPosition(_item);
         _hold.Start();
     }
 
-    public bool Move(PointerEventArgs e)
+    private void OnMoved(object? sender, PointerEventArgs e)
     {
-        if (_touch is not null)
+        if (_hold.IsEnabled && e.Pointer == _pointer)
         {
-            return _touch.Move(e);
-        }
-
-        if (_pressed)
-        {
-            var point = e.GetPosition(_item);
-            if (Math.Max(Math.Abs(point.X - _origin.X), Math.Abs(point.Y - _origin.Y)) >= 10)
+            var delta = e.GetPosition(_item) - _origin;
+            if (Math.Max(Math.Abs(delta.X), Math.Abs(delta.Y)) >= 10)
             {
-                Cancel();
+                StopHold();
             }
         }
-
-        return false;
     }
 
-    public bool Release()
+    private void OnReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (_touch is not null)
+        if (e.Pointer == _pointer)
         {
-            return _touch.Release();
+            StopHold();
+            _pointer = null;
+            e.Handled |= _consumed;
+            _consumed = false;
         }
-
-        Cancel();
-        var consumed = _consumed;
-        _consumed = false;
-        return consumed;
     }
 
-    public void Cancel()
+    private void OnCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        _touch?.Cancel();
-        _hold.Stop();
-        _pressed = false;
+        if (e.Pointer == _pointer)
+        {
+            StopHold();
+        }
     }
+
+    private void StopHold() => _hold.Stop();
 
     private void OnHeld(object? sender, EventArgs e)
     {
-        _hold.Stop();
-        if (_pressed)
-        {
-            _pressed = false;
-            _consumed = true;
-            Requested?.Invoke();
-        }
+        StopHold();
+        _consumed = ShowMenu();
     }
 
-    private static void OnSessionChanged()
+    private static void UpdateSession()
     {
-        Watch();
         foreach (var item in Attached.ToArray())
         {
-            item.Changed?.Invoke();
+            item.Refresh();
         }
 
+        Watch(VisibleItem()?.List);
         CheckVisibility();
     }
 
-    private static void Watch()
+    private static ListReorder<TRow>? VisibleItem() =>
+        Attached.FirstOrDefault(item => item.Ordering && item._item.IsEffectivelyVisible);
+
+    private static void Watch(ItemsControl? list)
     {
+        if (ReferenceEquals(_watched, list))
+        {
+            return;
+        }
+
         foreach (var visual in Watched)
         {
             visual.PropertyChanged -= OnVisibilityChanged;
-            visual.DetachedFromVisualTree -= OnDetached;
-            if (visual is ItemsControl list)
-            {
-                list.LayoutUpdated -= OnLayout;
-            }
         }
 
         Watched.Clear();
-        foreach (var item in Attached.Where(item => item.Ordering).ToArray())
+        if (_watched is not null)
         {
-            if (item.List is not { } list)
-            {
-                continue;
-            }
+            _watched.LayoutUpdated -= OnLayout;
+        }
 
+        _watched = list;
+        if (list is not null)
+        {
+            list.LayoutUpdated += OnLayout;
             foreach (var visual in list.GetSelfAndVisualAncestors())
             {
-                if (Watched.Add(visual))
-                {
-                    visual.PropertyChanged += OnVisibilityChanged;
-                    visual.DetachedFromVisualTree += OnDetached;
-                }
+                Watched.Add(visual);
+                visual.PropertyChanged += OnVisibilityChanged;
             }
-
-            list.LayoutUpdated -= OnLayout;
-            list.LayoutUpdated += OnLayout;
         }
     }
 
@@ -242,14 +359,14 @@ internal sealed class ListReorder<TRow>
         }
     }
 
-    private static void OnDetached(object? sender, VisualTreeAttachmentEventArgs e) => CheckVisibility();
-
     private static void OnLayout(object? sender, EventArgs e)
     {
-        foreach (var item in Attached.Where(item => item.Ordering).ToArray())
+        foreach (var item in Attached.Where(item => item.Ordering))
         {
-            item.Changed?.Invoke();
+            item.Refresh();
         }
+
+        CheckVisibility();
     }
 
     private static void CheckVisibility()
@@ -263,13 +380,14 @@ internal sealed class ListReorder<TRow>
         Dispatcher.UIThread.Post(() =>
         {
             _checking = false;
-            if (Session.Row is not null && !Attached.Any(item => item.Ordering && item._item.IsEffectivelyVisible))
+            var item = VisibleItem();
+            if (Session.Row is not null && item is null)
             {
                 Session.Cancel();
             }
             else
             {
-                Watch();
+                Watch(item?.List);
             }
         }, DispatcherPriority.Loaded);
     }

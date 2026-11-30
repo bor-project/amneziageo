@@ -3103,6 +3103,9 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Proxies_UseCertificate" xml:space="preserve"><value>Use certificate</value></data>
   <data name="Proxies_HttpMethod" xml:space="preserve"><value>HTTP method</value></data>
   <data name="Proxies_Rejected" xml:space="preserve"><value>Proxy connection rejected</value></data>
+  <data name="Main_ReorderActive" xml:space="preserve">
+    <value>Moving</value>
+  </data>
   <data name="Main_ReorderDone" xml:space="preserve">
     <value>Done</value>
   </data>

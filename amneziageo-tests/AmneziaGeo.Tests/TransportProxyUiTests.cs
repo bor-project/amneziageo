@@ -13,6 +13,36 @@ public sealed class TransportProxyUiTests
     private static readonly ProxyReference First = new("a5b67339-b508-4c20-a3c0-6457ea303f59", "proxy1");
     private static readonly ProxyReference Second = new("b517f53a-2a57-47e6-b00e-19706ee38f9a", "proxy1");
 
+    [Fact]
+    public void CardOrderSurvivesRestartAndKeepsHiddenProxyPositions()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var hidden = new ProxyReference("next-server", "proxy1");
+            var prefs = new UiPreferences(true, folder.FullName) { ProxyCardOrder = [First, hidden, Second] };
+            var agent = new Agent();
+            var catalogue = new MainWindowViewModel(agent, prefs).Proxies;
+            var visible = new StatusSnapshot("1", null, [], TransportProxies: [Summary(First), Summary(Second)]);
+            catalogue.Apply(visible);
+            var commands = agent.Commands.ToArray();
+            catalogue.Items.Move(1, 0);
+            catalogue.ApplyOrderCommand.Execute(null);
+            catalogue.Apply(visible);
+            Assert.Equal(new[] { Second, First }, catalogue.Items.Select(item => item.Reference));
+            Assert.Equal(commands, agent.Commands.ToArray());
+
+            var loaded = UiPreferences.Load(folder.FullName);
+            var reopened = new MainWindowViewModel(agent, loaded).Proxies;
+            reopened.Apply(visible with { TransportProxies = [Summary(First), Summary(Second), Summary(hidden)] });
+            Assert.Equal(new[] { Second, hidden, First }, reopened.Items.Select(item => item.Reference));
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("xhttp-runtime-missing", "Proxies_XhttpUnavailable")]
     [InlineData("xhttp-runtime-version", "Proxies_XhttpUnavailable")]

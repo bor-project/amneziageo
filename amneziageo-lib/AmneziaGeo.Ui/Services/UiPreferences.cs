@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AmneziaGeo.Dal;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Ui.Services;
@@ -149,6 +150,8 @@ internal sealed class UiPreferences
     /// </summary>
     public string AcceptedTermsOn { get; set; } = string.Empty;
 
+    public IReadOnlyList<ProxyReference> ProxyCardOrder { get; set; } = [];
+
     internal string DbPath => Path.Combine(_storageDirectory, "state.db");
 
     internal string LegacyFilePath => Path.Combine(_storageDirectory, "ui-prefs.json");
@@ -220,6 +223,7 @@ internal sealed class UiPreferences
             ["last-routing-list"] = LastRoutingList.ToString(CultureInfo.InvariantCulture),
             ["always-on-mode"] = AlwaysOnMode ? "1" : "0",
             ["routing-warnings"] = RoutingWarnings ? "1" : "0",
+            ["proxy-card-order"] = JsonSerializer.Serialize(ProxyCardOrder, IpcJson.Options),
             ["preset-regions"] = PresetRegions,
             ["region-auto"] = RegionAuto,
             ["shown-update"] = ShownUpdateVersion,
@@ -282,6 +286,19 @@ internal sealed class UiPreferences
         if (values.TryGetValue("routing-warnings", out var warnings))
         {
             prefs.RoutingWarnings = warnings != "0";
+        }
+
+        if (values.TryGetValue("proxy-card-order", out var proxyCardOrder))
+        {
+            try
+            {
+                prefs.ProxyCardOrder = JsonSerializer.Deserialize<ProxyReference[]>(proxyCardOrder, IpcJson.Options)?
+                    .Where(reference => reference is { Source.Length: > 0, Id.Length: > 0 }).Distinct().ToArray() ?? [];
+            }
+            catch (JsonException ex)
+            {
+                System.Diagnostics.Trace.TraceWarning("{0}", ex);
+            }
         }
 
         if (values.TryGetValue("settings-section", out var section) && !string.IsNullOrEmpty(section))

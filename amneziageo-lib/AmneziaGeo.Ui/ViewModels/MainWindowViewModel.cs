@@ -138,7 +138,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Routing = AppFeatures.MultiServer
             ? new FleetRoutingViewModel(this, connection, prefs)
             : new RoutingViewModel(this, connection, prefs);
-        Proxies = new TransportProxiesViewModel(this, connection);
+        Proxies = new TransportProxiesViewModel(this, connection, prefs);
         Connections = AppFeatures.MultiServer
             ? new FleetConnectionsViewModel(connection)
             : new ConnectionsViewModel(connection);

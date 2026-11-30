@@ -81,7 +81,7 @@ internal sealed partial class ConfigView : UserControl
     private void OnCatalogKey(object? sender, KeyEventArgs e)
     {
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || !IsEffectivelyVisible
-            || DataContext is not ConfigViewModel vm)
+            || DataContext is not ConfigViewModel vm || ListReorder<ConfigItemViewModel>.IsPreviewing(vm.Configs))
         {
             return;
         }

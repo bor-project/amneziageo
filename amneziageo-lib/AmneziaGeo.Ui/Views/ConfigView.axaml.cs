@@ -112,7 +112,17 @@ internal sealed partial class ConfigView : UserControl
     private static void Show(ItemsControl list, int index)
     {
         Dispatcher.UIThread.Post(
-            () => (list.ContainerFromIndex(index) as Control)?.BringIntoView(),
+            () =>
+            {
+                if (list.ContainerFromIndex(index) is Control card)
+                {
+                    card.BringIntoView();
+                }
+                else
+                {
+                    list.ScrollIntoView(index);
+                }
+            },
             DispatcherPriority.Loaded);
     }
 

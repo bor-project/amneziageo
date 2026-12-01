@@ -31,6 +31,7 @@ internal sealed class ListReorder<TRow>
     private readonly Control[] _actions;
     private readonly bool _faceFocusable;
     private readonly DispatcherTimer _hold = new() { Interval = TimeSpan.FromMilliseconds(550) };
+    private TopLevel? _pressRoot;
     private IPointer? _pointer;
     private Point _origin;
     private bool _consumed;
@@ -72,9 +73,7 @@ internal sealed class ListReorder<TRow>
         bar.Completed += () => Finish(cancel: false);
         bar.Canceled += () => Finish(cancel: true);
         item.AddHandler(InputElement.PointerPressedEvent, OnPressed, RoutingStrategies.Tunnel);
-        item.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel);
-        item.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel);
-        item.AddHandler(InputElement.PointerCaptureLostEvent, OnCaptureLost, RoutingStrategies.Tunnel);
+        item.AddHandler(InputElement.PointerCaptureLostEvent, OnCaptureLost, RoutingStrategies.Tunnel, handledEventsToo: true);
     }
 
     public ICommand? Dropped { get; set; }
@@ -112,9 +111,7 @@ internal sealed class ListReorder<TRow>
 
     public void Detach()
     {
-        StopHold();
-        _pointer = null;
-        _consumed = false;
+        ClearPress();
         Attached.Remove(this);
         CheckVisibility();
     }
@@ -260,27 +257,29 @@ internal sealed class ListReorder<TRow>
     private void OnPressed(object? sender, PointerPressedEventArgs e)
     {
         if (e.Pointer.Type != PointerType.Touch || UiPlatform.IsTelevision || Session.Row is not null
-            || !CanStart || e.Source is not Visual source
+            || !CanStart || TopLevel.GetTopLevel(_item) is not { } root || e.Source is not Visual source
             || source.GetSelfAndVisualAncestors().OfType<Button>().FirstOrDefault() != _face)
         {
             return;
         }
 
-        StopHold();
-        _consumed = false;
+        ClearPress();
+        _pressRoot = root;
         _pointer = e.Pointer;
-        _origin = e.GetPosition(_item);
+        _origin = e.GetPosition(root);
+        root.AddHandler(InputElement.PointerMovedEvent, OnMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
+        root.AddHandler(InputElement.PointerReleasedEvent, OnReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         _hold.Start();
     }
 
     private void OnMoved(object? sender, PointerEventArgs e)
     {
-        if (_hold.IsEnabled && e.Pointer == _pointer)
+        if (_hold.IsEnabled && e.Pointer == _pointer && _pressRoot is { } root)
         {
-            var delta = e.GetPosition(_item) - _origin;
-            if (Math.Max(Math.Abs(delta.X), Math.Abs(delta.Y)) >= 10)
+            var delta = e.GetPosition(root) - _origin;
+            if (Math.Max(Math.Abs(delta.X), Math.Abs(delta.Y)) >= 5)
             {
-                StopHold();
+                ClearPress();
             }
         }
     }
@@ -289,27 +288,36 @@ internal sealed class ListReorder<TRow>
     {
         if (e.Pointer == _pointer)
         {
-            StopHold();
-            _pointer = null;
             e.Handled |= _consumed;
-            _consumed = false;
+            ClearPress();
         }
     }
 
     private void OnCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        if (e.Pointer == _pointer)
+        if (e.Pointer == _pointer && _hold.IsEnabled)
         {
-            StopHold();
+            ClearPress();
         }
     }
 
-    private void StopHold() => _hold.Stop();
+    private void ClearPress()
+    {
+        _hold.Stop();
+        _pressRoot?.RemoveHandler(InputElement.PointerMovedEvent, OnMoved);
+        _pressRoot?.RemoveHandler(InputElement.PointerReleasedEvent, OnReleased);
+        _pressRoot = null;
+        _pointer = null;
+        _consumed = false;
+    }
 
     private void OnHeld(object? sender, EventArgs e)
     {
-        StopHold();
-        _consumed = ShowMenu();
+        _hold.Stop();
+        if (_item.IsEffectivelyVisible && _pointer is not null)
+        {
+            _consumed = ShowMenu();
+        }
     }
 
     private static void UpdateSession()

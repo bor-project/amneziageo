@@ -807,6 +807,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
         // A rename moves the selection under the UI, and the assignment above is echo-suppressed, so the
         // preference that restores it on the next start would keep the old name and open with none selected.
+        SyncActiveConfigChoice();
         if (ActiveConfig is { } current && !string.Equals(_prefs.LastConfig, current.Name, StringComparison.Ordinal))
         {
             _prefs.LastConfig = current.Name;

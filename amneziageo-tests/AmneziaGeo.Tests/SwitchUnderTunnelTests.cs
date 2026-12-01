@@ -49,6 +49,31 @@ public sealed class SwitchUnderTunnelTests
         Assert.Equal(Connect, link.Sent[^1]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HomeRestoresTheSelectedServerAfterReturningFromConfigurations(bool reorder)
+    {
+        var link = new Recorder();
+        var host = Window(link);
+        var selected = host.Home.ActiveConfig;
+        host.ShowConfigs();
+        if (reorder)
+        {
+            var snapshot = Snapshot(active: true);
+            host.Config.Apply(snapshot with { Configs = snapshot.Configs.Reverse().ToArray() });
+        }
+
+        host.Home.ActiveConfigChoice = null;
+        host.NavHomeCommand.Execute(null);
+
+        Assert.Same(selected, host.Home.ActiveConfig);
+        Assert.Equal("home", host.Home.ActiveConfigChoice?.Name);
+        Assert.True(host.Home.IsTunnelActive);
+        Assert.DoesNotContain(link.Sent, command => command.StartsWith(IpcContract.OpSelectConfig, StringComparison.Ordinal));
+        Assert.DoesNotContain(Disconnect, link.Sent);
+    }
+
     // The window of an agent whose tunnel stands on the configuration "home".
     private static MainWindowViewModel Window(Recorder link)
     {

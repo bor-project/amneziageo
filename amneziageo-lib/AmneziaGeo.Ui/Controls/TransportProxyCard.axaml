@@ -40,11 +40,11 @@
                 <TextBlock Text="CDN" FontSize="11.5" FontWeight="SemiBold" />
               </Border>
             </controls:TagStrip>
-            <Button x:Name="MovePart" Grid.Column="1" Classes="methodpick cardgear"
+            <Button x:Name="MovePart" Grid.Column="1" Classes="methodpick cardgear" VerticalAlignment="Center"
                     ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
               <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
             </Button>
-            <Panel Grid.Column="2" Width="42" VerticalAlignment="Top">
+            <Panel Grid.Column="2" Width="42" VerticalAlignment="Center">
               <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
                       ToolTip.Tip="{Binding ActionText}" AutomationProperties.Name="{Binding Address}"
                       Command="{Binding $parent[controls:TransportProxyCard].Catalogue.OpenCardCommand}" CommandParameter="{Binding}">

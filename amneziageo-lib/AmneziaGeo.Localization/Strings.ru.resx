@@ -3203,6 +3203,7 @@
     <value>Предложение обновления изменилось; повторите проверку</value>
   </data>
   <data name="Transport_ServicesPort" xml:space="preserve"><value>Порт сервисов</value></data>
+  <data name="Transport_ServicesPortHint" xml:space="preserve"><value>Для обращения к сервисам сервера</value></data>
   <data name="Transport_ServicesPortTip" xml:space="preserve"><value>Пустое поле использует порт сервера.</value></data>
   <data name="Transport_Ipv6Yes" xml:space="preserve"><value>Да</value></data>
   <data name="Transport_Ipv6No" xml:space="preserve"><value>Нет</value></data>

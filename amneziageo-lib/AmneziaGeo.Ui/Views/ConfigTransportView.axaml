@@ -37,7 +37,7 @@
         </StackPanel>
         <Border Grid.Row="1" Classes="cardfoot" BorderThickness="0" CornerRadius="0" Padding="0,0,0,8">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <controls:TagStrip Spacing="6" RowSpacing="6" IsVisible="{Binding ShowSelectedProxy}">
+            <controls:TagStrip Spacing="6" RowSpacing="6" VerticalAlignment="Center" IsVisible="{Binding ShowSelectedProxy}">
               <Border Classes="cardchip cardtag" ToolTip.Tip="{Binding SelectedProxyProvider}">
                 <TextBlock Text="{Binding SelectedProxyProvider}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
               </Border>
@@ -53,7 +53,7 @@
                 <TextBlock Text="CDN" FontSize="11.5" FontWeight="SemiBold" />
               </Border>
             </controls:TagStrip>
-            <Button Grid.Column="1" x:Name="ViewSelectedProxy" Classes="methodpick cardgear" Command="{Binding ChooseProxyCommand}"
+            <Button Grid.Column="1" x:Name="ViewSelectedProxy" Classes="methodpick cardgear" VerticalAlignment="Center" Command="{Binding ChooseProxyCommand}"
                     ToolTip.Tip="{l:Tr Proxies_Settings}" AutomationProperties.Name="{l:Tr Proxies_Settings}">
               <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
             </Button>
@@ -65,7 +65,10 @@
     <Border Classes="rowsep" />
 
     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40">
-      <TextBlock Text="{l:Tr Transport_ServicesPort}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" TextWrapping="Wrap" />
+      <StackPanel Spacing="2" VerticalAlignment="Center">
+        <TextBlock Text="{l:Tr Transport_ServicesPort}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
+        <TextBlock Text="{l:Tr Transport_ServicesPortHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
+      </StackPanel>
       <TextBox Classes="field" Width="110" HorizontalAlignment="Left" Text="{Binding ServicesPort}" PlaceholderText="{Binding ServicesPortDefault}"
                ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
                Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
@@ -76,7 +79,10 @@
     <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
     <StackPanel Spacing="8">
-      <TextBlock Text="{l:Tr Main_TunnelMtuLabel}" FontWeight="SemiBold" FontSize="15" />
+      <StackPanel Spacing="2">
+        <TextBlock Text="{l:Tr Main_TunnelMtuLabel}" FontWeight="SemiBold" FontSize="15" />
+        <TextBlock Text="{l:Tr Main_MtuHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
+      </StackPanel>
       <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" HorizontalAlignment="Left">
         <controls:AdaptiveComboBox x:Name="MtuMode" Classes="field" Width="160"
                                   SelectedIndex="{Binding MtuMode, Mode=TwoWay}" AutomationProperties.Name="{l:Tr Main_TunnelMtuLabel}">
@@ -130,7 +136,10 @@
     <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
     <StackPanel Spacing="8">
-      <TextBlock Text="{l:Tr Main_UseIpv6Title}" FontWeight="SemiBold" FontSize="15" />
+      <StackPanel Spacing="2">
+        <TextBlock Text="{l:Tr Main_UseIpv6Title}" FontWeight="SemiBold" FontSize="15" />
+        <TextBlock Text="{l:Tr Main_UseIpv6Hint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
+      </StackPanel>
       <controls:AdaptiveComboBox x:Name="Ipv6Mode" Classes="field" Width="160" HorizontalAlignment="Left"
                                 SelectedIndex="{Binding Ipv6Mode, Mode=TwoWay}" AutomationProperties.Name="{l:Tr Main_UseIpv6Title}">
         <ComboBoxItem Content="{l:Tr Main_MtuModeAuto}" />

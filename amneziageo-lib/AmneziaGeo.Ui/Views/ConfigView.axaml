@@ -82,7 +82,17 @@
       <!-- Узкий экран: карточки стоят одной колонкой во всю ширину. -->
       <ScrollViewer IsVisible="{Binding ShowCardStack}"
                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <ItemsControl x:Name="CardStack" ItemsSource="{Binding Configs}" controls:ListMotion.Enabled="True">
+        <ItemsControl x:Name="CardStack" ItemsSource="{Binding Configs}" controls:ListMotion.Enabled="True"
+                      Classes.keyboard="{x:Static svc:UiPlatform.WalksFocus}">
+          <ItemsControl.Styles>
+            <Style Selector="ItemsControl:not(.keyboard)">
+              <Setter Property="ItemsPanel">
+                <ItemsPanelTemplate>
+                  <VirtualizingStackPanel />
+                </ItemsPanelTemplate>
+              </Setter>
+            </Style>
+          </ItemsControl.Styles>
           <!-- Карточка режима отличается от общей своим шаблоном, и выбирает его тип строки. -->
           <ItemsControl.DataTemplates>
             <DataTemplate DataType="fleet:FleetConfigItemViewModel" x:DataType="fleet:FleetConfigItemViewModel">
@@ -177,7 +187,7 @@
                       Command="{Binding ConnectOpenConfigCommand}">
                 <TextBlock Text="{l:Tr Main_ConnectNowLink}" />
               </Button>
-              <ToggleSwitch Grid.Column="2" Grid.RowSpan="2" MinWidth="0" VerticalAlignment="Center"
+              <ToggleSwitch Grid.Column="2" MinWidth="0" VerticalAlignment="Center"
                             IsChecked="{Binding UseOpenConfig, Mode=TwoWay}" />
             </Grid>
 
@@ -186,7 +196,7 @@
             <!-- Config name: per-keystroke so the required-field border reacts at once; committed on the footer Save (#143). -->
             <StackPanel Spacing="2">
               <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,4">
-                <TextBlock Grid.Column="0" Text="{l:Tr Main_ConfigNameLabel}" FontWeight="SemiBold" FontSize="15"
+                <TextBlock Grid.Column="0" Text="{l:Tr Main_ConfigNameLabel}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"
                            VerticalAlignment="Center" />
                 <!-- Конфигурация из подписки: обновление перечитывает подписку целиком. -->
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center"
@@ -250,11 +260,11 @@
                 <TextBlock Grid.Column="0" Text="{l:Tr Main_ConfigTextLabel}" FontWeight="SemiBold" FontSize="15"
                            TextWrapping="Wrap" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Classes="linkbtn" Command="{Binding ToggleConfigTextCommand}"
-                        VerticalAlignment="Top" HorizontalAlignment="Right">
+                        VerticalAlignment="Center" HorizontalAlignment="Right">
                   <StackPanel Orientation="Horizontal" Spacing="6">
-                    <PathIcon Data="{StaticResource AgEyeGeometry}" Width="14" Height="14" />
+                    <PathIcon Data="{StaticResource AgEyeGeometry}" Width="14" Height="14" VerticalAlignment="Center" />
                     <!-- Both captions share one cell so the link keeps its width across the toggle. -->
-                    <Panel>
+                    <Panel VerticalAlignment="Center">
                       <TextBlock Text="{l:Tr Main_ShowButton}" IsVisible="{Binding !ShowConfigText}" />
                       <TextBlock Text="{l:Tr Main_HideButton}" IsVisible="{Binding ShowConfigText}" />
                     </Panel>

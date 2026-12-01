@@ -407,6 +407,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     private void NavHome()
     {
         Nav = "home";
+        Home.SyncActiveConfigChoice();
         Home.ProbeOnHomeShown();
         Config.AbandonCreate();
         Routing.AbandonCreate();
@@ -775,7 +776,28 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         RefreshLogsActive();
     }
 
-    // Fill an empty Routing / Config section with the first available item so it never opens on a blank editor.
+    [RelayCommand]
+    private void OpenHomeProxy()
+    {
+        if (Home.ActiveConfig is not { } config)
+        {
+            return;
+        }
+
+        if (config.ViewableProxyReference is { } reference)
+        {
+            ShowTransportProxy(reference, null);
+            return;
+        }
+
+        ShowConfigs();
+        Config.OpenConfigFor(config.Name);
+        if (Config.ConfigTransport is { } transport)
+        {
+            ShowConfigProxies(transport);
+        }
+    }
+
     public void ShowTransportProxy(ProxyReference reference, string? returnConfig)
     {
         Nav = "settings";

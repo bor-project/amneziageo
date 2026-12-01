@@ -5,7 +5,8 @@ server hello responses. A configuration selects one `source/id`, or direct UDP.
 A configuration without an explicit choice can select a compatible proxy
 published for it by its provider. A saved reference and its enabled state
 survive catalog refreshes. Disabling the selected proxy uses direct UDP and
-retains the reference. A connection failure does not trigger proxy fallback.
+retains the reference. After a network failure the client can try a different
+address of the same proxy, keeping the selection.
 
 ## Published contract
 
@@ -22,6 +23,11 @@ port, path, update time, authorization and destination restrictions.
 
 Current connections require TLS. Identity uses `tls.serverName` and the optional
 SHA-256 certificate pin. The port does not determine whether TLS is enabled.
+
+Publish DNS `A` and `AAAA` records for the public proxy host to offer both IP
+versions. The client can retry the same proxy at another address after a network
+failure or a missing VPN handshake. It retains the TLS identity, destination and
+authorization. A literal proxy IP selects a single address.
 
 HTTP credentials are nonempty UUIDs. The signed HTTP v2 protocol derives its key
 from the canonical UUID and transmits a key identifier and request MAC. When the

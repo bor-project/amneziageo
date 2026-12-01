@@ -55,7 +55,9 @@ public sealed class ServerOfferTests : IAsyncLifetime
         Assert.Equal(8446, ConfigServices.Port(moved));
         Assert.Equal(8446, ConfigServices.Port("#  amneziageo services =  8446 \r\nEndpoint = vpn.example:51820\r\n"));
         Assert.Equal(51820, ConfigServices.Port("# AmneziaGeo Services = 70000\nEndpoint = vpn.example:51820\n"));
-        Assert.Equal("2001:db8::1", ConfigServices.Host("Endpoint = [2001:db8::1]:51820"));
+        const string endpoint = "Endpoint = [2001:db8::1]:51820 # VPN";
+        Assert.Equal("2001:db8::1", ConfigServices.Host(endpoint));
+        Assert.Equal(51820, ConfigServices.EndpointPort(endpoint));
         Assert.Null(ConfigServices.Target("[Peer]\nPublicKey = b\nEndpoint = vpn.example:51820\n"));
         Assert.Equal("vpn.example:51820", ConfigServices.Target(plain)!.ToString());
     }

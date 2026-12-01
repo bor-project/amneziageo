@@ -53,6 +53,7 @@ internal sealed class ConfigRunner(
 
     private string _config = string.Empty;
     private AppSettings _settings = new();
+    private LastAddress? _lastAddress;
 
     // Liveness tracking. -1 forces the first poll after (re)connect to seed the baseline rather than count as
     // progress.
@@ -413,23 +414,13 @@ internal sealed class ConfigRunner(
     {
         while (!ct.IsCancellationRequested)
         {
-            try
+            var network = await ConnectNetworkAsync(config, ct).ConfigureAwait(false);
+            if (network is null)
             {
-                if (!await WaitForNetworkAsync(config, ct).ConfigureAwait(false))
-                {
-                    return (false, config);
-                }
-            }
-            catch (Exception ex) when (ex is TransportProxyFault or InvalidDataException or JsonException)
-            {
-                logger.LogWarning(ex, "{Config}: the selected transport proxy was rejected before the tunnel started", config);
-                Stop(config);
-                await SetStateAsync("disconnected").ConfigureAwait(false);
-                control.FailConnect(ConnectFailureReason.TransportRejected, ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid");
                 return (false, config);
             }
 
-            var outcome = await TryConnectAsync(config, ct);
+            var outcome = await TryAddressesAsync(config, network, ct).ConfigureAwait(false);
             if (outcome.Ok)
             {
                 control.ClearRetry();
@@ -482,6 +473,22 @@ internal sealed class ConfigRunner(
         return (false, config);
     }
 
+    private async Task<NetworkTarget?> ConnectNetworkAsync(string config, CancellationToken ct)
+    {
+        try
+        {
+            return await WaitForNetworkAsync(config, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TransportProxyFault or InvalidDataException or JsonException)
+        {
+            logger.LogWarning(ex, "{Config}: the selected transport proxy was rejected before the tunnel started", config);
+            Stop(config);
+            await SetStateAsync("disconnected").ConfigureAwait(false);
+            control.FailConnect(ConnectFailureReason.TransportRejected, ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid");
+            return null;
+        }
+    }
+
     // Serves the announced backoff. A network wake ends this wait and nothing else: it must not cancel the
     // change token, or the supervisor re-enters from the top and dials again immediately (#206).
     private async Task WaitRetryAsync(TimeSpan delay, CancellationToken ct)
@@ -502,12 +509,12 @@ internal sealed class ConfigRunner(
 
     // Holds the dial while this machine has no way to the server beside the tunnels; a network change or the next
     // look ends each wait.
-    private async Task<bool> WaitForNetworkAsync(string member, CancellationToken ct)
+    private async Task<NetworkTarget?> WaitForNetworkAsync(string member, CancellationToken ct)
     {
         var server = await ServerAddressAsync(member, ct).ConfigureAwait(false);
         if (OnNetwork(server))
         {
-            return true;
+            return server;
         }
 
         if (server.Address is null)
@@ -527,11 +534,11 @@ internal sealed class ConfigRunner(
             if (OnNetwork(server))
             {
                 logger.LogInformation("{Member}: a way to the server is there after {Sec}s, so the tunnel is started", member, (int)watch.Elapsed.TotalSeconds);
-                return true;
+                return server;
             }
         }
 
-        return false;
+        return null;
     }
 
     // Whether the server is reachable beside the tunnels; with its address unknown, whether this machine is on a
@@ -543,32 +550,55 @@ internal sealed class ConfigRunner(
 
     // Resolves the network destination of the member's transport.
     private Task<NetworkTarget> ServerAddressAsync(string member, CancellationToken ct) =>
-        NetworkTargetAsync(store, member, AddressAsync, ct);
+        NetworkTargetAsync(store, member, TunnelEndpoint.ResolveAsync, ct);
 
     /// <summary>
     /// Resolves the selected carrier or the direct UDP destination.
     /// </summary>
     internal static async Task<NetworkTarget> NetworkTargetAsync(IStateStore source, string member,
-        Func<string, CancellationToken, Task<IPAddress?>> resolve, CancellationToken ct = default)
+        Func<string, CancellationToken, Task<IReadOnlyList<IPAddress>>> resolve, CancellationToken ct = default)
     {
         var selected = await TransportProxyCatalog.For(source).ResolveAsync(member, ct).ConfigureAwait(false);
         if (selected is not null)
         {
-            return new NetworkTarget(await resolve(selected.Record.Proxy.Host, ct).ConfigureAwait(false), true);
+            var proxyHost = selected.Record.Proxy.Host;
+            return new NetworkTarget(proxyHost, TunnelEndpoint.Ordered(await resolve(proxyHost, ct).ConfigureAwait(false)), true);
         }
 
         var text = await source.GetConfigTextAsync(member, ct).ConfigureAwait(false) ?? string.Empty;
-        var cached = await source.GetSettingAsync(TunnelPaths.EndpointIpKey(member), ct).ConfigureAwait(false);
-        return new NetworkTarget(ServerAddress(WgConfigEditor.GetEndpoint(text), cached), false);
+        var endpoint = WgConfigEditor.GetEndpoint(text);
+        if (TunnelEndpoint.Parse(endpoint) is not { } target)
+        {
+            return new NetworkTarget(string.Empty, [], false);
+        }
+
+        if (IPAddress.TryParse(target.Host, out var literal))
+        {
+            return new NetworkTarget(target.Host, [literal], false);
+        }
+
+        var addresses = TunnelEndpoint.Ordered(await resolve(target.Host, ct).ConfigureAwait(false));
+        if (addresses.Count == 0)
+        {
+            var cached = await source.GetSettingAsync(TunnelPaths.EndpointIpKey(member), ct).ConfigureAwait(false);
+            if (ServerAddress(endpoint, cached) is { } known)
+            {
+                addresses = [known];
+            }
+        }
+
+        return new NetworkTarget(target.Host, addresses, false);
     }
 
     /// <summary>
     /// Checks the physical path to the transport destination.
     /// </summary>
-    internal sealed record NetworkTarget(IPAddress? Address, bool Proxied)
+    internal sealed record NetworkTarget(string Host, IReadOnlyList<IPAddress> Addresses, bool Proxied)
     {
+        internal IPAddress? Address => Addresses.FirstOrDefault();
+
         internal bool Ready(Func<IPAddress, bool> reaches, Func<bool> underlay) =>
-            Address is { } address ? reaches(address) : !Proxied && underlay();
+            Addresses.Count > 0 ? Addresses.Any(reaches) : !Proxied && underlay();
     }
 
     /// <summary>
@@ -588,7 +618,7 @@ internal sealed class ConfigRunner(
             return literal;
         }
 
-        return IPAddress.TryParse(cached, out var known) ? known : null;
+        return TunnelEndpoint.Read(cached, host) ?? (IPAddress.TryParse(cached, out var known) ? known : null);
     }
 
     // The retargeted latch after a live rename moved the config.
@@ -708,11 +738,91 @@ internal sealed class ConfigRunner(
         public static readonly ConnectOutcome Cancelled = new(false, ConnectFailureReason.Unknown, string.Empty);
     }
 
-    private async Task<ConnectOutcome> TryConnectAsync(string member, CancellationToken ct)
+    private sealed record LastAddress(string Network, string Host, bool Proxied, IPAddress Address);
+
+    private async Task<ConnectOutcome> TryAddressesAsync(string member, NetworkTarget target, CancellationToken ct)
+    {
+        if (target.Addresses.Count == 0)
+        {
+            var unnamed = await TryConnectAsync(member, string.Empty, ct).ConfigureAwait(false);
+            if (unnamed.Ok && Dialled(member) is { } dialled && target.Host.Length > 0)
+            {
+                await RememberEndpointAsync(member, target.Host, dialled, ct).ConfigureAwait(false);
+            }
+
+            return unnamed;
+        }
+
+        var network = target.Addresses.Count > 1 ? UnderlaySignature() : string.Empty;
+        var remembered = _lastAddress is { } last && network.Length > 0 && last.Network == network
+            && string.Equals(last.Host, target.Host, StringComparison.OrdinalIgnoreCase) && last.Proxied == target.Proxied
+                ? last.Address
+                : null;
+        var candidates = target.Addresses.Where(routes.ReachesBeside).OrderBy(address => !address.Equals(remembered)).ToArray();
+        var outcome = new ConnectOutcome(false, ConnectFailureReason.UnderlayUnreachable, string.Empty);
+        foreach (var address in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+            logger.LogInformation("{Member}: connecting to {Host} at {Address}", member, target.Host, address);
+            outcome = await TryConnectAsync(member, TunnelEndpoint.Write(target.Host, address), ct).ConfigureAwait(false);
+            if (outcome.Ok)
+            {
+                if (network.Length > 0)
+                {
+                    _lastAddress = new LastAddress(network, target.Host, target.Proxied, address);
+                }
+
+                if (!target.Proxied)
+                {
+                    await RememberEndpointAsync(member, target.Host, address, ct).ConfigureAwait(false);
+                }
+
+                return outcome;
+            }
+
+            if (!TryAnotherAddress(outcome.Reason) || serviceManager.QueryState(member) is not ("STOPPED" or "ABSENT"))
+            {
+                break;
+            }
+        }
+
+        return outcome;
+    }
+
+    private string UnderlaySignature()
+    {
+        try
+        {
+            return NetworkWatcher.UnderlaySignature();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "the current network could not be identified");
+            return string.Empty;
+        }
+    }
+
+    internal static bool TryAnotherAddress(ConnectFailureReason reason) =>
+        reason is ConnectFailureReason.NoHandshake or ConnectFailureReason.Timeout or ConnectFailureReason.UnderlayUnreachable;
+
+    private async Task RememberEndpointAsync(string member, string host, IPAddress address, CancellationToken ct)
+    {
+        try
+        {
+            await store.SetSettingAsync(TunnelPaths.EndpointIpKey(member), TunnelEndpoint.Write(host, address), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "{Member}: the working address of {Host} could not be saved", member, host);
+        }
+    }
+
+    private async Task<ConnectOutcome> TryConnectAsync(string member, string dialEndpoint, CancellationToken ct)
     {
         // Clear prior reason so this run's failure isn't stale.
         await store.SetSettingAsync(TunnelPaths.ConnectMessageKey(member), string.Empty, ct);
         await store.SetSettingAsync(TunnelPaths.ConnectReasonKey(member), string.Empty, ct);
+        await store.SetSettingAsync(TunnelPaths.DialEndpointKey(member), dialEndpoint, ct).ConfigureAwait(false);
 
         // Hand the tunnel what it is on the hook for; it reads this at bring-up. The only tunnel on a machine
         // holds every duty, which is what it has always done.
@@ -744,6 +854,7 @@ internal sealed class ConfigRunner(
         logger.LogInformation("{Member}: starting the tunnel process", member);
         _launched = member;
         var created = serviceManager.CreateService(member, activeScope.OwnerRoot);
+        var startedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var started = await StartServiceAsync(member, ct).ConfigureAwait(false);
         if (ct.IsCancellationRequested)
         {
@@ -772,7 +883,7 @@ internal sealed class ConfigRunner(
             if (Enum.TryParse<ConnectFailureReason>(failure, out var reason))
             {
                 window.Failure(reason);
-                if (window.Over(DateTimeOffset.UtcNow))
+                if (reason == ConnectFailureReason.UnderlayUnreachable || window.Over(DateTimeOffset.UtcNow))
                 {
                     break;
                 }
@@ -786,7 +897,7 @@ internal sealed class ConfigRunner(
                 // Per-poll handshake detail for Debug/Trace.
                 logger.LogDebug("{Member}: waiting for the server - last handshake {Handshake}, sent {Tx} B, received {Rx} B, {Ms} ms into this attempt",
                     member, LastHandshake(status.HandshakeSec), status.TxBytes, status.RxBytes, elapsed);
-                if (status.HandshakeSec > 0)
+                if (status.HandshakeSec >= startedAt)
                 {
                     logger.LogInformation("{Member}: the server answered after {Ms} ms, the tunnel is up", member, elapsed);
                     return ConnectOutcome.Success;
@@ -862,7 +973,7 @@ internal sealed class ConfigRunner(
         }
 
         // The error the engine stopped with wins over a server that stayed silent.
-        if (stored == ConnectFailureReason.EngineStopped)
+        if (stored is ConnectFailureReason.EngineStopped or ConnectFailureReason.UnderlayUnreachable)
         {
             return new ConnectOutcome(false, stored, TrimDetail(storedMessage));
         }
@@ -1074,7 +1185,7 @@ internal sealed class ConfigRunner(
             return false;
         }
 
-        var resolved = await ResolveEndpointAsync(declared, ct);
+        var resolved = await ResolveEndpointAsync(declared, Dialled(config), ct).ConfigureAwait(false);
         if (resolved is null)
         {
             logger.LogWarning("{Config}: {Reason}, and the server's address {Endpoint} does not resolve; the name itself is unreachable from here",
@@ -1151,27 +1262,8 @@ internal sealed class ConfigRunner(
                 : null;
     }
 
-    // One IPv4 address of a host, waited for a few seconds at most.
-    private static async Task<IPAddress?> AddressAsync(string host, CancellationToken ct)
-    {
-        if (IPAddress.TryParse(host, out var literal))
-        {
-            return literal;
-        }
-
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(3));
-        try
-        {
-            var addresses = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, limit.Token).ConfigureAwait(false);
-
-            return addresses.FirstOrDefault();
-        }
-        catch (Exception ex) when (ex is SocketException or OperationCanceledException && !ct.IsCancellationRequested)
-        {
-            return null;
-        }
-    }
+    private static async Task<IPAddress?> AddressAsync(string host, CancellationToken ct) =>
+        TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false)).FirstOrDefault();
 
     private bool Carried(string config)
     {
@@ -1205,25 +1297,18 @@ internal sealed class ConfigRunner(
 
     // Resolves the endpoint a config declares. A host that is already an address resolves to itself, which costs
     // one rung and nothing else.
-    private static async Task<string?> ResolveEndpointAsync(string endpoint, CancellationToken ct)
+    private static async Task<string?> ResolveEndpointAsync(string endpoint, IPAddress? current, CancellationToken ct)
     {
-        var colon = endpoint.LastIndexOf(':');
-        if (colon <= 0)
+        if (TunnelEndpoint.Parse(endpoint) is not { } target)
         {
             return null;
         }
 
-        var host = endpoint[..colon].Trim('[', ']');
-        var port = endpoint[colon..];
-        try
-        {
-            var addresses = await Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, ct).ConfigureAwait(false);
-            return addresses.Length == 0 ? null : addresses[0] + port;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
+        var addresses = await TunnelEndpoint.ResolveAsync(target.Host, ct).ConfigureAwait(false);
+        var address = current?.AddressFamily == AddressFamily.InterNetworkV6
+            ? addresses.FirstOrDefault(ip => ip.Equals(current))
+            : addresses.FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork);
+        return address is null ? null : new IPEndPoint(address, target.Port).ToString();
     }
 
     // The host half of a "host:port", brackets and all; an address that carries none is returned whole.

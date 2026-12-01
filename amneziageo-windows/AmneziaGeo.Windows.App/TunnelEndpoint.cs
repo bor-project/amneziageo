@@ -1,49 +1,86 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Resolves the peer endpoint address from a wg-quick config.
+/// Resolves the addresses of the tunnel's public endpoint.
 /// </summary>
 internal static class TunnelEndpoint
 {
     /// <summary>
-    /// Returns the resolved IPv4 endpoint address, or null when absent.
+    /// Reads the host and port of a peer endpoint.
     /// </summary>
-    public static IPAddress? Resolve(string config)
+    public static (string Host, int Port)? Parse(string? endpoint)
     {
-        foreach (var line in config.Split('\n'))
+        if (string.IsNullOrWhiteSpace(endpoint))
         {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith("Endpoint", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var value = trimmed[(trimmed.IndexOf('=') + 1)..].Trim();
-            var colon = value.LastIndexOf(':');
-            var host = colon >= 0 ? value[..colon].Trim() : value;
-            IPAddress[] addresses;
-            try
-            {
-                addresses = Dns.GetHostAddresses(host);
-            }
-            catch (SocketException)
-            {
-                // Engine resolves the endpoint itself.
-                return null;
-            }
-
-            foreach (var address in addresses)
-            {
-                if (address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    return address;
-                }
-            }
+            return null;
         }
 
-        return null;
+        var colon = endpoint.LastIndexOf(':');
+        if (colon <= 0 || !int.TryParse(endpoint[(colon + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            || port is < 1 or > 65535)
+        {
+            return null;
+        }
+
+        var host = endpoint[..colon].Trim().Trim('[', ']');
+        return host.Length > 0 ? (host, port) : null;
+    }
+
+    /// <summary>
+    /// Resolves the addresses of a hostname within the dial budget.
+    /// </summary>
+    public static async Task<IReadOnlyList<IPAddress>> ResolveAsync(string host, CancellationToken ct)
+    {
+        if (IPAddress.TryParse(host, out var literal))
+        {
+            return [literal];
+        }
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            return await Dns.GetHostAddressesAsync(host, limit.Token).ConfigureAwait(false);
+        }
+        catch (SocketException)
+        {
+            return [];
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Tries both address families before additional addresses.
+    /// </summary>
+    public static IReadOnlyList<IPAddress> Ordered(IReadOnlyList<IPAddress> answers)
+    {
+        var addresses = answers.Select(ip => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).Distinct().ToArray();
+        var v4 = addresses.Where(ip => ip.AddressFamily == AddressFamily.InterNetwork).ToArray();
+        var v6 = addresses.Where(ip => ip.AddressFamily == AddressFamily.InterNetworkV6).ToArray();
+        return [.. v4.Take(1), .. v6.Take(1), .. v4.Skip(1), .. v6.Skip(1)];
+    }
+
+    /// <summary>
+    /// Stores the address together with the host it serves.
+    /// </summary>
+    public static string Write(string host, IPAddress address) => $"{host}\n{address}";
+
+    /// <summary>
+    /// Reads the selected address of the matching host.
+    /// </summary>
+    public static IPAddress? Read(string? value, string host)
+    {
+        var separator = value?.IndexOf('\n') ?? -1;
+        return separator > 0 && string.Equals(value![..separator], host, StringComparison.OrdinalIgnoreCase)
+            && IPAddress.TryParse(value[(separator + 1)..], out var address)
+                ? address
+                : null;
     }
 }

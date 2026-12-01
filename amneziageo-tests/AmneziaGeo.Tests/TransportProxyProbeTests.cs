@@ -20,6 +20,43 @@ namespace AmneziaGeo.Tests;
 /// </summary>
 public sealed class TransportProxyProbeTests
 {
+    [Fact]
+    public async Task AnUnresponsiveIpv4AddressFallsBackToIpv6WithTheSameTlsAndAuthorization()
+    {
+        await using var server = new Front("88", address: IPAddress.IPv6Loopback);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var attempted = new List<string>();
+        var result = await TransportProxyProbes.CheckAsync(server.Record(pin: true), deadline.Token,
+            connect: async (endpoint, ct) =>
+            {
+                attempted.Add(endpoint.Host);
+                if (endpoint.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                }
+
+                var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    await socket.ConnectAsync(IPAddress.IPv6Loopback, endpoint.Port, ct).ConfigureAwait(false);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            },
+            resolveAddresses: (_, _) => Task.FromResult<IReadOnlyList<IPAddress>>([IPAddress.IPv6Loopback, IPAddress.Loopback])).ConfigureAwait(false);
+
+        Assert.Equal(TransportProxyAvailability.Available, result.Availability);
+        Assert.Equal(["127.0.0.1", "::1"], attempted);
+        Assert.True(await server.Completion.ConfigureAwait(false));
+        Assert.Equal("tls.example.net", server.ServerName);
+        Assert.Equal("cdn.example.net:" + server.Port, server.Headers[":authority"]);
+        Assert.Equal("Bearer " + Front.User, server.Headers["authorization"]);
+    }
+
     [Theory]
     [InlineData("88")]
     [InlineData("0803323030")]
@@ -287,7 +324,7 @@ public sealed class TransportProxyProbeTests
     private sealed class Front : IAsyncDisposable
     {
         public const string User = "ab8e048e-fc1c-4d43-8f5b-82d3d28ea9c3";
-        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly TcpListener _listener;
         private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(8));
         private readonly X509Certificate2 _certificate;
         public Task<bool> Completion { get; }
@@ -303,7 +340,7 @@ public sealed class TransportProxyProbeTests
         /// ctor
         /// </summary>
         public Front(string header, bool continuation = false, bool ping = false, bool oversized = false, bool wrongNonce = false, bool http2 = true,
-            Func<string, object>? response = null)
+            Func<string, object>? response = null, IPAddress? address = null)
         {
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var request = new CertificateRequest("CN=tls.example.net", key, HashAlgorithmName.SHA256);
@@ -312,6 +349,7 @@ public sealed class TransportProxyProbeTests
             request.CertificateExtensions.Add(names.Build());
             using var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             _certificate = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
+            _listener = new TcpListener(address ?? IPAddress.Loopback, 0);
             _listener.Start();
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             Completion = ServeAsync(Convert.FromHexString(header), continuation, ping, oversized, wrongNonce, http2, response);

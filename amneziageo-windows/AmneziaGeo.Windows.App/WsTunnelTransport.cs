@@ -35,6 +35,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     private const int StderrTail = 20;
 
     private readonly string _serverHost;
+    private readonly IPAddress? _dialAddress;
     private volatile int _wsPort;
     // How often the headers are written anew, well inside the window the server takes a token in.
     private static readonly TimeSpan HeadersRefresh = TimeSpan.FromSeconds(30);
@@ -78,9 +79,10 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     private int _handing;
     private long _startedAtMs;
 
-    private WsTunnelTransport(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, int carrierPort, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger)
+    private WsTunnelTransport(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, int carrierPort, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, IPAddress? dialAddress)
     {
         _serverHost = serverHost;
+        _dialAddress = dialAddress;
         _wsPort = wsPort;
         _targetPort = targetPort;
         _pathPrefix = pathPrefix;
@@ -374,7 +376,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     /// The first callback fires once when the carrier reports a permanent rejection (TLS certificate); the second is
     /// asked, once the front refused the carrier, which front the carrier moves to.
     /// </summary>
-    public static async Task<WsTunnelTransport?> StartAsync(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, CancellationToken ct)
+    public static async Task<WsTunnelTransport?> StartAsync(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, CancellationToken ct, IPAddress? dialAddress = null)
     {
         var exe = TunnelPaths.WsTunnelExe();
         if (!File.Exists(exe))
@@ -383,7 +385,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             return null;
         }
 
-        var transport = Create(serverHost, wsPort, targetPort, pathPrefix, credentials, header, headersFile, onRejected, moved, logger);
+        var transport = Create(serverHost, wsPort, targetPort, pathPrefix, credentials, header, headersFile, onRejected, moved, logger, dialAddress);
         if (transport is null)
         {
             return null;
@@ -413,14 +415,14 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     }
 
     // Makes the transport with the port the tunnel dials; null when the loopback gives none.
-    private static WsTunnelTransport? Create(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger)
+    private static WsTunnelTransport? Create(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, IPAddress? dialAddress)
     {
         try
         {
             // The port of the carrier stays taken until the port in front of it is bound.
             using var held = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             held.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            return new WsTunnelTransport(serverHost, wsPort, targetPort, pathPrefix, credentials, header, headersFile, ((IPEndPoint)held.LocalEndPoint!).Port, onRejected, moved, logger);
+            return new WsTunnelTransport(serverHost, wsPort, targetPort, pathPrefix, credentials, header, headersFile, ((IPEndPoint)held.LocalEndPoint!).Port, onRejected, moved, logger, dialAddress);
         }
         catch (SocketException ex)
         {
@@ -465,7 +467,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     /// <summary>
     /// Returns the arguments of the TLS WebSocket carrier.
     /// </summary>
-    internal static string Arguments(bool token, string headersFile, string pathPrefix, string credentials, int port, int targetPort, string serverHost, int wsPort)
+    internal static string Arguments(bool token, string headersFile, string pathPrefix, string credentials, int port, int targetPort, string serverHost, int wsPort, IPAddress? dialAddress = null)
     {
         var auth = " --tls-verify-certificate" + (token ? $" --http-headers-file \"{headersFile}\"" : "");
         if (pathPrefix.Length > 0)
@@ -478,14 +480,22 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             auth += $" --http-upgrade-credentials \"{credentials}\"";
         }
 
-        // The lines of the carrier go to the journal, where colour codes are noise.
-        return $"--no-color true client{auth} -L \"udp://{port}:127.0.0.1:{targetPort}?timeout_sec=0\" \"wss://{serverHost}:{wsPort}\"";
+        var authority = IPAddress.TryParse(serverHost, out var host)
+            ? new IPEndPoint(host, wsPort).ToString()
+            : $"{serverHost}:{wsPort}";
+        var dial = dialAddress is null ? authority : new IPEndPoint(dialAddress, wsPort).ToString();
+        if (dialAddress is not null && host is null)
+        {
+            auth += $" --tls-sni-override \"{serverHost}\" -H \"Host: {authority}\"";
+        }
+
+        return $"--no-color true client{auth} -L \"udp://{port}:127.0.0.1:{targetPort}?timeout_sec=0\" \"wss://{dial}\"";
     }
 
     // Starts a carrier process that listens on the loopback port given; null when it does not start.
     private Process? Launch(int port)
     {
-        var args = Arguments(_header is not null, _headersFile, _pathPrefix, _credentials, port, _targetPort, _serverHost, _wsPort);
+        var args = Arguments(_header is not null, _headersFile, _pathPrefix, _credentials, port, _targetPort, _serverHost, _wsPort, _dialAddress);
         var info = new ProcessStartInfo(TunnelPaths.WsTunnelExe(), args)
         {
             UseShellExecute = false,

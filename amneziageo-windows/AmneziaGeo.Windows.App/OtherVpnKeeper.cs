@@ -326,7 +326,7 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
                     continue;
                 }
 
-                var (gateway, index) = RouteManager.UnderlayHop(_probe ?? address);
+                var (gateway, index) = routes.EndpointHop(_probe ?? address);
                 if (index == 0 || routes.IsOwnAdapter(index))
                 {
                     continue;

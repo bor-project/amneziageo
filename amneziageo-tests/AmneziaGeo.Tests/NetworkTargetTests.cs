@@ -68,7 +68,7 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         {
             lookedUp.Add(host);
             Assert.Equal("cdn.example.net", host);
-            return Task.FromResult<IPAddress?>(publicAddress);
+            return Task.FromResult<IReadOnlyList<IPAddress>>([publicAddress]);
         }).ConfigureAwait(false);
 
         Assert.True(target.Proxied);
@@ -93,8 +93,11 @@ public sealed class NetworkTargetTests : IAsyncLifetime
             await _store.SetSettingAsync(TunnelPaths.EndpointIpKey("consumer"), cached).ConfigureAwait(false);
         }
 
-        var target = await ConfigRunner.NetworkTargetAsync(_store, "consumer",
-            (_, _) => throw new InvalidOperationException("A direct destination uses its existing address policy")).ConfigureAwait(false);
+        var target = await ConfigRunner.NetworkTargetAsync(_store, "consumer", (name, _) =>
+        {
+            Assert.Equal("server.private.invalid", name);
+            return Task.FromResult<IReadOnlyList<IPAddress>>([]);
+        }).ConfigureAwait(false);
 
         Assert.False(target.Proxied);
         Assert.Equal(expected is null ? null : IPAddress.Parse(expected), target.Address);
@@ -113,7 +116,7 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         var target = await ConfigRunner.NetworkTargetAsync(_store, "consumer", (host, _) =>
         {
             hosts.Add(host);
-            return Task.FromResult<IPAddress?>(IPAddress.Parse("203.0.113.18"));
+            return Task.FromResult<IReadOnlyList<IPAddress>>([IPAddress.Parse("203.0.113.18")]);
         }).ConfigureAwait(false);
 
         Assert.Equal(["legacy.example.net"], hosts);
@@ -131,7 +134,7 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         var target = await ConfigRunner.NetworkTargetAsync(_store, "consumer", (host, _) =>
         {
             Assert.Equal("unresolved.example.net", host);
-            return Task.FromResult(default(IPAddress));
+            return Task.FromResult<IReadOnlyList<IPAddress>>([]);
         }).ConfigureAwait(false);
 
         Assert.True(target.Proxied);
@@ -175,10 +178,10 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         var hosts = new List<string>();
         var oldAddress = IPAddress.Parse("203.0.113.19");
         var newAddress = IPAddress.Parse("203.0.113.20");
-        Task<IPAddress?> Resolve(string host, CancellationToken ct)
+        Task<IReadOnlyList<IPAddress>> Resolve(string host, CancellationToken ct)
         {
             hosts.Add(host);
-            return Task.FromResult<IPAddress?>(host == "old.example.net" ? oldAddress : newAddress);
+            return Task.FromResult<IReadOnlyList<IPAddress>>([host == "old.example.net" ? oldAddress : newAddress]);
         }
 
         var before = await ConfigRunner.NetworkTargetAsync(_store, "consumer", Resolve).ConfigureAwait(false);
@@ -190,6 +193,35 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         Assert.Equal(["old.example.net", "new.example.net"], hosts);
         Assert.True(after.Ready(address => address.Equals(newAddress), () => false));
         Assert.Equal(reference, (await _catalog.SelectionAsync("consumer").ConfigureAwait(false)).Reference);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BothFamiliesOfTheActualDestinationAreAvailableForTheDial(bool proxied)
+    {
+        var host = proxied ? "proxy.example.net" : "vpn.example.net";
+        if (proxied)
+        {
+            await SelectLocalAsync(host).ConfigureAwait(false);
+        }
+        else
+        {
+            await ConfigAsync("consumer", host).ConfigureAwait(false);
+        }
+
+        var ip4 = IPAddress.Parse("192.0.2.1");
+        var ip6 = IPAddress.Parse("2001:db8::1");
+        var extra4 = IPAddress.Parse("192.0.2.2");
+        var target = await ConfigRunner.NetworkTargetAsync(_store, "consumer", (name, _) =>
+        {
+            Assert.Equal(host, name);
+            return Task.FromResult<IReadOnlyList<IPAddress>>([ip6, ip4, extra4, ip6]);
+        }).ConfigureAwait(false);
+
+        Assert.Equal(proxied, target.Proxied);
+        Assert.Equal([ip4, ip6, extra4], target.Addresses);
+        Assert.True(target.Ready(address => address.Equals(ip6), () => false));
     }
 
     private async Task<ProxyReference> SelectLocalAsync(string host)

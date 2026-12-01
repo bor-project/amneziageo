@@ -131,7 +131,7 @@ internal sealed class NetworkWatcher : IHostedService, IDisposable
     }
 
     // Operational non-tunnel interfaces with their addresses.
-    private static string UnderlaySignature()
+    internal static string UnderlaySignature()
     {
         var parts = new List<string>();
         foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())

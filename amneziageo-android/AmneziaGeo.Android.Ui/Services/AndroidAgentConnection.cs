@@ -3665,20 +3665,31 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     {
         if (!record.Legacy && record.Proxy.Transport == "quic")
         {
-            var address = await PastTunnel.AddressAsync(record.Proxy.Host, ct).ConfigureAwait(false);
-            return address is null ? new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-no-address")
-                : await NativeProxyProbe.CheckAsync(ProxyRuntimeProfile.Probe(record.Proxy, address), PastTunnel.BypassProxyDescriptor, ct).ConfigureAwait(false);
+            var addresses = await PastTunnel.AddressesAsync(record.Proxy.Host, ct).ConfigureAwait(false);
+            var result = new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-no-address");
+            foreach (var address in addresses.DistinctBy(address => address.AddressFamily))
+            {
+                result = await NativeProxyProbe.CheckAsync(ProxyRuntimeProfile.Probe(record.Proxy, address),
+                    PastTunnel.BypassProxyDescriptor, ct).ConfigureAwait(false);
+                if (result.Fault is not ("proxy-no-answer" or "proxy-unavailable"))
+                {
+                    return result;
+                }
+            }
+
+            return result;
         }
 
-        return await TransportProxyProbes.CheckAsync(record, ct, PastTunnel.AddressAsync, PastTunnel.BypassProxy, PastTunnel.ConnectProxyAsync,
-            record.Legacy ? _configs.GetValueOrDefault(record.LegacyPublisher) : null).ConfigureAwait(false);
+        return await TransportProxyProbes.CheckAsync(record, ct, bypass: PastTunnel.BypassProxy, connect: PastTunnel.ConnectProxyAsync,
+            legacyConfig: record.Legacy ? _configs.GetValueOrDefault(record.LegacyPublisher) : null,
+            resolveAddresses: PastTunnel.AddressesAsync).ConfigureAwait(false);
     }
 
     private Task<TransportProxyProbeResult> ProbeTransportTargetAsync(ResolvedTransportProxy selected, CancellationToken ct) =>
         selected.Record.Proxy.Transport == "quic" ? ProbeTransportAsync(selected.Record, ct)
-            : TransportProxyProbes.CheckAsync(selected.Record, ct, PastTunnel.AddressAsync, PastTunnel.BypassProxy, PastTunnel.ConnectProxyAsync,
-                selected.Record.Legacy ? _configs.GetValueOrDefault(selected.Record.LegacyPublisher) : null,
-                new ProxyDestination(selected.TargetHost, selected.TargetPort));
+            : TransportProxyProbes.CheckAsync(selected.Record, ct, bypass: PastTunnel.BypassProxy, connect: PastTunnel.ConnectProxyAsync,
+                legacyConfig: selected.Record.Legacy ? _configs.GetValueOrDefault(selected.Record.LegacyPublisher) : null,
+                target: new ProxyDestination(selected.TargetHost, selected.TargetPort), resolveAddresses: PastTunnel.AddressesAsync);
 
     // What the server of the selected configuration offers; it is asked again behind the answer.
     private async Task<IpcAck> ServerOfferAsync()

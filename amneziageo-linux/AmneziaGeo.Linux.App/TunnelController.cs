@@ -30,6 +30,8 @@ internal sealed class TunnelController : IDisposable
     private const string Loopback = "127.0.0.1";
     private const int HandshakeWaitSeconds = 30;
     private const int KeepaliveSeconds = 25;
+    private static readonly TimeSpan FirstAddressBudget = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan AlternateAddressBudget = TimeSpan.FromSeconds(12);
 
     private readonly string _enginePath;
     private readonly string _iface;
@@ -180,7 +182,7 @@ internal sealed class TunnelController : IDisposable
         var front = options.ProxyChosen
             ? options.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(options.Proxy) : (WsEndpoint?)null
             : options.Transport?.UseWebSocket == true ? WsEndpoint.Of(configText, options.Offer, options.Transport) : null;
-        var carried = front is not null || options.Proxy?.Record.Proxy.Transport is "http" or "xhttp";
+        var carried = front is not null || options.Proxy?.Record.Proxy.Transport is "http" or "xhttp" or "quic";
         var blocker = Preflight(carried);
         if (blocker is { } refused)
         {
@@ -189,7 +191,10 @@ internal sealed class TunnelController : IDisposable
         }
 
         var ipv6 = Ipv6Plan.Enabled(options.Transport, configText);
-        var (resolved, endpointIp) = await ResolveEndpointAsync(Ipv6Plan.ForTunnel(configText, ipv6), _log, ct).ConfigureAwait(false);
+        var tunnelText = Ipv6Plan.ForTunnel(configText, ipv6);
+        var endpoints = carried ? [] : await ResolveEndpointsAsync(tunnelText, ct).ConfigureAwait(false);
+        var endpointIp = endpoints.FirstOrDefault()?.Address.ToString();
+        var resolved = endpoints.Count == 0 ? tunnelText : WgConfigEditor.SetEndpoint(tunnelText, endpoints[0].ToString());
         using var carrier = await CarrierAsync(front, options.Proxy, options.ProxyChosen, configText, ct).ConfigureAwait(false);
         if (carrier.Refusal is { } refusal)
         {
@@ -199,12 +204,17 @@ internal sealed class TunnelController : IDisposable
 
         // The size is read off the link to the server, which the carrier is about to hide behind the loopback.
         var underlay = resolved;
+        var physicalPort = carried ? options.Proxy?.Record.Proxy.Port ?? front?.Port ?? 0 : ConfigServices.EndpointPort(configText);
         if (carrier.LocalPort > 0)
         {
             // The engine dials the carrier instead of the server, and the address that has to stay outside the
             // tunnel is the front's, not the endpoint's.
             endpointIp = carrier.Address;
             resolved = WgConfigEditor.SetEndpoint(resolved, $"{Loopback}:{carrier.LocalPort}");
+            if (physicalPort > 0 && IPAddress.TryParse(endpointIp, out var address))
+            {
+                underlay = WgConfigEditor.SetEndpoint(underlay, new IPEndPoint(address, physicalPort).ToString());
+            }
         }
         else if (endpointIp is null && WgConfigEditor.GetEndpoint(configText) is { Length: > 0 } named)
         {
@@ -284,12 +294,9 @@ internal sealed class TunnelController : IDisposable
         var raised = false;
         try
         {
-            _carrier = carrier.WebSocket;
-            _xhttp = carrier.XHttp;
+            TakeCarrier(carrier);
             _proxySelection = options.Proxy;
             RunningTransport = RunningTransportProxy.From(options.Proxy, configText);
-            _proxyAddress = IPAddress.TryParse(carrier.Address, out var carrierAddress) ? carrierAddress : null;
-            carrier.Taken = true;
 
             // Read before the tunnel routes land, while the machine's own path is the only one there is.
             var hop = await PhysicalHopAsync(ct).ConfigureAwait(false);
@@ -336,11 +343,34 @@ internal sealed class TunnelController : IDisposable
             // connect never leaves a tunnel that carries traffic under no rules.
             try
             {
+                var spare = carried ? carrier.Alternate : endpoints.ElementAtOrDefault(1)?.Address;
+                var alternate = spare is null ? null : await EndpointRouteAsync(spare.ToString(), ct).ConfigureAwait(false);
                 var failure = await ApplyNetworkAsync(config, allowedIps, endpointIp, MtuPlan.ResolveForLink(options.Transport, underlay), ct).ConfigureAwait(false);
                 if (failure is not null)
                 {
                     await DownAsync(ct).ConfigureAwait(false);
                     return Refused(failure);
+                }
+
+                if (spare is not null && alternate is not null && !await AddressAnsweredAsync(FirstAddressBudget, ct).ConfigureAwait(false))
+                {
+                    var point = new IPEndPoint(spare, physicalPort);
+                    Func<CancellationToken, Task<PendingCarrier>>? open = carried
+                        ? token => StartCarrierAsync(front, options.Proxy, options.ProxyChosen, configText, spare, true, token)
+                        : null;
+                    var replacement = await MoveEndpointAsync(daemon, uapi, config, point, alternate, open, ct).ConfigureAwait(false);
+                    if (replacement is not null)
+                    {
+                        config = replacement;
+                        endpointIp = alternate.Address;
+                        EndpointAddress = endpointIp;
+                        var mtu = MtuPlan.ResolveForLink(options.Transport, WgConfigEditor.SetEndpoint(underlay, point.ToString()));
+                        var changed = await Shell.RunAsync("ip", ct, "link", "set", "dev", _iface, "mtu", mtu.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+                        if (changed.ExitCode != 0)
+                        {
+                            _log.Warn("tunnel", $"the MTU of the alternate address was not applied: {changed.Output}");
+                        }
+                    }
                 }
 
                 // Inbound access off holds the tunnel off this machine; with it on the ranges above carry it and no table stands.
@@ -530,10 +560,10 @@ internal sealed class TunnelController : IDisposable
             return false;
         }
 
-        var (resolved, endpointIp) = await ResolveEndpointAsync(_sessionConfig, _log, ct).ConfigureAwait(false);
-        var endpoint = WgConfigEditor.GetEndpoint(resolved);
-        var peer = PeerKeyHex(resolved);
-        if (endpointIp is null || string.IsNullOrEmpty(endpoint) || string.IsNullOrEmpty(peer))
+        var endpoints = await ResolveEndpointsAsync(_sessionConfig, ct).ConfigureAwait(false);
+        var endpoint = endpoints.FirstOrDefault(one => one.Address.ToString() == EndpointAddress) ?? endpoints.FirstOrDefault();
+        var peer = PeerKeyHex(_sessionConfig);
+        if (endpoint is null || string.IsNullOrEmpty(peer))
         {
             return false;
         }
@@ -541,11 +571,11 @@ internal sealed class TunnelController : IDisposable
         try
         {
             await daemon.ConfigureAsync($"public_key={peer}\nendpoint={endpoint}", ct).ConfigureAwait(false);
-            EndpointAddress = endpointIp;
+            EndpointAddress = endpoint.Address.ToString();
             _log.Info("tunnel", $"{_iface} now dials {endpoint}");
             if (repin)
             {
-                await RepinAsync(endpointIp, ct).ConfigureAwait(false);
+                await RepinAsync(endpoint.Address, ct).ConfigureAwait(false);
             }
 
             return true;
@@ -1168,6 +1198,26 @@ internal sealed class TunnelController : IDisposable
         return false;
     }
 
+    // Waits for the peer to complete a handshake.
+    private async Task<bool> AddressAnsweredAsync(TimeSpan budget, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(budget);
+        try
+        {
+            while (!await HandshakeSeenAsync(deadline.Token).ConfigureAwait(false))
+            {
+                await Task.Delay(250, deadline.Token).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     // Refuses the connect with an actionable reason when the host cannot carry a tunnel.
     private TunnelFailure? Preflight(bool carried)
     {
@@ -1244,14 +1294,37 @@ internal sealed class TunnelController : IDisposable
             return new PendingCarrier(refusal: new TunnelFailure(ConnectFailureReason.TransportRejected, "proxy-platform-unsupported"));
         }
 
-        if (selected?.Record.Proxy.Transport is "http" or "xhttp" or "quic")
+        var host = offered?.Host ?? selected?.Record.Proxy.Host;
+        if (host is null)
         {
-            var address = await ResolveHostAsync(selected.Record.Proxy.Host, ct).ConfigureAwait(false);
-            if (address is null)
+            return new PendingCarrier();
+        }
+
+        var addresses = await ResolveHostAsync(host, ct).ConfigureAwait(false);
+        var refusal = new TunnelFailure(ConnectFailureReason.UnderlayUnreachable, "proxy-no-address");
+        for (var index = 0; index < addresses.Count; index++)
+        {
+            var address = addresses[index];
+            var candidate = await StartCarrierAsync(offered, selected, chosen, configText, address, addresses.Count > 1, ct).ConfigureAwait(false);
+            if (candidate.Refusal is not { Reason: ConnectFailureReason.UnderlayUnreachable } failed)
             {
-                return new PendingCarrier(refusal: new TunnelFailure(ConnectFailureReason.UnderlayUnreachable, "proxy-no-address"));
+                candidate.Alternate = addresses.ElementAtOrDefault(index + 1);
+                return candidate;
             }
 
+            candidate.Dispose();
+            refusal = failed;
+            _log.Warn("tunnel", $"the proxy did not open on {address}: {failed.Detail}");
+        }
+
+        return new PendingCarrier(refusal: refusal);
+    }
+
+    private async Task<PendingCarrier> StartCarrierAsync(WsEndpoint? offered, ResolvedTransportProxy? selected,
+        bool chosen, string configText, IPAddress address, bool verifyFront, CancellationToken ct)
+    {
+        if (selected?.Record.Proxy.Transport is "http" or "xhttp" or "quic")
+        {
             try
             {
                 await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
@@ -1262,7 +1335,7 @@ internal sealed class TunnelController : IDisposable
                 _log.Error("tunnel", "the XHTTP carrier could not start", ex);
                 return new PendingCarrier(refusal: ex is TransportProxyFault fault
                     ? new TunnelFailure(TransportProxyProbes.FailureReason(fault.Code), fault.Message)
-                    : Refused(ex is TransportProxyFault failure ? failure.Code : "xhttp-runtime-start"));
+                    : Refused("xhttp-runtime-start"));
             }
         }
 
@@ -1277,17 +1350,11 @@ internal sealed class TunnelController : IDisposable
             return new PendingCarrier(refusal: Refused("bad-endpoint"));
         }
 
-        var frontAddress = await ResolveHostAsync(front.Host, ct).ConfigureAwait(false);
-        if (frontAddress is null)
-        {
-            return new PendingCarrier(refusal: new TunnelFailure(ConnectFailureReason.UnderlayUnreachable, "proxy-no-address"));
-        }
-
         if (selected is not null)
         {
             try
             {
-                await TransportProxyProbes.EnsureTargetAsync(selected, frontAddress, ct).ConfigureAwait(false);
+                await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
             }
             catch (TransportProxyFault ex)
             {
@@ -1295,11 +1362,36 @@ internal sealed class TunnelController : IDisposable
             }
         }
 
-        var carrier = WsCarrier.Start(front, frontAddress, targetPort,
-            front.Offered ? ServiceToken.HeaderOf(configText) : null, null, Note,
+        var authorization = front.Offered ? ServiceToken.HeaderOf(configText) : null;
+        if (verifyFront)
+        {
+            var (outcome, detail) = await WsCarrier.ProbeAsync(front, address, targetPort, authorization, null, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (outcome != WsFrontOutcome.Ok)
+            {
+                var code = outcome switch
+                {
+                    WsFrontOutcome.Tls => "proxy-tls",
+                    WsFrontOutcome.Refused => WsCarrier.RefusalFault(detail),
+                    _ => "proxy-no-answer",
+                };
+                return new PendingCarrier(refusal: new TunnelFailure(TransportProxyProbes.FailureReason(code), code));
+            }
+        }
+
+        var carrier = WsCarrier.Start(front, address, targetPort, authorization, null, Note,
             chosen || front.Offered ? FrontAsker : null, chosen ? null : Gone);
         _log.Info("tunnel", $"the tunnel is carried inside a websocket to {front.Display()}; the engine dials {Loopback}:{carrier.LocalPort}");
-        return new PendingCarrier(carrier, address: frontAddress.ToString());
+        return new PendingCarrier(carrier, address: address.ToString());
+    }
+
+    // Takes over the carrier for the current peer.
+    private void TakeCarrier(PendingCarrier carrier)
+    {
+        _carrier = carrier.WebSocket;
+        _xhttp = carrier.XHttp;
+        _proxyAddress = IPAddress.TryParse(carrier.Address, out var address) ? address : null;
+        carrier.Taken = true;
     }
 
     private sealed class PendingCarrier : IDisposable
@@ -1307,6 +1399,7 @@ internal sealed class TunnelController : IDisposable
         public WsCarrier? WebSocket { get; }
         public XHttpProcess? XHttp { get; }
         public string? Address { get; }
+        public IPAddress? Alternate { get; set; }
         public TunnelFailure? Refusal { get; }
         public bool Taken { get; set; }
         public int LocalPort => WebSocket?.LocalPort ?? XHttp?.LocalPort ?? 0;
@@ -1357,62 +1450,44 @@ internal sealed class TunnelController : IDisposable
         }
     }
 
-    // One address for a host, as the tunnel dials it.
-    private static async Task<IPAddress?> ResolveHostAsync(string host, CancellationToken ct)
+    // Resolves the preferred address of each family.
+    private async Task<IReadOnlyList<IPAddress>> ResolveHostAsync(string host, CancellationToken ct)
     {
         if (host.Length == 0)
         {
-            return null;
+            return [];
         }
 
         if (IPAddress.TryParse(host, out var literal))
         {
-            return literal;
+            return [literal];
         }
 
         try
         {
             var addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-            return Array.Find(addresses, one => one.AddressFamily == AddressFamily.InterNetwork);
+            return [.. addresses.Where(one => one.AddressFamily == AddressFamily.InterNetwork).Take(1),
+                .. addresses.Where(one => one.AddressFamily == AddressFamily.InterNetworkV6).Take(1)];
         }
-        catch (Exception ex) when (ex is SocketException or ArgumentException or OperationCanceledException)
+        catch (Exception ex) when (ex is SocketException or ArgumentException)
         {
-            return null;
+            _log.Error("tunnel", $"resolving {host} failed", ex);
+            return [];
         }
     }
 
-    // The engine does not resolve names, so a hostname endpoint is rewritten to its address.
-    private static async Task<(string Config, string? EndpointIp)> ResolveEndpointAsync(string config, AgentLog log, CancellationToken ct)
+    // Resolves the addresses of the configured peer.
+    private async Task<IReadOnlyList<IPEndPoint>> ResolveEndpointsAsync(string config, CancellationToken ct)
     {
-        var endpoint = WgConfigEditor.GetEndpoint(config);
-        var colon = endpoint?.LastIndexOf(':') ?? -1;
-        if (endpoint is null || colon <= 0)
+        var port = ConfigServices.EndpointPort(config);
+        if (port == 0)
         {
-            return (config, null);
+            return [];
         }
 
-        var host = endpoint[..colon].Trim('[', ']');
-        var port = endpoint[(colon + 1)..];
-        if (IPAddress.TryParse(host, out var literal))
-        {
-            return (config, literal.ToString());
-        }
-
-        var addresses = Array.Empty<IPAddress>();
-        try
-        {
-            addresses = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-        }
-        catch (SocketException ex)
-        {
-            log.Warn("tunnel", $"{host} does not resolve: {ex.Message}");
-            return (config, null);
-        }
-
-        var resolved = Array.Find(addresses, a => a.AddressFamily == AddressFamily.InterNetwork) ?? Array.Find(addresses, _ => true);
-        return resolved is null
-            ? (config, null)
-            : (WgConfigEditor.SetEndpoint(config, $"{resolved}:{port}"), resolved.ToString());
+        var host = ConfigServices.Host(config);
+        var addresses = await ResolveHostAsync(host, ct).ConfigureAwait(false);
+        return [.. addresses.Select(address => new IPEndPoint(address, port))];
     }
 
     // Waits for the daemon to publish its control socket.
@@ -1506,9 +1581,9 @@ internal sealed class TunnelController : IDisposable
     }
 
     // The hop the machine reaches the internet through, which a bypassed destination is pinned to.
-    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct)
+    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct, AddressFamily family = AddressFamily.InterNetwork)
     {
-        var lookup = await Shell.RunAsync("ip", ct, "route", "show", "default").ConfigureAwait(false);
+        var lookup = await Shell.RunAsync("ip", ct, family == AddressFamily.InterNetworkV6 ? "-6" : "-4", "route", "show", "default").ConfigureAwait(false);
         if (lookup.ExitCode != 0)
         {
             return (null, null);
@@ -1527,39 +1602,133 @@ internal sealed class TunnelController : IDisposable
         return (null, null);
     }
 
-    // Keeps the peer reachable off-tunnel while a default route is in place.
-    private async Task PinEndpointAsync(string endpointIp, CancellationToken ct)
+    private sealed record EndpointRoute(string Address, string? Via, string Device)
+    {
+        public string[] Hop => Via is null ? ["dev", Device] : ["via", Via, "dev", Device];
+    }
+
+    // Finds the route the peer uses beside the tunnel.
+    private async Task<EndpointRoute?> EndpointRouteAsync(string endpointIp, CancellationToken ct)
     {
         var lookup = await Shell.RunAsync("ip", ct, "route", "get", endpointIp).ConfigureAwait(false);
         if (lookup.ExitCode != 0)
         {
-            return;
+            return null;
         }
 
-        var via = Shell.Token(lookup.Output, "via");
         var dev = Shell.Token(lookup.Output, "dev");
-        if (via is null || dev is null || dev == _iface)
+        return dev is null || dev == _iface ? null : new EndpointRoute(endpointIp, Shell.Token(lookup.Output, "via"), dev);
+    }
+
+    // Keeps the peer reachable off-tunnel while a default route is in place.
+    private async Task PinEndpointAsync(string endpointIp, CancellationToken ct)
+    {
+        if (await EndpointRouteAsync(endpointIp, ct).ConfigureAwait(false) is not { Via: not null } route)
         {
             return;
         }
 
-        var pinned = await Shell.RunAsync("ip", ct, "route", "add", endpointIp, "via", via, "dev", dev).ConfigureAwait(false);
+        var pinned = await Shell.RunAsync("ip", ct, ["route", "add", route.Address, .. route.Hop]).ConfigureAwait(false);
         if (pinned.ExitCode == 0)
         {
             _pinnedEndpoint = endpointIp;
-            _pinnedHop = $"{endpointIp} via {via} dev {dev}";
+            _pinnedHop = $"{endpointIp} {string.Join(' ', route.Hop)}";
             _log.Route(_pinnedHop);
         }
     }
 
-    // Pins the server's address to the hop the machine leaves through now, where it was pinned to another one.
-    private async Task RepinAsync(string endpointIp, CancellationToken ct)
+    // Points the live peer to the alternate address and moves its physical route.
+    private async Task<string?> MoveEndpointAsync(AwgDaemon daemon, string current, string config, IPEndPoint endpoint,
+        EndpointRoute route, Func<CancellationToken, Task<PendingCarrier>>? open, CancellationToken ct)
     {
-        if (_pinnedEndpoint is not { } pinned || await PhysicalHopAsync(ct).ConfigureAwait(false) is not ({ } via, { } dev))
+        ct.ThrowIfCancellationRequested();
+        var ownsRoute = route.Device != "lo"
+            && (await Shell.RunAsync("ip", CancellationToken.None, ["route", "add", route.Address, .. route.Hop]).ConfigureAwait(false)).ExitCode == 0;
+        var moved = false;
+        try
+        {
+            if ((!ownsRoute && await EndpointRouteAsync(route.Address, ct).ConfigureAwait(false) is null)
+                || await HandshakeSeenAsync(ct).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(AlternateAddressBudget);
+            using var carrier = open is null ? null : await open(budget.Token).ConfigureAwait(false);
+            if (carrier?.Refusal is { } refusal)
+            {
+                _log.Warn("tunnel", $"the proxy did not open on {route.Address}: {refusal.Detail}");
+                return null;
+            }
+
+            if (carrier is not null && await HandshakeSeenAsync(ct).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            var replacement = WgConfigEditor.SetEndpoint(config, carrier is null ? endpoint.ToString() : $"{Loopback}:{carrier.LocalPort}");
+            var uapi = WgQuickToUapi.Convert(replacement);
+            if (uapi is null)
+            {
+                return null;
+            }
+
+            await daemon.ConfigureAsync(uapi, ct).ConfigureAwait(false);
+            _log.Info("tunnel", $"no handshake on {EndpointAddress}; {_iface} now dials {route.Address}");
+            if (!await AddressAnsweredAsync(AlternateAddressBudget, ct).ConfigureAwait(false))
+            {
+                await daemon.ConfigureAsync(current, ct).ConfigureAwait(false);
+                _log.Info("tunnel", $"no handshake on {route.Address}; {_iface} now dials {EndpointAddress}");
+                return null;
+            }
+
+            var previous = _pinnedEndpoint;
+            _pinnedEndpoint = ownsRoute ? route.Address : null;
+            _pinnedHop = ownsRoute ? $"{route.Address} {string.Join(' ', route.Hop)}" : null;
+            moved = true;
+            if (previous is not null)
+            {
+                await Shell.RunAsync("ip", CancellationToken.None, "route", "del", previous).ConfigureAwait(false);
+            }
+
+            if (carrier is not null)
+            {
+                var oldWebSocket = _carrier;
+                var oldXHttp = _xhttp;
+                TakeCarrier(carrier);
+                oldWebSocket?.Dispose();
+                if (oldXHttp is not null)
+                {
+                    await oldXHttp.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            return replacement;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            _log.Error("tunnel", $"opening the proxy on {route.Address} timed out", ex);
+            return null;
+        }
+        finally
+        {
+            if (ownsRoute && !moved)
+            {
+                await Shell.RunAsync("ip", CancellationToken.None, "route", "del", route.Address).ConfigureAwait(false);
+            }
+        }
+    }
+
+    // Pins the server's address to the hop the machine leaves through now, where it was pinned to another one.
+    private async Task RepinAsync(IPAddress endpoint, CancellationToken ct)
+    {
+        if (_pinnedEndpoint is not { } pinned || await PhysicalHopAsync(ct, endpoint.AddressFamily).ConfigureAwait(false) is not ({ } via, { } dev))
         {
             return;
         }
 
+        var endpointIp = endpoint.ToString();
         var hop = $"{endpointIp} via {via} dev {dev}";
         if (string.Equals(hop, _pinnedHop, StringComparison.Ordinal))
         {

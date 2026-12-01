@@ -46,6 +46,11 @@ internal static class TunnelPaths
     }
 
     /// <summary>
+    /// Carries the endpoint address for the current dial.
+    /// </summary>
+    public static string DialEndpointKey(string name) => $"dial-endpoint:{name}";
+
+    /// <summary>
     /// Settings key carrying what a tunnel is on the hook for while several of them are up.
     /// </summary>
     public static string DutiesKey(string name)

@@ -14,6 +14,8 @@ using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Routing;
 using Java.Net;
+using IPAddress = System.Net.IPAddress;
+using IPEndPoint = System.Net.IPEndPoint;
 
 namespace AmneziaGeo.Android.Engine;
 
@@ -193,6 +195,8 @@ public sealed class GeoVpnService : VpnService
     private const int HandshakeWaitSeconds = 30;
     // How long the server of a configuration the head wants to move to is waited for.
     private const int SwitchWaitMs = 7_000;
+    private const int SwitchBudgetMs = 13_000;
+    private const int AlternateWaitMs = 5_000;
     private const int HandshakePollMs = 500;
     private const int TrafficWaitSeconds = 20;
     private const int TrafficPollMs = 250;
@@ -308,7 +312,8 @@ public sealed class GeoVpnService : VpnService
     private readonly SessionMarks _session = new();
 
     // Server names and the IPv4 addresses they resolved to last.
-    private static readonly ConcurrentDictionary<string, string> _resolvedHosts = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<(string Network, string Host), IPAddress[]> _resolvedHosts = new();
+    private static readonly ConcurrentDictionary<(string Network, string Host), IPAddress> _answeredHosts = new();
     private VpnStage _stage = VpnStage.Disconnected;
 
     // What the notification says and of which configuration, the line it showed last and since when the stage stands.
@@ -1245,7 +1250,13 @@ public sealed class GeoVpnService : VpnService
             name = acceptedName;
             // Makes the peer answer on its own, so a quiet link is neither dropped by the provider nor mistaken
             // for a live one.
-            var resolved = WgConfigEditor.EnsurePersistentKeepalive(transportProxy is null ? ResolveEndpoint(config) : config, KeepaliveSeconds);
+            var resolved = transportProxy is null && (string.IsNullOrEmpty(wsHost) || wsPort <= 0)
+                ? ResolveEndpoint(config, engineLog, ct).Config
+                : WgConfigEditor.EnsurePersistentKeepalive(config, KeepaliveSeconds);
+            if (resolved is null)
+            {
+                return DialOutcome.Failed(ConnectFailureReason.NoHandshake, "no handshake on any endpoint address");
+            }
             // The size is read off the link to the server, which the carrier is about to hide behind the loopback.
             var underlay = resolved;
             var servers = vpnDnsNetwork ? [] : DnsServers(vpnDns is { Length: > 0 } picked ? picked : WgConfigEditor.GetDns(resolved));
@@ -1299,7 +1310,7 @@ public sealed class GeoVpnService : VpnService
                 return DialOutcome.Failed(ConnectFailureReason.Unknown);
             }
 
-            var carrier = await StartCarrierAsync(config, wsHost, wsPort, wsOffered, ct, name, transportProxy, sessionId).ConfigureAwait(false);
+            var carrier = await StartCarrierAsync(config, wsHost, wsPort, wsOffered, engineLog, ct, name, transportProxy, sessionId).ConfigureAwait(false);
             if (carrier is not null)
             {
                 _carrier = carrier.WebSocket;
@@ -1413,6 +1424,15 @@ public sealed class GeoVpnService : VpnService
             }
 
             Report($"VPN startup WG handshake received at {startup.ElapsedMilliseconds} ms");
+            if (_reach.Server is { } answered)
+            {
+                var host = transportProxy?.Record?.Proxy?.Host
+                    ?? (wsPort > 0 && !string.IsNullOrEmpty(wsHost)
+                        ? WsEndpoint.Of(wsHost, wsPort, WgConfigEditor.GetEndpoint(config), string.Empty).Host
+                        : ConfigServices.Host(config));
+                _answeredHosts[HostKey(host)] = answered;
+            }
+
             var keepalive = new CancellationTokenSource();
             _keepalive = keepalive;
             // What the tunnel loses: the peer counters keep no trace of a packet that never arrived, so the far
@@ -1905,7 +1925,7 @@ public sealed class GeoVpnService : VpnService
             else
             {
                 Tell(verdict == SwitchVerdict.Silent
-                    ? $"the server of {request.Name} did not answer in {SwitchWaitMs / 1000} s, so the tunnel stays on {standing}"
+                    ? $"the server of {request.Name} did not answer, so the tunnel stays on {standing}"
                     : $"the server of {request.Name} could not be asked before the tunnel leaves {standing}");
             }
 
@@ -1916,51 +1936,39 @@ public sealed class GeoVpnService : VpnService
     // What the server of a configuration said to a handshake.
     private async Task<string> AskedAsync(SwitchRequest request)
     {
+        using var budget = new CancellationTokenSource(SwitchBudgetMs);
         try
         {
-            return SwitchVerdict.Of(await AnswersAsync(request).ConfigureAwait(false));
+            var ct = budget.Token;
+            var answer = Task.Run(() => AnswersAsync(request, ct), ct);
+            return SwitchVerdict.Of(await answer.WaitAsync(ct).ConfigureAwait(false));
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("GeoVpnService", "asking the server before the switch failed: " + ex);
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("GeoVpnService", error, "asking the server before the switch failed");
             return SwitchVerdict.Unknown;
         }
     }
 
     // Whether the server of a configuration answers a handshake; null when it could not be asked.
-    private async Task<bool?> AnswersAsync(SwitchRequest request)
+    private async Task<bool?> AnswersAsync(SwitchRequest request, CancellationToken ct)
     {
-        var resolved = request.TransportProxy is null ? Resolved(request.Config) : WgConfigEditor.EnsurePersistentKeepalive(request.Config, KeepaliveSeconds);
-        if (resolved is null)
-        {
-            return false;
-        }
-
-        var carrier = await StartCarrierAsync(request.Config, request.WsHost, request.WsPort, request.WsOffered,
-            CancellationToken.None, transportProxy: request.TransportProxy).ConfigureAwait(false);
-        try
-        {
-            var dialled = carrier is null ? resolved : WgConfigEditor.SetEndpoint(resolved, $"{ProxyHost}:{carrier.LocalPort}");
-            var uapi = WgQuickToUapi.Convert(dialled);
-            return uapi is null ? null : AwgEngine.Probe(uapi, Protect, SwitchWaitMs, request.EngineLog);
-        }
-        finally
-        {
-            carrier?.Dispose();
-        }
-    }
-
-    // The configuration with the name of its server resolved; null when the name does not resolve.
-    private static string? Resolved(string config)
-    {
-        try
-        {
-            return WgConfigEditor.EnsurePersistentKeepalive(ResolveEndpoint(config), KeepaliveSeconds);
-        }
-        catch (UnknownHostException)
+        if (_shape is { Config: var running }
+            && WgConfigEditor.GetPrivateKey(running) is { } key && key == WgConfigEditor.GetPrivateKey(request.Config)
+            && WgConfigEditor.GetPeerPublicKey(running) == WgConfigEditor.GetPeerPublicKey(request.Config))
         {
             return null;
         }
+
+        if (request.TransportProxy is null && (string.IsNullOrEmpty(request.WsHost) || request.WsPort <= 0))
+        {
+            return ResolveEndpoint(request.Config, request.EngineLog, ct, checkPeer: true).Answered;
+        }
+
+        using var carrier = await StartCarrierAsync(request.Config, request.WsHost, request.WsPort, request.WsOffered,
+            request.EngineLog, ct, transportProxy: request.TransportProxy, checkPeer: true).ConfigureAwait(false);
+        return carrier is not null;
     }
 
     // Measures the destination the head left here. Only this process can excuse a socket from the tunnel, so a
@@ -3888,41 +3896,101 @@ public sealed class GeoVpnService : VpnService
     // offers, which takes the token of the config, else at the address the head passes. The front is resolved
     // here, while the machine still answers lookups of its own, and the carrier's socket is excused from the
     // tunnel, or it would be asked to carry itself.
-    private async Task<TransportCarrier?> StartCarrierAsync(string config, string? host, int port, bool offered,
-        CancellationToken ct, string? name = null, ResolvedTransportProxy? transportProxy = null, string sessionId = "")
+    private async Task<TransportCarrier?> StartCarrierAsync(string config, string? host, int port, bool offered, int engineLog,
+        CancellationToken ct, string? name = null, ResolvedTransportProxy? transportProxy = null, string sessionId = "", bool checkPeer = false)
     {
-        if (transportProxy is { } selected)
+        var proxy = transportProxy?.Record?.Proxy;
+        if (transportProxy is not null && proxy is null)
         {
-            return await StartSelectedCarrierAsync(config, selected, name, ct).ConfigureAwait(false);
+            throw new TransportProxyFault("bad-proxy");
         }
 
-        if (string.IsNullOrEmpty(host) || port <= 0)
+        if (proxy is null && (string.IsNullOrEmpty(host) || port <= 0))
         {
             return null;
         }
 
-        var endpoint = WgConfigEditor.GetEndpoint(config) ?? string.Empty;
-        var colon = endpoint.LastIndexOf(':');
-        if (colon <= 0 || !int.TryParse(endpoint[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var targetPort))
+        var legacy = WsEndpoint.Of(host, port, WgConfigEditor.GetEndpoint(config), string.Empty);
+        var addresses = ResolvePhysical(proxy?.Host ?? legacy.Host);
+        if (addresses.Length == 0)
         {
-            Report("this configuration asks to be carried inside a websocket, but its Endpoint names no port");
+            throw new TransportProxyFault("proxy-dns-failed");
+        }
+
+        var fault = default(TransportProxyFault);
+        for (var index = 0; index < addresses.Length; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var address = addresses[index];
+            var carrier = default(TransportCarrier);
+            var alternate = index + 1 < addresses.Length;
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (alternate)
+            {
+                opening.CancelAfter(AlternateWaitMs);
+            }
+
+            try
+            {
+                carrier = transportProxy is { } selected
+                    ? await StartSelectedCarrierAsync(config, selected, address, opening.Token).ConfigureAwait(false)
+                    : StartLegacyCarrier(config, legacy with { Offered = offered }, address, name, sessionId);
+                var dialled = WgConfigEditor.SetEndpoint(config, $"{ProxyHost}:{carrier.LocalPort}");
+                var answer = addresses.Length > 1 || checkPeer
+                    ? ProbeHandshake(dialled, engineLog, alternate ? AlternateWaitMs : SwitchWaitMs, ct)
+                    : null;
+                if (answer == true || answer is null && !checkPeer)
+                {
+                    if (name is not null)
+                    {
+                        _reach = (address, proxy?.Port ?? legacy.Port);
+                    }
+
+                    var chosen = carrier;
+                    carrier = null;
+                    return chosen;
+                }
+
+                Report($"the proxy at {address} carried no handshake");
+            }
+            catch (TransportProxyFault ex) when (alternate && ex.Code is ("proxy-no-answer" or "proxy-unavailable"))
+            {
+                using var error = global::Java.Lang.Throwable.FromException(ex);
+                global::Android.Util.Log.Warn("GeoVpnService", error, $"the proxy at {address} did not answer");
+                fault = ex;
+            }
+            catch (System.OperationCanceledException ex) when (alternate && opening.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                using var error = global::Java.Lang.Throwable.FromException(ex);
+                global::Android.Util.Log.Warn("GeoVpnService", error, $"opening the proxy at {address} timed out");
+            }
+            finally
+            {
+                carrier?.Dispose();
+            }
+        }
+
+        if (checkPeer)
+        {
             return null;
         }
 
-        var named = WsEndpoint.Of(host, port, endpoint, string.Empty);
-        var front = offered ? named with { Offered = true } : named;
-        var address = ResolveHostV4(front.Host);
-        if (address is null || !System.Net.IPAddress.TryParse(address, out var parsed))
+        throw fault ?? new TransportProxyFault("proxy-no-answer");
+    }
+
+    private TransportCarrier StartLegacyCarrier(string config, WsEndpoint front, IPAddress address,
+        string? name, string sessionId)
+    {
+        var targetPort = ConfigServices.EndpointPort(config);
+        if (targetPort <= 0)
         {
-            Report($"the websocket front {front.Display()} has no address to dial");
-            return null;
+            throw new TransportProxyFault("bad-proxy-target");
         }
 
-        var carrier = WsCarrier.Start(front, parsed, targetPort, front.Offered ? ServiceToken.HeaderOf(config) : null, socket => Protect(socket.Handle.ToInt32()),
+        var carrier = WsCarrier.Start(front, address, targetPort, front.Offered ? ServiceToken.HeaderOf(config) : null, socket => Protect(socket.Handle.ToInt32()),
             (message, ex) => Report(ex is null ? message : $"{message}: {ex.Message}"),
-            name is not null && front.Offered ? FrontAsker(config, parsed) : null,
+            name is not null && front.Offered ? FrontAsker(config, address) : null,
             name is null ? null : () => FrontGone(sessionId));
-        _reach = (parsed, front.Port);
         Report($"the tunnel is carried inside a websocket to {front.Display()}; the engine dials it on {ProxyHost}:{carrier.LocalPort}");
         return new TransportCarrier(carrier, carrier.LocalPort, carrier);
     }
@@ -3932,7 +4000,7 @@ public sealed class GeoVpnService : VpnService
         public void Dispose() => Lifetime.Dispose();
     }
 
-    private async Task<TransportCarrier> StartSelectedCarrierAsync(string config, ResolvedTransportProxy selected, string? name, CancellationToken ct)
+    private async Task<TransportCarrier> StartSelectedCarrierAsync(string config, ResolvedTransportProxy selected, IPAddress address, CancellationToken ct)
     {
         if (selected.Record?.Proxy is not { } proxy || selected.TargetPort is < 1 or > 65535
             || string.IsNullOrWhiteSpace(selected.TargetHost))
@@ -3946,14 +4014,8 @@ public sealed class GeoVpnService : VpnService
         }
 
         var preparation = Stopwatch.StartNew();
-        var address = ResolvePhysical(proxy.Host);
-        Report($"VPN startup proxy address resolved at {preparation.ElapsedMilliseconds} ms");
         await TransportProxyProbes.EnsureTargetAsync(selected, address, ct, socket => Protect(socket.Handle.ToInt32())).ConfigureAwait(false);
         Report($"VPN startup proxy target checked at {preparation.ElapsedMilliseconds} ms");
-        if (name is not null)
-        {
-            _reach = (address, proxy.Port);
-        }
 
         if (proxy.Transport == "websocket")
         {
@@ -4006,19 +4068,40 @@ public sealed class GeoVpnService : VpnService
         }
     }
 
-    private System.Net.IPAddress ResolvePhysical(string host)
+    private (string Network, string Host) HostKey(string host) =>
+        (AndroidNetworks.Read(this).UnderKey ?? string.Empty, host.Trim('[', ']').ToLowerInvariant());
+
+    private IPAddress[] ResolvePhysical(string host)
     {
-        if (System.Net.IPAddress.TryParse(host, out var literal))
+        var key = HostKey(host);
+        if (IPAddress.TryParse(key.Host, out var literal))
         {
-            return literal;
+            return [literal];
         }
 
-        var network = AndroidNetworks.Under(this) ?? throw new TransportProxyFault("proxy-network-missing");
-        var addresses = network.GetAllByName(host)
-            .Select(address => System.Net.IPAddress.TryParse(address.HostAddress, out var parsed) ? parsed : null)
-            .Where(address => address is not null)
-            .OrderBy(address => address!.AddressFamily == AddressFamily.InterNetwork ? 0 : 1);
-        return addresses.FirstOrDefault() ?? throw new TransportProxyFault("proxy-dns-failed");
+        var network = AndroidNetworks.Under(this);
+        var addresses = Array.Empty<IPAddress>();
+        try
+        {
+            var resolved = (network?.GetAllByName(key.Host) ?? InetAddress.GetAllByName(key.Host)) ?? [];
+            addresses = [.. resolved.Select(address => IPAddress.TryParse(address.HostAddress, out var parsed) ? parsed : null)
+                .OfType<IPAddress>()
+                .Distinct()];
+            if (addresses.Length > 0)
+            {
+                _resolvedHosts[key] = addresses;
+            }
+        }
+        catch (UnknownHostException ex)
+        {
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("GeoVpnService", error, $"the address of {host} could not be resolved");
+            addresses = _resolvedHosts.GetValueOrDefault(key) ?? [];
+        }
+
+        _answeredHosts.TryGetValue(key, out var answered);
+        return [.. addresses.OrderBy(address => address.Equals(answered) ? 0 : address.AddressFamily == AddressFamily.InterNetwork ? 1 : 2)
+            .DistinctBy(address => address.AddressFamily)];
     }
 
     private static ResolvedTransportProxy? ReadTransportProxy(Intent intent)
@@ -4115,62 +4198,42 @@ public sealed class GeoVpnService : VpnService
         Dial(VpnBridge.ReadPlan(), plain, repair: true);
     }
 
-    private static string ResolveEndpoint(string config)
+    private (string? Config, bool? Answered) ResolveEndpoint(string config, int engineLog, CancellationToken ct, bool checkPeer = false)
     {
-        var endpoint = WgConfigEditor.GetEndpoint(config);
-        if (string.IsNullOrEmpty(endpoint))
+        var host = ConfigServices.Host(config);
+        var port = ConfigServices.EndpointPort(config);
+        var kept = WgConfigEditor.EnsurePersistentKeepalive(config, KeepaliveSeconds);
+        if (host.Length == 0 || port <= 0)
         {
-            return config;
+            return (kept, null);
         }
 
-        var colon = endpoint.LastIndexOf(':');
-        if (colon <= 0)
+        var addresses = ResolvePhysical(host);
+        for (var index = 0; index < addresses.Length; index++)
         {
-            return config;
-        }
-
-        var host = endpoint[..colon];
-        var port = endpoint[(colon + 1)..];
-        if (System.Net.IPAddress.TryParse(host, out _))
-        {
-            return config;
-        }
-
-        var ip = ResolveOrRecall(host);
-        return ip is null ? config : WgConfigEditor.SetEndpoint(config, $"{ip}:{port}");
-    }
-
-    // Resolves the server name, or takes the address it resolved to last when the name does not resolve now.
-    private static string? ResolveOrRecall(string host)
-    {
-        try
-        {
-            var ip = ResolveHostV4(host);
-            if (ip is not null)
+            var address = addresses[index];
+            var candidate = WgConfigEditor.SetEndpoint(kept, new IPEndPoint(address, port).ToString());
+            var answer = addresses.Length > 1 || checkPeer
+                ? ProbeHandshake(candidate, engineLog, index + 1 < addresses.Length ? AlternateWaitMs : SwitchWaitMs, ct)
+                : null;
+            if (answer is not false)
             {
-                _resolvedHosts[host] = ip;
+                return (candidate, answer);
             }
 
-            return ip;
+            Report($"the peer at {address} did not answer the handshake");
         }
-        catch (UnknownHostException) when (_resolvedHosts.TryGetValue(host, out var known))
-        {
-            Report($"{host} does not resolve now, so the session is raised on {known}, the address it had last time");
-            return known;
-        }
+
+        return (null, false);
     }
 
-    private static string? ResolveHostV4(string host)
+    private bool? ProbeHandshake(string config, int engineLog, int waitMs, CancellationToken ct)
     {
-        foreach (var address in InetAddress.GetAllByName(host) ?? [])
-        {
-            if (address is Inet4Address v4)
-            {
-                return v4.HostAddress;
-            }
-        }
-
-        return null;
+        ct.ThrowIfCancellationRequested();
+        var uapi = WgQuickToUapi.Convert(WgConfigEditor.EnsurePersistentKeepalive(config, KeepaliveSeconds));
+        var answered = uapi is null ? null : AwgEngine.Probe(uapi, Protect, waitMs, engineLog);
+        ct.ThrowIfCancellationRequested();
+        return answered;
     }
 
     private static (string Ip, int Prefix) SplitCidr(string cidr)

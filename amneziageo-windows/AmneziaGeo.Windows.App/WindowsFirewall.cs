@@ -160,9 +160,19 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                     PermitLan(engine, extraLanCidrs ?? []);
 
                     // Permits the underlay by address: the transport layer carries no ALE_APP_ID to permit it by.
-                    if (underlayEndpoint is not null && underlayEndpoint.AddressFamily == AddressFamily.InterNetwork)
+                    if (underlayEndpoint?.AddressFamily == AddressFamily.InterNetwork)
                     {
                         PermitV4Cidr(engine, $"{underlayEndpoint}/32");
+                    }
+                    else if (underlayEndpoint?.AddressFamily == AddressFamily.InterNetworkV6)
+                    {
+                        var (outgoing, incoming) = PermitV6Range(engine, underlayEndpoint, 128, "Permit VPN endpoint");
+                        if (outgoing != 0 || incoming != 0)
+                        {
+                            throw new InvalidOperationException($"kill-switch: could not permit the IPv6 endpoint (0x{outgoing:X8}, 0x{incoming:X8})");
+                        }
+
+                        PermitNeighborDiscovery(engine);
                     }
 
                     // Stand-in addresses of the shared access point. Nothing leaves the machine to them: the
@@ -1231,29 +1241,51 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
             var slash = cidr.IndexOf('/');
             var address = IPAddress.Parse(cidr[..slash]);
             var prefix = byte.Parse(cidr[(slash + 1)..], System.Globalization.CultureInfo.InvariantCulture);
-            var bytes = address.GetAddressBytes(); // 16 bytes, network order
-            var maskPtr = Marshal.AllocHGlobal(17); // FWP_V6_ADDR_AND_MASK { UINT8 addr[16]; UINT8 prefixLength; }
-            try
+            var (outgoing, incoming) = PermitV6Range(engine, address, prefix, $"Permit LAN v6 {cidr}");
+            if (outgoing != 0 || incoming != 0)
             {
-                Marshal.Copy(bytes, 0, maskPtr, 16);
-                Marshal.WriteByte(maskPtr, 16, prefix);
-                var cond = new[]
-                {
-                    Condition(CondIpRemoteAddress, MatchEqual, FwpV6AddrMask, (ulong)maskPtr),
-                };
+                logger.LogWarning("the IPv6 range {Cidr} of your own network was only partly allowed (outgoing 0x{Out:X8}, incoming 0x{In:X8}); IPv6 devices on the LAN may be unreachable while the tunnel is up", cidr, outgoing, incoming);
+            }
+        }
+    }
 
-                // Best-effort: v6 permit failure must not abort the v4 kill-switch.
-                var rcOut = AddRaw(engine, LayerAleAuthConnectV6, WeightLan, ActionPermit, 0, cond, $"Permit LAN v6 {cidr} (out)");
-                var rcIn = AddRaw(engine, LayerAleAuthRecvAcceptV6, WeightLan, ActionPermit, 0, cond, $"Permit LAN v6 {cidr} (in)");
-                if (rcOut != 0 || rcIn != 0)
-                {
-                    logger.LogWarning("the IPv6 range {Cidr} of your own network was only partly allowed (outgoing 0x{Out:X8}, incoming 0x{In:X8}); IPv6 devices on the LAN may be unreachable while the tunnel is up", cidr, rcOut, rcIn);
-                }
-            }
-            finally
+    private (uint Outgoing, uint Incoming) PermitV6Range(IntPtr engine, IPAddress address, byte prefix, string label)
+    {
+        var maskPtr = Marshal.AllocHGlobal(17);
+        try
+        {
+            Marshal.Copy(address.GetAddressBytes(), 0, maskPtr, 16);
+            Marshal.WriteByte(maskPtr, 16, prefix);
+            var conditions = new[]
             {
-                Marshal.FreeHGlobal(maskPtr);
-            }
+                Condition(CondIpRemoteAddress, MatchEqual, FwpV6AddrMask, (ulong)maskPtr),
+            };
+            return (AddRaw(engine, LayerAleAuthConnectV6, WeightLan, ActionPermit, 0, conditions, $"{label} (out)"),
+                AddRaw(engine, LayerAleAuthRecvAcceptV6, WeightLan, ActionPermit, 0, conditions, $"{label} (in)"));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(maskPtr);
+        }
+    }
+
+    private void PermitNeighborDiscovery(IntPtr engine)
+    {
+        Permit(LayerAleAuthConnectV6, 133);
+        Permit(LayerAleAuthRecvAcceptV6, 134);
+        Permit(LayerAleAuthConnectV6, 135);
+        Permit(LayerAleAuthRecvAcceptV6, 135);
+        Permit(LayerAleAuthConnectV6, 136);
+        Permit(LayerAleAuthRecvAcceptV6, 136);
+
+        void Permit(Guid layer, ushort type)
+        {
+            Add(engine, layer, WeightDhcp, ActionPermit, 0,
+            [
+                Condition(CondIpProtocol, MatchEqual, FwpUint8, ProtocolIcmpV6),
+                Condition(CondIpLocalPort, MatchEqual, FwpUint16, type),
+                Condition(CondIpRemotePort, MatchEqual, FwpUint16, 0),
+            ], "Permit IPv6 Neighbor Discovery");
         }
     }
 

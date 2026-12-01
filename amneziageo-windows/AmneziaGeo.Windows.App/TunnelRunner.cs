@@ -202,9 +202,16 @@ internal sealed class TunnelRunner(
         var legacyCarrier = front is not null && selectedProxy!.Record.Legacy && front.Value.Pin.Length == 0
             && (front.Value.ServerName.Length == 0 || string.Equals(front.Value.ServerName, front.Value.Host, StringComparison.OrdinalIgnoreCase))
             && File.Exists(TunnelPaths.WsTunnelExe());
+        var dialKey = TunnelPaths.DialEndpointKey(name);
+        var dial = await store.GetSettingAsync(dialKey).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(dial))
+        {
+            await store.RemoveSettingAsync(dialKey).ConfigureAwait(false);
+        }
+
         var wsServerIp = useCarrier
-            ? await ResolveHostV4Async(selectedProxy!.Record.Proxy.Host).ConfigureAwait(false)
-                ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The selected proxy has no reachable IPv4 address.")
+            ? await DialAddressAsync(selectedProxy!.Record.Proxy.Host, dial).ConfigureAwait(false)
+                ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The selected proxy has no reachable address.")
             : null;
         var effectiveMtu = MtuPlan.ResolveForLink(transport, config);
         if (selectedProxy is not null)
@@ -537,19 +544,21 @@ internal sealed class TunnelRunner(
         // DNS at bring-up - full tunnel would otherwise resolve the host through the not-yet-up tunnel and die
         // with "No such host". The stored config keeps the hostname; only this in-memory copy carries the IP.
         // Keep the host on-LAN too, so if it stays a hostname the engine resolves it off-tunnel.
-        if (!useCarrier && ParseEndpoint(WgConfigEditor.GetEndpoint(config)) is { } endpointParts
-            && !IPAddress.TryParse(endpointParts.Host, out _))
+        var directEndpoint = useCarrier ? null : TunnelEndpoint.Parse(WgConfigEditor.GetEndpoint(config));
+        var directAddress = directEndpoint is { } parsed
+            ? await PinEndpointAsync(name, parsed.Host, dial).ConfigureAwait(false)
+            : null;
+        if (directEndpoint is { } endpointParts && !IPAddress.TryParse(endpointParts.Host, out _))
         {
             if (!exclusionDomains.Contains(endpointParts.Host))
             {
                 exclusionDomains.Add(endpointParts.Host);
             }
 
-            var pinnedIp = await PinEndpointAsync(name, endpointParts.Host);
-            if (pinnedIp is not null)
+            if (directAddress is not null)
             {
-                config = WgConfigEditor.SetEndpoint(config, $"{pinnedIp}:{endpointParts.Port}");
-                logger.LogInformation("the server name {Host} was resolved to {Ip} before the tunnel came up and is held there, so it stays reachable once DNS moves into the tunnel", endpointParts.Host, pinnedIp);
+                config = WgConfigEditor.SetEndpoint(config, new IPEndPoint(directAddress, endpointParts.Port).ToString());
+                logger.LogInformation("the server name {Host} was resolved to {Ip} before the tunnel came up and is held there, so it stays reachable once DNS moves into the tunnel", endpointParts.Host, directAddress);
             }
             else
             {
@@ -559,7 +568,8 @@ internal sealed class TunnelRunner(
 
         // Probe for the underlay hop. Read from the endpoint because it keeps an explicit off-tunnel route, so the
         // lookup still answers with the physical gateway after the tunnel's default halves are installed.
-        var underlayProbe = useCarrier ? wsServerIp : TunnelEndpoint.Resolve(config);
+        var underlayProbe = wsServerIp ?? directAddress;
+        var routingProbe = underlayProbe?.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.Parse("192.0.2.1") : underlayProbe;
 
         // Bypass floor = the connected subnets, always: a full tunnel with the kill-switch must never
         // blackhole the local LAN, and a split tunnel honours the same manual list. Stored exclusions add to
@@ -629,7 +639,7 @@ internal sealed class TunnelRunner(
             uapi,
             name,
             WgConfigEditor.GetPeerPublicKey(config),
-            () => underlayProbe is null ? (null, 0u) : RouteManager.UnderlayHop(underlayProbe),
+            () => routingProbe is null ? (null, 0u) : routes.EndpointHop(routingProbe),
             killSwitch,
             synReset);
         // The probe attributes each live connection to its process, so a matched app's destination is never taken
@@ -898,7 +908,7 @@ internal sealed class TunnelRunner(
         if (proxy is not null && duties.CarriesDefault)
         {
             var outbound = new NamedProxyOutbound(proxy, substituted, TunnelInterface,
-                () => underlayProbe is null ? 0u : RouteManager.UnderlayHop(underlayProbe).InterfaceIndex,
+                () => routingProbe is null ? 0u : routes.EndpointHop(routingProbe).InterfaceIndex,
                 loggerFactory.CreateLogger<NamedProxyOutbound>());
             substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
@@ -1033,7 +1043,7 @@ internal sealed class TunnelRunner(
             name, endpoint?.ToString() ?? "none", excluded, lanExcluded, connectSw.ElapsedMilliseconds);
 
         // The servers of the other VPNs stay reachable past this tunnel, like its own.
-        otherVpns?.Probe(underlayProbe);
+        otherVpns?.Probe(routingProbe);
         otherVpns?.Square();
 
         // The rule takes the ranges the tunnel carries, so the address of the machine is open to them alone.
@@ -1081,6 +1091,11 @@ internal sealed class TunnelRunner(
         var blockRefresh = Task.CompletedTask;
         try
         {
+            if (endpoint?.AddressFamily == AddressFamily.InterNetworkV6 && !excluded)
+            {
+                throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The IPv6 endpoint has no route beside the tunnel.");
+            }
+
             if (!firewall.BlockApplications(_blockAppMatcher.FilterTargets()))
             {
                 throw new InvalidOperationException("Application blocking rules could not be applied");
@@ -1299,7 +1314,7 @@ internal sealed class TunnelRunner(
         {
             var carried = await WsTunnelTransport.StartAsync(named.Host, named.Port, selected.TargetPort, named.PathPrefix, named.Credentials,
                 token, TunnelPaths.WsHeadersFile(name), line => RecordRejection(name, line),
-                (dialed, stop) => MovedFrontAsync(name, original, dialed, stop), loggerFactory.CreateLogger<WsTunnelTransport>(), ct).ConfigureAwait(false);
+                (dialed, stop) => MovedFrontAsync(name, original, dialed, stop), loggerFactory.CreateLogger<WsTunnelTransport>(), ct, address).ConfigureAwait(false);
             return carried is null
                 ? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The WebSocket carrier did not start.")
                 : new TransportCarrier(legacy: carried);
@@ -1583,81 +1598,19 @@ internal sealed class TunnelRunner(
         return (cidrs, domains);
     }
 
-    private static (string Host, int Port)? ParseEndpoint(string? endpoint)
-    {
-        if (string.IsNullOrWhiteSpace(endpoint))
-        {
-            return null;
-        }
-
-        var colon = endpoint.LastIndexOf(':');
-        if (colon <= 0 || colon == endpoint.Length - 1)
-        {
-            return null;
-        }
-
-        var host = endpoint[..colon].Trim();
-        if (host.Length == 0
-            || !int.TryParse(endpoint[(colon + 1)..].Trim(), System.Globalization.CultureInfo.InvariantCulture, out var port)
-            || port is < 1 or > 65535)
-        {
-            return null;
-        }
-
-        return (host, port);
-    }
-
-    private static IPAddress? ResolveHostV4(string host)
-    {
-        if (IPAddress.TryParse(host, out var literal))
-        {
-            return literal.AddressFamily == AddressFamily.InterNetwork ? literal : null;
-        }
-
-        try
-        {
-            foreach (var address in Dns.GetHostAddresses(host))
-            {
-                if (address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    return address;
-                }
-            }
-        }
-        catch (SocketException)
-        {
-        }
-
-        return null;
-    }
-
     // The lookup runs before the process reports itself running, so it is held inside the service manager's
     // patience: a set coming up points the machine's names at a tunnel that has not answered yet, and there an
     // unbounded lookup costs the whole start window.
-    private static readonly TimeSpan _resolveAttempt = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan _resolveBudget = TimeSpan.FromSeconds(6);
 
-    /// <summary>
-    /// Resolves the endpoint host to an IPv4 in the clean pre-tunnel context, retrying a cold flap within a
-    /// bounded budget, and falls back to the last-known-good IP; persists a fresh resolve as the new
-    /// last-known-good.
-    /// </summary>
-    private async Task<IPAddress?> PinEndpointAsync(string name, string host)
+    private async Task<IPAddress?> PinEndpointAsync(string name, string host, string? dial)
     {
         var deadline = DateTimeOffset.UtcNow + _resolveBudget;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var live = await ResolveHostV4Async(host);
+            var live = await DialAddressAsync(host, dial).ConfigureAwait(false);
             if (live is not null)
             {
-                try
-                {
-                    await store.SetSettingAsync(TunnelPaths.EndpointIpKey(name), live.ToString());
-                }
-                catch
-                {
-                }
-
                 return live;
             }
 
@@ -1666,10 +1619,11 @@ internal sealed class TunnelRunner(
                 break;
             }
 
-            await Task.Delay(400);
+            await Task.Delay(400).ConfigureAwait(false);
         }
 
-        var cached = await ReadCachedEndpointAsync(name);
+        var stored = await store.GetSettingAsync(TunnelPaths.EndpointIpKey(name)).ConfigureAwait(false);
+        var cached = TunnelEndpoint.Read(stored, host) ?? (IPAddress.TryParse(stored, out var legacy) ? legacy : null);
         if (cached is not null)
         {
             logger.LogInformation("the server name {Host} did not resolve now, so the address {Ip} that worked last time is used", host, cached);
@@ -1678,45 +1632,9 @@ internal sealed class TunnelRunner(
         return cached;
     }
 
-    private static async Task<IPAddress?> ResolveHostV4Async(string host)
-    {
-        try
-        {
-            foreach (var address in await Dns.GetHostAddressesAsync(host).WaitAsync(_resolveAttempt))
-            {
-                if (address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    return address;
-                }
-            }
-        }
-        catch (SocketException)
-        {
-        }
-        catch (TimeoutException)
-        {
-        }
-
-        return null;
-    }
-
-    private async Task<IPAddress?> ReadCachedEndpointAsync(string name)
-    {
-        try
-        {
-            var stored = await store.GetSettingAsync(TunnelPaths.EndpointIpKey(name));
-            if (stored is not null && IPAddress.TryParse(stored, out var ip)
-                && ip.AddressFamily == AddressFamily.InterNetwork)
-            {
-                return ip;
-            }
-        }
-        catch
-        {
-        }
-
-        return null;
-    }
+    private async Task<IPAddress?> DialAddressAsync(string host, string? dial) =>
+        TunnelEndpoint.Read(dial, host)
+        ?? TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, CancellationToken.None).ConfigureAwait(false)).FirstOrDefault(routes.ReachesBeside);
 
     /// <summary>
     /// Splits /0 into /1 halves so the engine's blanket kill-switch isn't armed. A tunnel that does not carry

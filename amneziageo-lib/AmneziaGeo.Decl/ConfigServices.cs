@@ -130,7 +130,7 @@ public static class ConfigServices
     // Splits an Endpoint into its host, brackets aside, and its port.
     private static (string Host, int Port) Split(string endpoint)
     {
-        var value = endpoint.Trim();
+        var value = endpoint.Split('#', 2)[0].Trim();
         var colon = value.LastIndexOf(':');
         var bracketed = value.StartsWith('[') && colon > value.LastIndexOf(']');
         if (colon <= 0 || (!bracketed && value.IndexOf(':') != colon))

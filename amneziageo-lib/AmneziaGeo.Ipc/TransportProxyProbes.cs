@@ -126,10 +126,58 @@ public static class TransportProxyProbes
     /// </summary>
     public static async Task<TransportProxyProbeResult> CheckAsync(CatalogTransportProxy record, CancellationToken ct,
         Func<string, CancellationToken, Task<IPAddress?>>? resolve = null, Func<Socket, bool>? bypass = null,
-        Func<DnsEndPoint, CancellationToken, ValueTask<Stream>>? connect = null, string? legacyConfig = null, ProxyDestination? target = null)
+        Func<DnsEndPoint, CancellationToken, ValueTask<Stream>>? connect = null, string? legacyConfig = null, ProxyDestination? target = null,
+        Func<string, CancellationToken, Task<IReadOnlyList<IPAddress>>>? resolveAddresses = null)
+    {
+        if (resolveAddresses is null && (resolve is not null || connect is not null)
+            || !record.Legacy && !OfferedProxyCatalog.Valid(record.Proxy))
+        {
+            return await CheckAddressAsync(record, ct, resolve, bypass, connect, legacyConfig, target, 10).ConfigureAwait(false);
+        }
+
+        var addresses = await ResolveAddressesAsync(record.Proxy.Host, resolveAddresses, ct).ConfigureAwait(false);
+        var candidates = addresses.OrderBy(address => address.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .DistinctBy(address => address.AddressFamily).ToArray();
+        var result = Failed("proxy-no-address");
+        for (var index = 0; index < candidates.Length; index++)
+        {
+            var address = candidates[index];
+            var budget = index + 1 < candidates.Length ? 4 : 10;
+            result = await CheckAddressAsync(record, ct, (_, _) => Task.FromResult<IPAddress?>(address), bypass,
+                connect is null ? null : (endpoint, token) => connect(new DnsEndPoint(address.ToString(), endpoint.Port, address.AddressFamily), token),
+                legacyConfig, target, budget).ConfigureAwait(false);
+            if (result.Fault is not ("proxy-no-answer" or "proxy-unavailable"))
+            {
+                return result;
+            }
+        }
+
+        return result;
+    }
+
+    private static async Task<IReadOnlyList<IPAddress>> ResolveAddressesAsync(string host,
+        Func<string, CancellationToken, Task<IReadOnlyList<IPAddress>>>? resolve, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            return resolve is null
+                ? await Dns.GetHostAddressesAsync(host, deadline.Token).ConfigureAwait(false)
+                : await resolve(host, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or OperationCanceledException or ArgumentException)
+        {
+            return [];
+        }
+    }
+
+    private static async Task<TransportProxyProbeResult> CheckAddressAsync(CatalogTransportProxy record, CancellationToken ct,
+        Func<string, CancellationToken, Task<IPAddress?>>? resolve, Func<Socket, bool>? bypass,
+        Func<DnsEndPoint, CancellationToken, ValueTask<Stream>>? connect, string? legacyConfig, ProxyDestination? target, int seconds)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(seconds));
         try
         {
             var proxy = record.Proxy;
@@ -192,7 +240,9 @@ public static class TransportProxyProbes
 
             if (proxy.Transport == "quic")
             {
-                var address = (await Dns.GetHostAddressesAsync(proxy.Host, deadline.Token).ConfigureAwait(false)).FirstOrDefault();
+                var address = resolve is null
+                    ? (await Dns.GetHostAddressesAsync(proxy.Host, deadline.Token).ConfigureAwait(false)).FirstOrDefault()
+                    : await resolve(proxy.Host, deadline.Token).ConfigureAwait(false);
                 return address is null ? Failed("proxy-no-address")
                     : await XHttpProcess.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
             }

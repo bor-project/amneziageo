@@ -14,35 +14,32 @@ public sealed class TransportProxyUiTests
     private static readonly ProxyReference Second = new("b517f53a-2a57-47e6-b00e-19706ee38f9a", "proxy1");
 
     [Fact]
-    public async Task HomeProxyFollowsTheSelectedConfiguration()
+    public async Task ConfigurationCardTogglesOnlyItsProxy()
     {
         var summary = Summary(First) with { CompatibleConfigs = ["vpn"] };
         var agent = new Agent { Summaries = [summary] };
-        var host = new MainWindowViewModel(agent, new UiPreferences());
+        var host = new MainWindowViewModel(agent, new UiPreferences(persist: false));
         var vpn = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Disconnected, [],
             TransportProxy: First, TransportProxyChosen: true, TransportProxyEnabled: false);
         var other = vpn with { Name = "other", TransportProxy = null };
         var snapshot = new StatusSnapshot("1", null, [vpn, other], Active: false, SelectedTarget: vpn.Name, TransportProxies: [summary]);
         host.Config.Apply(snapshot);
-        host.Home.Apply(snapshot);
-        var config = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
-        Assert.Contains("cdn.example", config.HomeProxyLabel, StringComparison.Ordinal);
+        var config = Assert.Single(host.Config.Configs, item => item.Name == vpn.Name);
 
         await config.ToggleProxyCommand.ExecuteAsync(null).ConfigureAwait(true);
         Assert.True(config.ProxyEnabled);
         Assert.Contains(agent.Commands, command => command.Op == IpcContract.OpSelectTransportProxy
             && command.Args[0] == vpn.Name && command.Args[2] == "on");
 
-        host.Home.Apply(snapshot with { SelectedTarget = other.Name });
-        var next = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
-        Assert.Equal(Loc.Instance.Get("Proxies_None"), next.HomeProxyLabel);
+        var next = Assert.Single(host.Config.Configs, item => item.Name == other.Name);
+        Assert.False(next.ProxyEnabled);
         Assert.False(next.CanToggleProxy);
     }
 
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public async Task HomeProxyOpensTheCatalogueOfTheCurrentConfiguration(bool compact, bool proxyEnabled)
+    public async Task ConfigurationOpensItsProxyCatalogueAndReturnsToItsSettings(bool compact, bool proxyEnabled)
     {
         var firstProxy = Summary(First) with { CompatibleConfigs = ["vpn"], Targets = new(true, [new("vpn.example", 51820)]) };
         var secondProxy = Summary(Second) with { CompatibleConfigs = ["other"], Targets = new(true, [new("other.example", 51821)]) };
@@ -54,9 +51,11 @@ public sealed class TransportProxyUiTests
         var snapshot = new StatusSnapshot("1", null, [vpn, other], Active: false, SelectedTarget: vpn.Name, TransportProxies: agent.Summaries);
         host.Config.Apply(snapshot);
         host.Proxies.Apply(snapshot);
-        host.Home.Apply(snapshot);
-
-        host.OpenHomeProxyCommand.Execute(null);
+        host.NavSettingsCommand.Execute(null);
+        Assert.True(host.IsSettingsConfig);
+        host.Config.OpenConfigFor(vpn.Name);
+        var context = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        context.ChooseProxyCommand.Execute(null);
         Assert.True(host.IsSettingsProxies);
         Assert.True(host.SettingsDetailOpen);
         Assert.True(host.Proxies.IsCatalogue);
@@ -72,11 +71,13 @@ public sealed class TransportProxyUiTests
         Assert.True(host.Proxies.IsCatalogue);
         Assert.Equal(vpn.Name, host.Proxies.ConfigurationName);
         host.NavBackCommand.Execute(null);
-        Assert.False(host.IsSettings);
+        Assert.True(host.IsSettingsConfig);
+        Assert.Same(context, host.Config.ConfigTransport);
         Assert.False(host.Proxies.IsScoped);
 
-        host.Home.Apply(snapshot with { SelectedTarget = other.Name });
-        host.OpenHomeProxyCommand.Execute(null);
+        host.Config.OpenConfigFor(other.Name);
+        var otherContext = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        otherContext.ChooseProxyCommand.Execute(null);
         Assert.True(host.Proxies.IsCatalogue);
         Assert.Equal(other.Name, host.Proxies.ConfigurationName);
         await (host.Proxies.CheckAllCommand.ExecutionTask ?? Task.CompletedTask).ConfigureAwait(true);
@@ -84,16 +85,8 @@ public sealed class TransportProxyUiTests
         Assert.Equal(Second, otherRow.Reference);
         Assert.False(otherRow.IsSelected);
         host.NavBackCommand.Execute(null);
-        Assert.False(host.IsSettings);
-
-        host.NavSettingsCommand.Execute(null);
         Assert.True(host.IsSettingsConfig);
-        host.Config.OpenConfigFor(vpn.Name);
-        var context = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
-        host.ShowConfigProxies(context);
-        host.NavBackCommand.Execute(null);
-        Assert.True(host.IsSettingsConfig);
-        Assert.Same(context, host.Config.ConfigTransport);
+        Assert.Same(otherContext, host.Config.ConfigTransport);
         Assert.DoesNotContain(agent.Commands, command => command.Op == IpcContract.OpSelectTransportProxy);
     }
 

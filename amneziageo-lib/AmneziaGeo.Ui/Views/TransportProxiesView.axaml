@@ -144,7 +144,15 @@
                     <Border Classes="hairline" />
                     <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="14" RowSpacing="14">
                       <StackPanel Spacing="4" Grid.ColumnSpan="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}"><TextBlock Classes="label" Text="{l:Tr Proxies_ServerName}" /><TextBox Classes="field" Text="{Binding ServerName}" PlaceholderText="{Binding Host}" IsReadOnly="{Binding !ModernEditable}" /></StackPanel>
-                      <StackPanel Spacing="4" Grid.Row="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}" Grid.Column="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}" Grid.ColumnSpan="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}"><TextBlock Classes="label" Text="{l:Tr Proxies_Pin}" /><TextBox Classes="field" Text="{Binding Pin}" PlaceholderText="{l:Tr Proxies_NotSet}" IsReadOnly="{Binding !ModernEditable}" /></StackPanel>
+                      <StackPanel Spacing="4"
+                                  Grid.Row="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+                                  Grid.Column="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}"
+                                  Grid.ColumnSpan="{Binding Compact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                        <TextBlock Classes="label" Text="{l:Tr Proxies_Pin}" />
+                        <TextBox Classes="field" Text="{Binding Pin}" PlaceholderText="{l:Tr Proxies_NotSet}"
+                                 IsReadOnly="{Binding !ModernEditable}" />
+                        <TextBlock Classes="muted" FontSize="11.5" TextWrapping="Wrap" Text="{l:Tr Proxies_PinDescription}" />
+                      </StackPanel>
                     </Grid>
                     <Border Classes="hairline" />
                     <StackPanel Spacing="4"><TextBlock Classes="label" Text="{Binding CredentialLabel}" /><TextBox Classes="field" Text="{Binding Credential}" PlaceholderText="{Binding CredentialPlaceholder}" PasswordChar="●" IsReadOnly="{Binding !Editable}" IsEnabled="{Binding !Anonymous}" /></StackPanel>

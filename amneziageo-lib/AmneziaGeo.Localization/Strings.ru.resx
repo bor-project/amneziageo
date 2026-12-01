@@ -3044,6 +3044,7 @@
   <data name="Proxies_Host" xml:space="preserve"><value>Хост</value></data>
   <data name="Proxies_Path" xml:space="preserve"><value>Путь</value></data>
   <data name="Proxies_Pin" xml:space="preserve"><value>SHA-256 сертификата TLS</value></data>
+  <data name="Proxies_PinDescription" xml:space="preserve"><value>С отпечатком клиент примет только указанный сертификат. Без отпечатка действует системная проверка доверия.</value></data>
   <data name="Proxies_BearerCredential" xml:space="preserve"><value>Токен доступа</value></data>
   <data name="Proxies_VlessCredential" xml:space="preserve"><value>UUID VLESS</value></data>
   <data name="Proxies_BasicCredential" xml:space="preserve"><value>Авторизация</value></data>

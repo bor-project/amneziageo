@@ -3044,6 +3044,7 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Proxies_Host" xml:space="preserve"><value>Host</value></data>
   <data name="Proxies_Path" xml:space="preserve"><value>Path</value></data>
   <data name="Proxies_Pin" xml:space="preserve"><value>TLS certificate SHA-256</value></data>
+  <data name="Proxies_PinDescription" xml:space="preserve"><value>With a fingerprint, only that certificate is accepted. An empty field uses system trust.</value></data>
   <data name="Proxies_BearerCredential" xml:space="preserve"><value>Access token</value></data>
   <data name="Proxies_VlessCredential" xml:space="preserve"><value>VLESS UUID</value></data>
   <data name="Proxies_BasicCredential" xml:space="preserve"><value>Authorization</value></data>

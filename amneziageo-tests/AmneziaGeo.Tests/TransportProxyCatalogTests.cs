@@ -71,6 +71,30 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         Assert.Null(await _catalog.ResolveAsync("old").ConfigureAwait(false));
     }
 
+    [Fact]
+    public async Task ServerCertificatePinFollowsHelloWithoutChangingTheSelectedProxy()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publisher = await ConfigAsync("vpn", Key("server")).ConfigureAwait(false);
+        var proxy = Proxy("one");
+        var reference = SignedReference(proxy.Id);
+
+        await ApplyAsync(new string('A', 64)).ConfigureAwait(false);
+        await _catalog.SelectAsync("vpn", reference).ConfigureAwait(false);
+        foreach (var pin in new[] { new string('A', 64), new string('B', 64), "" })
+        {
+            await ApplyAsync(pin).ConfigureAwait(false);
+            var summary = Assert.Single(await _catalog.ListAsync().ConfigureAwait(false));
+            Assert.Equal(pin, summary.Tls!.Pin);
+            var selected = Assert.IsType<ResolvedTransportProxy>(await _catalog.ResolveAsync("vpn").ConfigureAwait(false));
+            Assert.Equal(reference, selected.Record.Reference);
+            Assert.Equal(pin, selected.Record.Proxy.Tls.Pin);
+        }
+
+        Task<bool> ApplyAsync(string pin) => _catalog.SynchronizeAsync("vpn", publisher,
+            SignedOffer(key, publisher.ServerKey, [proxy with { Tls = proxy.Tls with { Pin = pin } }]), 51820);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

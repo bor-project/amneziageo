@@ -34,10 +34,6 @@ internal partial class ConfigItemViewModel
         }
     });
     public ProxyReference? SelectedProxyReference => _proxyEntry?.TransportProxy;
-    private TransportProxySummary? HomeProxy => TransportProxyPresentation.FindExact(_proxyCatalog, SelectedProxyReference);
-    public string HomeProxyLabel => HomeProxy is { Missing: false } summary
-        ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
-        : Loc.Instance.Get(SelectedProxyReference is null ? "Proxies_None" : "Proxies_Missing");
     public string ActualProxyText => $"{Loc.Instance.Get("Proxies_ActuallyUsed")}: {TransportProxyPresentation.Running(_proxyCatalog, _proxyEntry?.RunningTransport)}";
 
     public void ApplyTransportProxy(ConfigEntry entry, IReadOnlyList<TransportProxySummary> catalog)
@@ -50,7 +46,6 @@ internal partial class ConfigItemViewModel
     public void RefreshTransportProxyWords()
     {
         OnPropertyChanged(nameof(SelectedProxyText));
-        OnPropertyChanged(nameof(HomeProxyLabel));
         OnPropertyChanged(nameof(HasProxySelection));
         OnPropertyChanged(nameof(HasRunningProxy));
         OnPropertyChanged(nameof(ActualProxyText));

@@ -670,14 +670,14 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         Editor = new TransportProxyEditorViewModel(_connection, ownerConfig: ConfigurationName);
     }
 
-    public void OpenForConfiguration(ConfigTransportViewModel context, bool returnHome = false)
+    public void OpenForConfiguration(ConfigTransportViewModel context)
     {
         _openGeneration++;
         DetachContext();
         _configContext = context;
         _targetIdentity = context.ProxyTargetIdentity;
         context.PropertyChanged += OnContextPropertyChanged;
-        _returnConfig = returnHome ? null : context.ConfigName;
+        _returnConfig = context.ConfigName;
         ReturnReference = null;
         Editor = null;
         IsLoading = false;

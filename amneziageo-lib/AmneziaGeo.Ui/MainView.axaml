@@ -336,28 +336,6 @@
                                     ToolTip.Tip="{Binding Routing.HomeRoutingTip}" ToolTip.ShowOnDisabled="True" />
                     </Grid>
                   </StackPanel>
-                  <StackPanel IsVisible="{Binding Home.ActiveConfig, Converter={x:Static ObjectConverters.IsNotNull}}"
-                              Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
-                    <TextBlock Text="{l:Tr Proxies_Title}" Classes="muted" FontSize="11.5" FontWeight="SemiBold" />
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                      <Button Classes="linkbtn" Classes.down="{Binding !Home.ActiveConfig.ProxyEnabled}"
-                              HorizontalAlignment="Left" HorizontalContentAlignment="Left"
-                              VerticalAlignment="Center" Margin="-7,0,0,0"
-                              Command="{Binding OpenHomeProxyCommand}" ToolTip.Tip="{l:Tr Proxies_Settings}">
-                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                          <TextBlock Text="{Binding Home.ActiveConfig.HomeProxyLabel}" FontSize="12"
-                                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                          <PathIcon Grid.Column="1" Data="{StaticResource AgChevronGeometry}" Width="9" Height="9"
-                                    VerticalAlignment="Center" />
-                        </Grid>
-                      </Button>
-                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
-                                    IsChecked="{Binding Home.ActiveConfig.ProxyEnabled, Mode=OneWay}"
-                                    IsEnabled="{Binding Home.ActiveConfig.CanToggleProxy}"
-                                    Command="{Binding Home.ActiveConfig.ToggleProxyCommand}"
-                                    AutomationProperties.Name="{l:Tr Proxies_Use}" />
-                    </Grid>
-                  </StackPanel>
                 </StackPanel>
               </ScrollViewer>
           </Grid>

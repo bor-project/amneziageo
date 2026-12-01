@@ -32,7 +32,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private sealed record ScopedProbe(string Definition, string Target, TransportProxyProbeResult Result);
     public ActionSheetViewModel Sheet => _host.Sheet;
     public string Title => Editor?.Title ?? Loc.Instance.Get("Proxies_Title");
-    public string ConfigurationName => _returnConfig ?? string.Empty;
+    public string ConfigurationName => _configContext?.ConfigName ?? _returnConfig ?? string.Empty;
     public bool CanAdd => _configContext is not null && ConfigurationName.Length > 0 && !IsRefreshing && !IsCheckingAll;
     public bool IsScoped => _configContext is not null;
     public bool IsCompact => PaneWidth > 0 && PaneWidth < UiLayout.CompactWidth;
@@ -670,14 +670,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         Editor = new TransportProxyEditorViewModel(_connection, ownerConfig: ConfigurationName);
     }
 
-    public void OpenForConfiguration(ConfigTransportViewModel context)
+    public void OpenForConfiguration(ConfigTransportViewModel context, bool returnHome = false)
     {
+        _openGeneration++;
         DetachContext();
         _configContext = context;
         _targetIdentity = context.ProxyTargetIdentity;
         context.PropertyChanged += OnContextPropertyChanged;
-        _returnConfig = context.ConfigName;
+        _returnConfig = returnHome ? null : context.ConfigName;
+        ReturnReference = null;
         Editor = null;
+        IsLoading = false;
         OnPropertyChanged(nameof(ConfigurationName));
         OnPropertyChanged(nameof(CanAdd));
         OnPropertyChanged(nameof(IsScoped));
@@ -801,9 +804,14 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     {
         if (Editor is null && !IsLoading)
         {
-            if (_configContext is null || _returnConfig is not { } owner)
+            if (_configContext is null)
             {
                 return false;
+            }
+            if (_returnConfig is not { } owner)
+            {
+                _host.NavHomeCommand.Execute(null);
+                return true;
             }
             DetachContext();
             _returnConfig = null;

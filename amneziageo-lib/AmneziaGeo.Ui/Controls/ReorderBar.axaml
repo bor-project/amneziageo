@@ -4,6 +4,12 @@
              xmlns:svc="clr-namespace:AmneziaGeo.Ui.Services"
              xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
              x:Class="AmneziaGeo.Ui.Controls.ReorderBar">
+  <UserControl.Styles>
+    <Style Selector="Button">
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+  </UserControl.Styles>
   <Border Classes="cardfoot">
     <Panel>
       <controls:TailWrapRow x:Name="ActionsPart" Spacing="6">

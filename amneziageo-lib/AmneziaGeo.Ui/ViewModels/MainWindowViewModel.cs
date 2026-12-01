@@ -768,6 +768,10 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     {
         // Compact mode opens on the section rail; the wide layout shows the rail and content together.
         SettingsDetailOpen = false;
+        if (SettingsSection == "proxies" && !Proxies.IsScoped)
+        {
+            SettingsSection = "config";
+        }
         Nav = "settings";
 
         // Re-entering settings lands on the persisted section without a section-change event, so seed its
@@ -784,17 +788,10 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        if (config.ViewableProxyReference is { } reference)
-        {
-            ShowTransportProxy(reference, null);
-            return;
-        }
-
-        ShowConfigs();
         Config.OpenConfigFor(config.Name);
         if (Config.ConfigTransport is { } transport)
         {
-            ShowConfigProxies(transport);
+            ShowConfigProxies(transport, returnHome: true);
         }
     }
 
@@ -815,7 +812,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         _ = Proxies.OpenReferenceAsync(reference, returnConfig);
     }
 
-    public void ShowConfigProxies(ConfigTransportViewModel context)
+    public void ShowConfigProxies(ConfigTransportViewModel context, bool returnHome = false)
     {
         Nav = "settings";
         _openingTransportProxy = true;
@@ -828,7 +825,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             _openingTransportProxy = false;
         }
 
-        Proxies.OpenForConfiguration(context);
+        Proxies.OpenForConfiguration(context, returnHome);
         SettingsDetailOpen = true;
         OnPropertyChanged(nameof(SettingsStepsBack));
     }

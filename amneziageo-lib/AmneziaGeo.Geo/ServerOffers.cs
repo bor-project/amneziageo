@@ -128,6 +128,12 @@ public sealed class ServerOffers
     public async Task<ServerOffer> BeforeConnectAsync(string config, string? text, Func<string, Task>? changed, CancellationToken ct)
     {
         var kept = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+        if (await _transportProxies.HasConfigurationAsync(config, ct).ConfigureAwait(false)
+            && await _transportProxies.FailoverAsync(config, ct).ConfigureAwait(false) is not null)
+        {
+            return kept?.Offer ?? ServerOffer.None;
+        }
+
         if (kept is not null && (kept.Heard || kept.Waits >= SilentWaits))
         {
             Warm([(config, text)], changed);
@@ -305,7 +311,7 @@ public sealed class ServerOffers
     {
         var state = await store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
         var selected = state.Selections.FirstOrDefault(one => one.Config == config);
-        return selected is not null ? selected.Reference is not null && selected.Enabled
+        return selected is not null ? (selected.Reference is not null || selected.Automatic) && selected.Enabled
             : (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.UseWebSocket == true;
     }
 
@@ -342,9 +348,9 @@ public sealed class ServerOffers
         var asked = point with { TakesSignal = transport?.AllowSignal ?? true };
         var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
         var selected = state.Selections.FirstOrDefault(one => one.Config == config);
-        var proxied = selected is not null ? selected.Reference is not null && selected.Enabled : transport?.UseWebSocket == true;
+        var proxied = selected is not null ? (selected.Reference is not null || selected.Automatic) && selected.Enabled : transport?.UseWebSocket == true;
         var inside = manual ? null : await InsideAsync(config, asked, kept, proxied, ct).ConfigureAwait(false);
-        if (!manual && proxied && inside is null && selected?.UserChosen != false)
+        if (!manual && proxied && inside is null && (selected?.Automatic == true || selected?.UserChosen != false))
         {
             throw new TransportProxyFault("proxy-service-unavailable");
         }

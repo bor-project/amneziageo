@@ -38,6 +38,8 @@ internal sealed class ConfigRunner(
 
     // How often the tunnel process is asked about the server during an attempt.
     private static readonly TimeSpan _statusPoll = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan _proxyAttemptTime = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan _proxyCycleTime = TimeSpan.FromSeconds(70);
 
     // How often the way to the server is looked for while there is none.
     private static readonly TimeSpan _networkLook = TimeSpan.FromSeconds(2);
@@ -414,13 +416,29 @@ internal sealed class ConfigRunner(
     {
         while (!ct.IsCancellationRequested)
         {
-            var network = await ConnectNetworkAsync(config, ct).ConfigureAwait(false);
-            if (network is null)
+            var candidates = default(IReadOnlyList<ProxyReference>);
+            var network = default(NetworkTarget);
+            try
             {
+                candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
+                network = await WaitForNetworkAsync(config, ct, automatic: candidates is not null).ConfigureAwait(false);
+                if (network is null)
+                {
+                    return (false, config);
+                }
+            }
+            catch (Exception ex) when (ex is TransportProxyFault or InvalidDataException or JsonException)
+            {
+                logger.LogWarning(ex, "{Config}: the selected transport proxy was rejected before the tunnel started", config);
+                Stop(config);
+                await SetStateAsync("disconnected").ConfigureAwait(false);
+                control.FailConnect(ConnectFailureReason.TransportRejected, ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid");
                 return (false, config);
             }
 
-            var outcome = await TryAddressesAsync(config, network, ct).ConfigureAwait(false);
+            var outcome = candidates is null
+                ? await TryAddressesAsync(config, network, ct).ConfigureAwait(false)
+                : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
             if (outcome.Ok)
             {
                 control.ClearRetry();
@@ -473,22 +491,6 @@ internal sealed class ConfigRunner(
         return (false, config);
     }
 
-    private async Task<NetworkTarget?> ConnectNetworkAsync(string config, CancellationToken ct)
-    {
-        try
-        {
-            return await WaitForNetworkAsync(config, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is TransportProxyFault or InvalidDataException or JsonException)
-        {
-            logger.LogWarning(ex, "{Config}: the selected transport proxy was rejected before the tunnel started", config);
-            Stop(config);
-            await SetStateAsync("disconnected").ConfigureAwait(false);
-            control.FailConnect(ConnectFailureReason.TransportRejected, ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid");
-            return null;
-        }
-    }
-
     // Serves the announced backoff. A network wake ends this wait and nothing else: it must not cancel the
     // change token, or the supervisor re-enters from the top and dials again immediately (#206).
     private async Task WaitRetryAsync(TimeSpan delay, CancellationToken ct)
@@ -509,9 +511,9 @@ internal sealed class ConfigRunner(
 
     // Holds the dial while this machine has no way to the server beside the tunnels; a network change or the next
     // look ends each wait.
-    private async Task<NetworkTarget?> WaitForNetworkAsync(string member, CancellationToken ct)
+    private async Task<NetworkTarget?> WaitForNetworkAsync(string member, CancellationToken ct, bool automatic)
     {
-        var server = await ServerAddressAsync(member, ct).ConfigureAwait(false);
+        var server = automatic ? new NetworkTarget(string.Empty, [], false) : await ServerAddressAsync(member, ct).ConfigureAwait(false);
         if (OnNetwork(server))
         {
             return server;
@@ -530,7 +532,7 @@ internal sealed class ConfigRunner(
         while (!ct.IsCancellationRequested)
         {
             await WaitRetryAsync(_networkLook, ct).ConfigureAwait(false);
-            server = await ServerAddressAsync(member, ct).ConfigureAwait(false);
+            server = automatic ? new NetworkTarget(string.Empty, [], false) : await ServerAddressAsync(member, ct).ConfigureAwait(false);
             if (OnNetwork(server))
             {
                 logger.LogInformation("{Member}: a way to the server is there after {Sec}s, so the tunnel is started", member, (int)watch.Elapsed.TotalSeconds);
@@ -740,11 +742,11 @@ internal sealed class ConfigRunner(
 
     private sealed record LastAddress(string Network, string Host, bool Proxied, IPAddress Address);
 
-    private async Task<ConnectOutcome> TryAddressesAsync(string member, NetworkTarget target, CancellationToken ct)
+    private async Task<ConnectOutcome> TryAddressesAsync(string member, NetworkTarget target, CancellationToken ct, bool rotate = false)
     {
         if (target.Addresses.Count == 0)
         {
-            var unnamed = await TryConnectAsync(member, string.Empty, ct).ConfigureAwait(false);
+            var unnamed = await TryConnectAsync(member, string.Empty, ct, rotate).ConfigureAwait(false);
             if (unnamed.Ok && Dialled(member) is { } dialled && target.Host.Length > 0)
             {
                 await RememberEndpointAsync(member, target.Host, dialled, ct).ConfigureAwait(false);
@@ -764,7 +766,7 @@ internal sealed class ConfigRunner(
         {
             ct.ThrowIfCancellationRequested();
             logger.LogInformation("{Member}: connecting to {Host} at {Address}", member, target.Host, address);
-            outcome = await TryConnectAsync(member, TunnelEndpoint.Write(target.Host, address), ct).ConfigureAwait(false);
+            outcome = await TryConnectAsync(member, TunnelEndpoint.Write(target.Host, address), ct, rotate).ConfigureAwait(false);
             if (outcome.Ok)
             {
                 if (network.Length > 0)
@@ -817,8 +819,45 @@ internal sealed class ConfigRunner(
         }
     }
 
-    private async Task<ConnectOutcome> TryConnectAsync(string member, string dialEndpoint, CancellationToken ct)
+    private async Task<ConnectOutcome> TryProxyCandidatesAsync(string member, IReadOnlyList<ProxyReference> candidates, CancellationToken ct)
     {
+        var key = TunnelPaths.ProxyAttemptKey(member);
+        var catalog = TransportProxyCatalog.For(store);
+        var outcome = await ProxyFailover.RunAsync(candidates, async (reference, token) =>
+        {
+            var candidate = await catalog.ResolveCandidateAsync(member, reference, token).ConfigureAwait(false);
+            var host = candidate.Record.Proxy.Host;
+            var addresses = TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, token).ConfigureAwait(false));
+            await store.SetSettingAsync(key, JsonSerializer.Serialize(reference), token).ConfigureAwait(false);
+            var raised = false;
+            try
+            {
+                var result = await TryAddressesAsync(member, new NetworkTarget(host, addresses, true), token, rotate: true).ConfigureAwait(false);
+                raised = result.Ok;
+                return raised ? DialOutcome.Raised : DialOutcome.Failed(result.Reason, result.Detail);
+            }
+            finally
+            {
+                if (!raised && token.IsCancellationRequested && _launched == member)
+                {
+                    Halt(member);
+                }
+
+                await store.SetSettingAsync(key, string.Empty, CancellationToken.None).ConfigureAwait(false);
+            }
+        }, (reference, result) => logger.LogInformation("{Member}: proxy {Source}/{Id} failed with {Reason}",
+            member, reference.Source, reference.Id, result.Reason), ct, _proxyAttemptTime, _proxyCycleTime).ConfigureAwait(false);
+
+        return new ConnectOutcome(outcome.Up, outcome.Reason, outcome.Detail);
+    }
+
+    private async Task<ConnectOutcome> TryConnectAsync(string member, string dialEndpoint, CancellationToken ct, bool rotate)
+    {
+        if (!rotate)
+        {
+            await store.SetSettingAsync(TunnelPaths.ProxyAttemptKey(member), string.Empty, ct).ConfigureAwait(false);
+        }
+
         // Clear prior reason so this run's failure isn't stale.
         await store.SetSettingAsync(TunnelPaths.ConnectMessageKey(member), string.Empty, ct);
         await store.SetSettingAsync(TunnelPaths.ConnectReasonKey(member), string.Empty, ct);
@@ -945,7 +984,7 @@ internal sealed class ConfigRunner(
         var outcome = await ClassifyFailureAsync(member, sawService, serverSilent, startFailed, created, started, ct);
         // A retryable failure keeps the service installed, so the next attempt only restarts it instead of
         // reinstalling a fresh service on every pass (#206).
-        if (ConnectRetry.IsTransient(outcome.Reason))
+        if (rotate || ConnectRetry.IsTransient(outcome.Reason))
         {
             Halt(member);
         }

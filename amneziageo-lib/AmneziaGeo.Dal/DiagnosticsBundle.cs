@@ -32,7 +32,7 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
 {
     // Mask private/preshared key values; public keys and endpoints stay for diagnosis.
     private static readonly Regex KeyMaterial =
-        new(@"(?i)((?:private|preshared)[_ ]?key\s*[=:]\s*)\S+");
+        new(@"(?i)((?:(?:private|preshared)[_ ]?key|amneziageo proxy list)\s*[=:]\s*)\S+");
 
     // Strip basic-auth credentials embedded in a URL.
     private static readonly Regex UrlCredentials =
@@ -56,7 +56,7 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     private static readonly HashSet<string> JsonSecretNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "credential", "credentials", "password", "passwd", "privateKey", "private_key", "presharedKey", "preshared_key",
-        "identityKey", "token", "accessToken", "access_token", "refreshToken", "refresh_token", "authorization", "uuid",
+        "identityKey", "upstreamCredential", "token", "accessToken", "access_token", "refreshToken", "refresh_token", "authorization", "uuid",
     };
 
     // The structured log tables and their file names inside the archive.

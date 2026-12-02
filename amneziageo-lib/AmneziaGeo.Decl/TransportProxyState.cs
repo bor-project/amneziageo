@@ -14,7 +14,7 @@ public sealed record CatalogTransportProxy(ProxyReference Reference, OfferedProx
 /// Stores a verified publication of one configuration.
 /// </summary>
 public sealed record TransportProxyPublication(string Publisher, string Mark, string Issuer, string Source,
-    IReadOnlyList<CatalogTransportProxy> Records, string Origin = "", string Error = "", string Slot = "catalog");
+    IReadOnlyList<CatalogTransportProxy> Records, string Origin = "", string Error = "", string Slot = "catalog", bool Automatic = false, string BootstrapStamp = "");
 
 /// <summary>
 /// Pins the identity of a proxy source.
@@ -24,7 +24,15 @@ public sealed record TransportProxyTrust(string Source, string Kind, string Publ
 /// <summary>
 /// Stores the explicit proxy choice of a configuration.
 /// </summary>
-public sealed record TransportProxySelection(string Config, ProxyReference? Reference, bool Enabled = true, bool UserChosen = true);
+public sealed record TransportProxySelection(string Config, ProxyReference? Reference, bool Enabled = true, bool UserChosen = true,
+    bool Automatic = false, IReadOnlyList<ProxyReference>? Order = null, IReadOnlyList<ProxyReference>? Disabled = null,
+    IReadOnlyList<ProxyReference>? Manual = null);
+
+/// <summary>
+/// Describes the proxy failover settings of a configuration.
+/// </summary>
+public sealed record ProxyFailoverPlan(bool Automatic, bool Enabled, IReadOnlyList<ProxyReference> Order,
+    IReadOnlyList<ProxyReference> Disabled, IReadOnlyList<ProxyReference> Manual);
 
 /// <summary>
 /// Retains the public metadata of a withdrawn proxy.

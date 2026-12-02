@@ -20,6 +20,8 @@ internal sealed partial class ConfigTransportViewModel
     private ProxyDestination? _draftProxyTarget;
     private string _draftProxyServerKey = string.Empty;
     private bool _selectedProxyEnabled;
+    private bool _savedProxyAutomatic;
+    private bool _savedAutomaticEnabled;
     private bool _baseProxyEnabled;
     private bool _savingProxy;
     private Task _proxySave = Task.CompletedTask;
@@ -28,17 +30,18 @@ internal sealed partial class ConfigTransportViewModel
         ? new ProxyDestination(host, ConfigServices.EndpointPort("[Peer]\nEndpoint = " + _endpoint)) : null);
     public string ProxyTargetIdentity => $"{ConfigName}|{_draftProxyTarget?.Host}:{_draftProxyTarget?.Port}|{_draftProxyServerKey}|{_endpoint}";
     public string SelectedProxyProvider => SelectedSummary is { } summary ? TransportProxyPresentation.Source(summary.Local, summary.Sources) : string.Empty;
-    public string SelectedProxyAddress => ShowSelectedProxy && SelectedSummary is { } summary
+    public string SelectedProxyAddress => _savedProxyAutomatic ? Loc.Instance.Get("Proxies_FailoverAuto")
+        : ShowSelectedProxy && SelectedSummary is { } summary
         ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
         : HasSelectedProxy ? string.Empty : Loc.Instance.Get("Proxies_NotSelected");
     public string SelectedProxyProtocol => SelectedSummary is { } summary ? TransportProxyPresentation.Transport(summary.Transport, summary.Http?.Method) : string.Empty;
     public bool SelectedProxyCdn => SelectedSummary?.Cdn == true;
-    public bool CanEnableSelectedProxy => HasSelectedProxy && (_selectedProxyEnabled
+    public bool CanEnableSelectedProxy => _savedProxyAutomatic || HasSelectedProxy && (_selectedProxyEnabled
         || SelectedSummary is { Missing: false } summary && ProxyCompatible(summary)
         && (!_checkSelectedProxy || ShowSelectedProxy));
     public bool SelectedProxyEnabled
     {
-        get => HasSelectedProxy && _selectedProxyEnabled;
+        get => _savedProxyAutomatic ? _savedAutomaticEnabled : HasSelectedProxy && _selectedProxyEnabled;
         set
         {
             if (_choosingProxy || !HasSelectedProxy || value && !CanEnableSelectedProxy || _selectedProxyEnabled == value)
@@ -55,10 +58,34 @@ internal sealed partial class ConfigTransportViewModel
     }
 
     [RelayCommand]
-    private void ChooseProxy() => ProxyListRequested?.Invoke(this);
+    private async Task ChooseProxyAsync()
+    {
+        if (_savedProxyAutomatic)
+        {
+            await OpenProxyFailoverAsync();
+        }
+        else
+        {
+            ProxyListRequested?.Invoke(this);
+        }
+    }
 
     [RelayCommand]
-    private void ToggleSelectedProxy() => SelectedProxyEnabled = !SelectedProxyEnabled;
+    private async Task ToggleSelectedProxyAsync()
+    {
+        if (_savedProxyAutomatic)
+        {
+            if (await ReadProxyFailoverAsync() is { Automatic: true } plan
+                && await ReadProxyFailoverAsync(plan with { Enabled = !plan.Enabled }) is { } saved)
+            {
+                LoadProxyFailover(saved);
+            }
+
+            return;
+        }
+
+        SelectedProxyEnabled = !SelectedProxyEnabled;
+    }
 
     public bool AllowsProxy(TransportProxySummary summary) => ProxyCompatible(summary);
 
@@ -114,7 +141,7 @@ internal sealed partial class ConfigTransportViewModel
     public event Action<bool>? ProxyReturnRequested;
     private bool _viewedRunningProxy;
     public void ReturnFromProxy() => ProxyReturnRequested?.Invoke(_viewedRunningProxy);
-    public bool HasSelectedProxy => SelectedProxyChoice?.Reference is not null;
+    public bool HasSelectedProxy => !_savedProxyAutomatic && SelectedProxyChoice?.Reference is not null;
     public string SelectedProxyDetails => TransportProxyPresentation.Selected(_proxySummaries, SelectedProxyChoice?.Reference);
     public string SelectedProxyScope => SelectedSummary is { } summary ? TransportProxyPresentation.Scope(summary) : string.Empty;
     public string SelectedProxyTargets => SelectedSummary is { } summary ? TransportProxyPresentation.ScopeTargets(summary) : string.Empty;
@@ -181,8 +208,15 @@ internal sealed partial class ConfigTransportViewModel
     private bool ProxyConnectionChanged => (_selectedProxyEnabled ? SelectedProxyChoice?.Reference : null) != (_baseProxyEnabled ? _baseProxyReference : null)
         || (!_proxyChosen && UseWebSocket && WebSocketOpen) != (!_baseProxyChosen && _baseUseWebSocket && WebSocketOpen);
 
-    public void ApplyProxyCatalog(IReadOnlyList<TransportProxySummary> summaries, ProxyReference? reference, bool chosen, bool enabled = true)
+    public void ApplyProxyCatalog(IReadOnlyList<TransportProxySummary> summaries, ProxyReference? reference, bool chosen,
+        bool enabled = true, bool? automatic = null)
     {
+        if (automatic.HasValue)
+        {
+            _savedProxyAutomatic = automatic.Value;
+            _savedAutomaticEnabled = enabled;
+        }
+
         _proxySummaries = summaries;
         var keepEdit = ProxySelectionDirty;
         var selected = keepEdit ? SelectedProxyChoice?.Reference : reference;

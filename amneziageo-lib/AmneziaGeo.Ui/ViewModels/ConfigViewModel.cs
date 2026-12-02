@@ -1307,7 +1307,7 @@ internal partial class ConfigViewModel : ViewModelBase
     {
         _transportEntries.TryGetValue(transport.ConfigName, out var entry);
         transport.ApplyServicesPort(entry?.ServicesPort ?? 0, entry?.DefaultServicesPort ?? 0);
-        transport.ApplyProxyCatalog(_transportProxies, entry?.TransportProxy, entry?.TransportProxyChosen ?? false, entry?.TransportProxyEnabled ?? true);
+        transport.ApplyProxyCatalog(_transportProxies, entry?.TransportProxy, entry?.TransportProxyChosen ?? false, entry?.TransportProxyEnabled ?? true, entry?.TransportProxyAutomatic ?? false);
         transport.ApplyRunningProxy(entry?.RunningTransport, entry is not null && Running(entry.Status));
     }
 

@@ -3029,6 +3029,14 @@
   <data name="Notice_StoppedChannel" xml:space="preserve">
     <value>Туннель остановлен</value>
   </data>
+  <data name="Proxies_Failover" xml:space="preserve"><value>Резервные прокси</value></data>
+  <data name="Proxies_FailoverAuto" xml:space="preserve"><value>Автоматический выбор</value></data>
+  <data name="Proxies_FailoverEnableAll" xml:space="preserve"><value>Включить все прокси</value></data>
+  <data name="Proxies_FailoverUp" xml:space="preserve"><value>Поднять прокси</value></data>
+  <data name="Proxies_FailoverDown" xml:space="preserve"><value>Опустить прокси</value></data>
+  <data name="Proxies_FailoverRemove" xml:space="preserve"><value>Удалить прокси</value></data>
+  <data name="Proxies_FailoverAdd" xml:space="preserve"><value>Добавить</value></data>
+  <data name="Proxies_FailoverSave" xml:space="preserve"><value>Применить</value></data>
   <data name="Proxies_Title" xml:space="preserve"><value>Прокси</value></data>
   <data name="Proxies_RailSubtitle" xml:space="preserve"><value>Транспорт VPN</value></data>
   <data name="Proxies_Local" xml:space="preserve"><value>Локально</value></data>

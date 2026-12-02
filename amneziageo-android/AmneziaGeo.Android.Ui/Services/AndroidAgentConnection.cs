@@ -440,7 +440,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         await PreloadAsync().ConfigureAwait(false);
         if (command.Op is IpcContract.OpListTransportProxies or IpcContract.OpGetTransportProxy
             or IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy
-            or IpcContract.OpSelectTransportProxy or IpcContract.OpProbeTransportProxy or IpcContract.OpProbeTransportProxyDraft)
+            or IpcContract.OpSelectTransportProxy or IpcContract.OpProxyFailover or IpcContract.OpProbeTransportProxy or IpcContract.OpProbeTransportProxyDraft)
         {
             await EnsureInitAsync().ConfigureAwait(false);
             var proxyAck = (await TransportProxyCommands.TryExecuteAsync(_store, command, probe: ProbeTransportAsync, probeTarget: ProbeTransportTargetAsync,
@@ -455,6 +455,16 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                     ? new Dictionary<string, RunningTransportProxy>(StringComparer.Ordinal) { [actualTargetName] = actualTransport } : null).ConfigureAwait(false))!;
 
             await RefreshTransportProxiesAsync().ConfigureAwait(false);
+            if (proxyAck.Ok && command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2)
+            {
+                if (_boundTarget == command.Args[0] && VpnBridge.ReadRequest() is { ProxyCandidates: null })
+                {
+                    RequireRestart();
+                }
+
+                await RefreshRunningTransportLaterAsync().ConfigureAwait(false);
+            }
+
             PushSnapshot();
             return proxyAck;
         }
@@ -864,7 +874,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         ct.ThrowIfCancellationRequested();
         await RefreshOffersAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        var selectedProxy = await SelectedProxyAsync(configName).ConfigureAwait(false);
+        var candidates = await ProxyCandidatesAsync(configName, ct).ConfigureAwait(false);
+        var selectedProxy = candidates is null ? await SelectedProxyAsync(configName).ConfigureAwait(false)
+            : (Proxy: candidates.FirstOrDefault(), Fault: candidates.Count == 0 ? "proxy-missing" : "");
         ct.ThrowIfCancellationRequested();
         if (selectedProxy.Fault.Length > 0)
         {
@@ -893,7 +905,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         ct.ThrowIfCancellationRequested();
         await RefreshGeoSourcesAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (standing is not null && SwitchGuard.Keeps(await AskedAsync(configName, configText, selectedProxy.Proxy, ct).ConfigureAwait(false)))
+        if (standing is not null && candidates is null
+            && SwitchGuard.Keeps(await AskedAsync(configName, configText, selectedProxy.Proxy, ct).ConfigureAwait(false)))
         {
             return Kept(configName, standing, restart);
         }
@@ -935,7 +948,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             _excludeRoutes, session.Bypass, _localInTunnel, words,
             TunnelSignal.Of(offer, configText, Ipv6Plan.Enabled(_transports.GetValueOrDefault(configName), configText), _transports.GetValueOrDefault(configName)?.AllowSignal != false),
             [.. _geoSources.Select(source => source.Url), LinkCause.UpdateBase],
-            dns, selectedProxy: selectedProxy.Proxy));
+            dns, selectedProxy: selectedProxy.Proxy, proxyCandidates: candidates));
         if (!started.Started)
         {
             if (started.Restored && _boundTarget == configName && _boundStatus == ConnectionStatus.Connecting)
@@ -1029,7 +1042,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         };
     }
 
-    private static (bool Started, bool Restored) StartService(string action, string? config, string? name, string? appMode, string[]? appPkgs, ConfigTransport? transport, WsEndpoint? front, bool foreground, int engineLog = 1, bool directTcp = true, bool excludeRoutes = false, string[]? bypassPkgs = null, bool localInTunnel = false, NoticeWords? notice = null, SignalPlace? signal = null, string[]? bases = null, VpnDnsPick? vpnDns = null, ResolvedTransportProxy? selectedProxy = null)
+    private static (bool Started, bool Restored) StartService(string action, string? config, string? name, string? appMode, string[]? appPkgs, ConfigTransport? transport, WsEndpoint? front, bool foreground, int engineLog = 1, bool directTcp = true, bool excludeRoutes = false, string[]? bypassPkgs = null, bool localInTunnel = false, NoticeWords? notice = null, SignalPlace? signal = null, string[]? bases = null, VpnDnsPick? vpnDns = null, ResolvedTransportProxy? selectedProxy = null, IReadOnlyList<ResolvedTransportProxy>? proxyCandidates = null)
     {
         var context = Application.Context;
         var intent = new Intent(context, typeof(GeoVpnService));
@@ -1109,7 +1122,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             bypassPkgs is { Length: > 0 } ? bypassPkgs : null, localInTunnel, front?.Offered ?? false,
             notice, signal?.Port ?? 0, signal is null ? null : [.. signal.Sources],
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
-            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy);
+            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, ProxyCandidates: proxyCandidates);
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -1523,6 +1536,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 if (_boundStatus != ConnectionStatus.Connected)
                 {
                     FindAppsLater();
+                    if (!string.IsNullOrEmpty(session) && _transportSelections.GetValueOrDefault(session)?.Automatic == true)
+                    {
+                        _offers.Warm([(session, _configs.GetValueOrDefault(session))], OfferChangedAsync);
+                    }
                 }
 
                 _boundStatus = ConnectionStatus.Connected;
@@ -2050,6 +2067,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             TransportProxyChosen: _transportSelections.GetValueOrDefault(name)?.UserChosen ?? false,
             RunningTransport: bound ? VpnBridge.ReadRunningTransport(name) : null,
             TransportProxyEnabled: _transportSelections.GetValueOrDefault(name)?.Enabled ?? true,
+            TransportProxyAutomatic: _transportSelections.GetValueOrDefault(name)?.Automatic ?? false,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }
 
@@ -3561,6 +3579,21 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 return;
             }
 
+            if (request.ProxyCandidates is not null)
+            {
+                var candidates = await ProxyCandidatesAsync(request.Name, CancellationToken.None).ConfigureAwait(false);
+                if (candidates is not null)
+                {
+                    VpnBridge.UpdateProxyCandidates(request.SessionId, request.Name, candidates);
+                }
+                else
+                {
+                    RequireRestart();
+                }
+
+                return;
+            }
+
             var refresh = await TransportProxyRefresh.CreateAsync(_store, request.SessionId, request.Name,
                 request.Config, request.TransportProxy).ConfigureAwait(false);
             if (refresh is null && request.TransportProxy is null
@@ -3648,6 +3681,31 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     }
 
     // The websocket front the tunnel of a configuration is carried to, while it is asked for.
+    private async Task<IReadOnlyList<ResolvedTransportProxy>?> ProxyCandidatesAsync(string name, CancellationToken ct)
+    {
+        var catalog = TransportProxyCatalog.For(_store);
+        var references = await catalog.FailoverAsync(name, ct).ConfigureAwait(false);
+        if (references is null)
+        {
+            return null;
+        }
+
+        var candidates = new List<ResolvedTransportProxy>(references.Count);
+        foreach (var reference in references)
+        {
+            try
+            {
+                candidates.Add(await catalog.ResolveCandidateAsync(name, reference, ct).ConfigureAwait(false));
+            }
+            catch (TransportProxyFault ex)
+            {
+                _log.Error("agent", $"{name}: proxy {reference.Source}/{reference.Id} was rejected ({ex.Code})", ex);
+            }
+        }
+
+        return candidates;
+    }
+
     private async Task<(ResolvedTransportProxy? Proxy, string Fault)> SelectedProxyAsync(string name)
     {
         try

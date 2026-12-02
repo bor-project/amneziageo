@@ -723,6 +723,84 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         Assert.False(selected.UserChosen);
     }
 
+    [Fact]
+    public async Task AConfigurationBootstrapsFailoverWithoutHelloAndPreservesLocalOrder()
+    {
+        var target = await ConfigAsync("fresh", Key("server")).ConfigureAwait(false);
+        var config = (await _store.GetConfigTextAsync("fresh").ConfigureAwait(false))!;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var offered = SignedCatalog(key, Source, target.ServerKey, [Proxy("z-first"), Proxy("a-second")]) with
+        {
+            Version = 2, Automatic = true,
+        };
+        var payload = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(offered, Web));
+        await _store.SaveConfigAsync("fresh", $"# AmneziaGeo Proxy List = {payload}\n{config}").ConfigureAwait(false);
+        var first = SignedReference("z-first");
+        var second = SignedReference("a-second");
+        var ordered = await _catalog.FailoverAsync("fresh").ConfigureAwait(false);
+        Assert.Equal([first, second], ordered);
+        Assert.Equal(first, (await _catalog.ResolveAsync("fresh").ConfigureAwait(false))!.Record.Reference);
+
+        await _catalog.ConfigureFailoverAsync("fresh", new ProxyFailoverPlan(true, true, [second, first], [first], [])).ConfigureAwait(false);
+        var newProxy = SignedReference("b-new");
+        var refresh = offered with { Items = [Proxy("b-new"), Proxy("z-first"), Proxy("a-second")] };
+        var hello = new ServerOffer("1", "phone", new Dictionary<string, JsonElement>
+        {
+            [ServerOffer.ProxiesV2Feature] = JsonSerializer.SerializeToElement(refresh, Web),
+        });
+        await _catalog.SynchronizeAsync("fresh", target, hello, 51820).ConfigureAwait(false);
+
+        var reopened = new TransportProxyCatalog(_store);
+        Assert.Equal([second, newProxy], await reopened.FailoverAsync("fresh").ConfigureAwait(false));
+        Assert.Equal(second, (await reopened.ResolveAsync("fresh").ConfigureAwait(false))!.Record.Reference);
+        await reopened.SelectAsync("fresh", null, enabled: false).ConfigureAwait(false);
+        Assert.Null(await reopened.FailoverAsync("fresh").ConfigureAwait(false));
+        Assert.Null(await reopened.ResolveAsync("fresh").ConfigureAwait(false));
+    }
+
+    [Fact]
+    public async Task ASubscriptionResetWithdrawsPublishedCandidatesAndKeepsTheManualQueue()
+    {
+        var target = await ConfigAsync("fresh", Key("server")).ConfigureAwait(false);
+        var config = (await _store.GetConfigTextAsync("fresh").ConfigureAwait(false))!;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var published = SignedReference("published");
+        var offer = SignedCatalog(key, Source, target.ServerKey, [Proxy("published")]) with { Version = 2, Automatic = true };
+        await _store.SaveConfigAsync("fresh", WithList(offer)).ConfigureAwait(false);
+        Assert.Equal([published], await _catalog.FailoverAsync("fresh").ConfigureAwait(false));
+        var manual = await _catalog.SaveLocalAsync(null, Proxy("manual"), ownerConfig: "fresh").ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("fresh", new ProxyFailoverPlan(true, true, [published, manual], [], [manual])).ConfigureAwait(false);
+
+        await _store.SaveConfigAsync("fresh", config).ConfigureAwait(false);
+        await _catalog.EnsureSelectionAsync("fresh").ConfigureAwait(false);
+        var reopened = new TransportProxyCatalog(_store);
+        Assert.Equal([manual], await reopened.FailoverAsync("fresh").ConfigureAwait(false));
+
+        string WithList(OfferedProxyCatalog catalog) =>
+            $"# AmneziaGeo Proxy List = {Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(catalog, Web))}\n{config}";
+    }
+
+    [Fact]
+    public async Task APortableBundleRetainsTheManualCandidatesAndTheirOrder()
+    {
+        var issuer = Key("server");
+        await ConfigAsync("office", issuer).ConfigureAwait(false);
+        var first = await _catalog.SaveLocalAsync(null, Proxy("first", "test-token-one"), ownerConfig: "office").ConfigureAwait(false);
+        var second = await _catalog.SaveLocalAsync(null, Proxy("second", "test-token-two"), ownerConfig: "office").ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("office", new ProxyFailoverPlan(true, true,
+            [second, first], [first], [first, second])).ConfigureAwait(false);
+        var exported = await TransportProxyPortability.ExportAsync(_store, "office").ConfigureAwait(false);
+
+        await ConfigAsync("restored", issuer).ConfigureAwait(false);
+        await TransportProxyPortability.ApplyAsync(_store, "restored", exported).ConfigureAwait(false);
+        var restored = await _catalog.FailoverPlanAsync("restored").ConfigureAwait(false);
+        Assert.True(restored.Automatic);
+        Assert.Equal(2, restored.Order.Count);
+        Assert.Equal(restored.Order[1], Assert.Single(restored.Disabled));
+        Assert.Equal(restored.Order[0], Assert.Single((await _catalog.FailoverAsync("restored").ConfigureAwait(false))!));
+        Assert.Equal("test-token-two", (await _catalog.ResolveAsync("restored").ConfigureAwait(false))!.Record.Proxy.Auth.Credential);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

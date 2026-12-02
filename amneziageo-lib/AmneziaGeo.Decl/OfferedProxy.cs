@@ -47,7 +47,7 @@ public sealed record OfferedProxy(
 /// <summary>
 /// Describes a complete published proxy catalog.
 /// </summary>
-public sealed record OfferedProxyCatalog(int Version, string Source, IReadOnlyList<OfferedProxy> Items, OfferedProxySourceProof? Proof = null)
+public sealed record OfferedProxyCatalog(int Version, string Source, IReadOnlyList<OfferedProxy> Items, OfferedProxySourceProof? Proof = null, bool? Automatic = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

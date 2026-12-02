@@ -40,7 +40,7 @@ public static class TransportProxyCommands
     {
         if (command.Op is not (IpcContract.OpListTransportProxies or IpcContract.OpGetTransportProxy
             or IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy
-            or IpcContract.OpSelectTransportProxy or IpcContract.OpProbeTransportProxy or IpcContract.OpProbeTransportProxyDraft))
+            or IpcContract.OpSelectTransportProxy or IpcContract.OpProxyFailover or IpcContract.OpProbeTransportProxy or IpcContract.OpProbeTransportProxyDraft))
         {
             return null;
         }
@@ -67,6 +67,15 @@ public static class TransportProxyCommands
                 case IpcContract.OpRemoveTransportProxy when args.Count == 1:
                     await catalog.RemoveLocalAsync(Reference(args[0]), ct).ConfigureAwait(false);
                     return new IpcAck(true, "");
+
+                case IpcContract.OpProxyFailover when args.Count == 1:
+                    return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
+
+                case IpcContract.OpProxyFailover when args.Count == 2:
+                    var plan = JsonSerializer.Deserialize<ProxyFailoverPlan>(args[1], IpcJson.Options)
+                        ?? throw new TransportProxyFault("bad-proxy-command");
+                    await catalog.ConfigureFailoverAsync(args[0], plan, ct).ConfigureAwait(false);
+                    return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
 
                 case IpcContract.OpSelectTransportProxy when args.Count == 2 || args.Count == 3 && args[2] is "on" or "off":
                     await catalog.SelectAsync(args[0], args[1] == "null" ? null : Reference(args[1]), ct,

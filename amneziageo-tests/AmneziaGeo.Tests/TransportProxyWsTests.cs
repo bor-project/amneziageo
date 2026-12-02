@@ -36,6 +36,21 @@ public sealed class TransportProxyWsTests
     }
 
     [Fact]
+    public void AnonymousCatalogProxyUsesTheModernUpgradeWithoutAnAuthorizationHeader()
+    {
+        var resolved = Resolved("vpn.example.net");
+        var proxy = resolved.Record.Proxy with { Anonymous = true, Auth = new OfferedProxyAuth("bearer", "") };
+        var front = WsEndpoint.From(resolved with { Record = resolved.Record with { Proxy = proxy } });
+        var request = WsCarrier.Handshake(front, 51820, "test-key", "AmneziaGeo old-token");
+        using var claims = Claims(request);
+
+        Assert.True(front.Modern);
+        Assert.Contains("X-AmneziaGeo-Target: vpn.example.net:51820", request, StringComparison.Ordinal);
+        Assert.Equal("vpn.example.net", claims.RootElement.GetProperty("r").GetString());
+        Assert.DoesNotContain("Authorization:", request, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EndpointTextDoesNotExposeTheCredential()
     {
         var front = WsEndpoint.From(Resolved("vpn.example.net"));

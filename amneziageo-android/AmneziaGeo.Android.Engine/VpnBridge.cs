@@ -40,7 +40,8 @@ public sealed record VpnRequest(
     ResolvedTransportProxy? TransportProxy = null,
     string SessionId = "",
     string TransportProxyFault = "",
-    bool StartClaimed = false);
+    bool StartClaimed = false,
+    IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that
@@ -900,6 +901,21 @@ public static class VpnBridge
 
             using var stream = File.OpenRead(path);
             var refresh = JsonSerializer.Deserialize<TransportProxyRefresh>(stream);
+            if (request.ProxyCandidates is { } candidates && refresh is not null)
+            {
+                var next = new List<ResolvedTransportProxy>(candidates.Count);
+                foreach (var candidate in candidates)
+                {
+                    var (updated, failure) = refresh.ApplyTo(request.SessionId, request.Name, candidate, "");
+                    if (failure.Length == 0)
+                    {
+                        next.Add(updated);
+                    }
+                }
+
+                return request with { ProxyCandidates = next };
+            }
+
             if (request.TransportProxy is not { } running)
             {
                 var legacyFront = TransportProxyRefresh.LegacyFront(request.WsHost, request.WsPort, request.WsOffered);
@@ -958,6 +974,20 @@ public static class VpnBridge
     /// Reads the session the last connect ran on, nothing once the user has taken the tunnel down.
     /// </summary>
     public static VpnRequest? ReadRequest() => WithRequest(ReadRequestLocked, default(VpnRequest), "reading");
+
+    /// <summary>
+    /// Updates the candidates used when an accepted session reconnects.
+    /// </summary>
+    public static void UpdateProxyCandidates(string sessionId, string name, IReadOnlyList<ResolvedTransportProxy> candidates) => WithRequest(() =>
+    {
+        var request = ReadRequestLocked();
+        if (request is { ProxyCandidates: not null } && request.SessionId == sessionId && request.Name == name)
+        {
+            WriteValidatedRequestLocked(request with { ProxyCandidates = candidates });
+        }
+
+        return true;
+    }, false, "updating proxy candidates");
 
     private sealed record RunningTransportState(int ProcessId, string SessionId, string Name, RunningTransportProxy Transport);
 

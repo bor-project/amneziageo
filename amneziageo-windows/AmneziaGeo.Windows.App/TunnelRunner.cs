@@ -1247,7 +1247,14 @@ internal sealed class TunnelRunner(
     {
         try
         {
-            return await TransportProxyCatalog.For(store).ResolveAsync(name).ConfigureAwait(false);
+            var catalog = TransportProxyCatalog.For(store);
+            var payload = await store.GetSettingAsync(TunnelPaths.ProxyAttemptKey(name)).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(payload) && System.Text.Json.JsonSerializer.Deserialize<ProxyReference>(payload) is { } reference)
+            {
+                return await catalog.ResolveCandidateAsync(name, reference).ConfigureAwait(false);
+            }
+
+            return await catalog.ResolveAsync(name).ConfigureAwait(false);
         }
         catch (TransportProxyFault ex)
         {

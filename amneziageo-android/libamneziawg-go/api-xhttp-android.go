@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,23 +26,18 @@ import (
 type transportHandle struct {
 	carrier transportnative.Carrier
 	once    sync.Once
-	stopped chan struct{}
+	stopped atomic.Bool
 }
 
 func (h *transportHandle) IsRunning() bool {
-	select {
-	case <-h.stopped:
-		return false
-	default:
-		return true
-	}
+	return !h.stopped.Load()
 }
 
 func (h *transportHandle) Stop(ctx context.Context) error {
 	var err error
 	h.once.Do(func() {
 		err = h.carrier.Stop(ctx)
-		close(h.stopped)
+		h.stopped.Store(true)
 	})
 	return err
 }
@@ -72,14 +68,10 @@ func agXHttpStart(profile *C.char, protect C.ag_xhttp_protect_fn) C.int32_t {
 		warnXHttpPressure("transport start failed: " + transportnative.FaultCode(err))
 		return -2
 	}
-	handle := &transportHandle{carrier: carrier, stopped: make(chan struct{})}
+	handle := &transportHandle{carrier: carrier}
 	go func() {
 		_ = carrier.Wait()
-		select {
-		case <-handle.stopped:
-		default:
-			close(handle.stopped)
-		}
+		handle.stopped.Store(true)
 	}()
 	xhttpHandles.Lock()
 	defer xhttpHandles.Unlock()

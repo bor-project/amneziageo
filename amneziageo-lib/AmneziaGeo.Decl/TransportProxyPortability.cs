@@ -8,7 +8,8 @@ namespace AmneziaGeo.Decl;
 /// Carries an explicit transport proxy choice between libraries.
 /// </summary>
 public sealed record ProxySelectionBlock(ProxyReference? Reference, RetiredTransportProxy? Retired = null,
-    TransportProxyTrust? Trust = null, LocalTransportProxyBlock? Local = null, bool Enabled = true);
+    TransportProxyTrust? Trust = null, LocalTransportProxyBlock? Local = null, bool Enabled = true,
+    ProxyFailoverPlan? Failover = null, IReadOnlyList<ProxySelectionBlock>? Candidates = null);
 
 /// <summary>
 /// Carries a selected local proxy definition.
@@ -35,9 +36,27 @@ public static class TransportProxyPortability
         await TransportProxyCatalog.For(store).EnsureSelectionAsync(config, ct).ConfigureAwait(false);
         var state = await store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
         var selection = state.Selections.Single(one => one.Config == config);
-        if (selection.Reference is not { } reference)
+        var chosen = ExportChoice(state, selection.Reference, selection.Enabled);
+        if (!selection.Automatic && selection.Order is null)
         {
-            return new ProxySelectionBlock(null);
+            return chosen;
+        }
+
+        var order = selection.Order ?? [];
+        var disabled = selection.Disabled ?? [];
+        var manual = selection.Manual ?? [];
+        return chosen with
+        {
+            Failover = new ProxyFailoverPlan(selection.Automatic, selection.Enabled, order, disabled, manual),
+            Candidates = [.. manual.Where(reference => reference != selection.Reference).Select(reference => ExportChoice(state, reference, true))],
+        };
+    }
+
+    private static ProxySelectionBlock ExportChoice(TransportProxyState state, ProxyReference? reference, bool enabled)
+    {
+        if (reference is null)
+        {
+            return new ProxySelectionBlock(null, Enabled: enabled);
         }
 
         var local = state.Locals.FirstOrDefault(one => one.Reference == reference);
@@ -52,7 +71,7 @@ public static class TransportProxyPortability
         var definition = local is null ? null : new LocalTransportProxyBlock(local.Proxy, local.Legacy,
             local.LegacyIssuer, local.LegacyPort, local.LegacyOffered);
         var trust = local is null ? state.Trust.SingleOrDefault(one => one.Source == reference.Source) : null;
-        return new ProxySelectionBlock(reference, retired, trust, definition, selection.Enabled);
+        return new ProxySelectionBlock(reference, retired, trust, definition, enabled);
     }
 
     /// <summary>
@@ -72,12 +91,65 @@ public static class TransportProxyPortability
         }
 
         var imported = Validate(block);
+        var plan = imported.Failover;
+        var alternate = imported.Candidates ?? [];
+        if (plan is not null)
+        {
+            if (plan.Order is null || plan.Disabled is null || plan.Manual is null
+                || plan.Order.Count > 256 || plan.Disabled.Count > 512 || plan.Manual.Count > 256 || alternate.Count > 256
+                || alternate.Any(candidate => candidate is not { Reference: not null, Failover: null, Candidates: null }))
+            {
+                throw Invalid();
+            }
+
+            plan = plan with
+            {
+                Order = [.. plan.Order.Select(Reference).Distinct()],
+                Disabled = [.. plan.Disabled.Select(Reference).Distinct()],
+                Manual = [.. plan.Manual.Select(Reference).Distinct()],
+            };
+            alternate = [.. alternate.Select(Validate)];
+            if (alternate.Any(candidate => !plan.Manual.Contains(candidate.Reference!))
+                || alternate.Select(candidate => candidate.Reference).Distinct().Count() != alternate.Count)
+            {
+                throw Invalid();
+            }
+        }
+
         for (var attempt = 0; attempt < 32; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             var held = await store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
             var initialized = held.LocalSource.Length == 0 ? held with { LocalSource = Guid.NewGuid().ToString("D") } : held;
             var next = Apply(initialized, config, imported);
+            if (plan is not null)
+            {
+                var primary = next.Selections.Single(one => one.Config == config);
+                var remapped = new Dictionary<ProxyReference, ProxyReference>();
+                if (imported.Reference is { } old && primary.Reference is { } reference)
+                {
+                    remapped.Add(old, reference);
+                }
+
+                foreach (var candidate in alternate)
+                {
+                    next = Apply(next, config, candidate);
+                    var mapped = next.Selections.Single(one => one.Config == config).Reference!;
+                    remapped.TryAdd(candidate.Reference!, mapped);
+                }
+
+                var choice = primary with
+                {
+                    Automatic = plan.Automatic, Enabled = plan.Enabled,
+                    Order = [.. plan.Order.Select(Map)],
+                    Disabled = [.. plan.Disabled.Select(Map)],
+                    Manual = [.. plan.Manual.Select(Map)],
+                };
+                next = next with { Selections = [.. next.Selections.Select(one => one.Config == config ? choice : one)] };
+
+                ProxyReference Map(ProxyReference reference) => remapped.GetValueOrDefault(reference, reference);
+            }
+
             if (held.ToPayload() == next.ToPayload())
             {
                 return;

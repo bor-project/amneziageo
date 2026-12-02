@@ -59,7 +59,12 @@ internal static class TunnelPaths
     }
 
     /// <summary>
-    /// Settings key naming the tunnels standing alongside one, empty on a machine running a single tunnel.
+    /// Names the proxy candidate of the current dial.
+    /// </summary>
+    public static string ProxyAttemptKey(string name) => $"tunnel-proxy-attempt:{name}";
+
+    /// <summary>
+    /// Names the tunnels standing alongside one.
     /// </summary>
     public static string PeersKey(string name)
     {

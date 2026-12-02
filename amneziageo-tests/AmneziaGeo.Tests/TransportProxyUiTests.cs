@@ -799,6 +799,35 @@ public sealed class TransportProxyUiTests
     }
 
     [Fact]
+    public async Task BulkEnableSavesTheEligibleMixedTransportQueueInItsExistingOrder()
+    {
+        var missing = First with { Id = "missing" };
+        var unrelated = First with { Id = "unrelated" };
+        var agent = new Agent
+        {
+            Failover = new ProxyFailoverPlan(true, false, [Second, missing, First], [Second, missing, First], []),
+            Summaries = [Summary(First), Summary(Second) with { Transport = "http" },
+                Summary(missing) with { Missing = true }, Summary(unrelated)],
+        };
+        var context = Settings(agent);
+
+        await context.OpenProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.True(context.EnableAllFailoverProxiesCommand.CanExecute(null));
+        context.EnableAllFailoverProxiesCommand.Execute(null);
+        Assert.Equal([Second, missing, First], context.ProxyFailoverRows.Select(row => row.Reference));
+        Assert.Equal([true, false, true], context.ProxyFailoverRows.Select(row => row.Enabled));
+        Assert.False(context.AutomaticProxyEnabled);
+        await context.ApplyProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.Equal([Second, missing, First], agent.Failover!.Order);
+        Assert.Equal([missing], agent.Failover.Disabled);
+        Assert.False(agent.Failover.Enabled);
+        var reopened = Settings(agent);
+        await reopened.OpenProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.Equal([true, false, true], reopened.ProxyFailoverRows.Select(row => row.Enabled));
+    }
+
+    [Fact]
     public async Task PickerTogglesAreExclusiveAndSaveWithoutLeavingTheList()
     {
         var agent = new Agent { Summaries = [Summary(First), Summary(Second)] };
@@ -1191,6 +1220,7 @@ public sealed class TransportProxyUiTests
         public IReadOnlyList<TransportProxySummary> Summaries { get; set; } = [];
         public OfferedProxy? Saved { get; private set; }
         public string SaveId { get; private set; } = "";
+        public ProxyFailoverPlan? Failover { get; set; }
         public bool RejectSave { get; init; }
         public bool RejectSelection { get; init; }
         public Task<IpcAck>? SelectionReply { get; set; }
@@ -1207,6 +1237,13 @@ public sealed class TransportProxyUiTests
             Commands.Add(command);
             switch (command.Op)
             {
+                case IpcContract.OpProxyFailover:
+                    if (command.Args.Count > 1)
+                    {
+                        Failover = JsonSerializer.Deserialize<ProxyFailoverPlan>(command.Args[1], IpcJson.Options);
+                    }
+
+                    return Task.FromResult(Reply(Failover));
                 case IpcContract.OpListTransportProxies:
                     return Task.FromResult(Reply(Summaries));
                 case IpcContract.OpGetTransportProxy:

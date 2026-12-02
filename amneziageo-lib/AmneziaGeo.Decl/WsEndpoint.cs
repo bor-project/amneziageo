@@ -8,12 +8,12 @@ namespace AmneziaGeo.Decl;
 /// else the one of its settings, with the path token and the basic-auth account of the last two.
 /// </summary>
 public readonly record struct WsEndpoint(string Host, int Port, string PathPrefix = "", string Credentials = "", bool Offered = false,
-    string TargetHost = "127.0.0.1", string Bearer = "", string ServerName = "", string Pin = "", bool UseCertificate = true, bool Legacy = false)
+    string TargetHost = "127.0.0.1", string Bearer = "", string ServerName = "", string Pin = "", bool UseCertificate = true, bool Legacy = false, bool Anonymous = false)
 {
     /// <summary>
     /// Identifies a catalog transport.
     /// </summary>
-    public bool Modern => !Legacy && (!string.IsNullOrEmpty(Bearer) || !string.IsNullOrEmpty(ServerName)
+    public bool Modern => !Legacy && (Anonymous || !string.IsNullOrEmpty(Bearer) || !string.IsNullOrEmpty(ServerName)
         || !string.IsNullOrEmpty(Pin) || TargetHost != "127.0.0.1" || !UseCertificate);
 
     /// <inheritdoc/>
@@ -44,7 +44,8 @@ public readonly record struct WsEndpoint(string Host, int Port, string PathPrefi
         }
 
         return new WsEndpoint(proxy.Host, proxy.Port, proxy.Path, TargetHost: resolved.TargetHost,
-            Bearer: proxy.Anonymous ? "" : proxy.Auth.Credential, ServerName: proxy.Tls.ServerName, Pin: proxy.Tls.Pin, UseCertificate: proxy.Tls.Enabled).Normalize();
+            Bearer: proxy.Anonymous ? "" : proxy.Auth.Credential, ServerName: proxy.Tls.ServerName, Pin: proxy.Tls.Pin,
+            UseCertificate: proxy.Tls.Enabled, Anonymous: proxy.Anonymous).Normalize();
     }
 
     /// <summary>
@@ -70,8 +71,7 @@ public readonly record struct WsEndpoint(string Host, int Port, string PathPrefi
                 ServerName = string.IsNullOrEmpty(ServerName) ? "" : NormalizeHost(ServerName), Pin = pin.ToLowerInvariant() };
         }
 
-        if (bearer.Length is < 1 or > 512 || bearer.Any(letter => !char.IsAsciiLetterOrDigit(letter)
-                && letter is not ('-' or '.' or '_' or '~' or '+' or '/' or '='))
+        if ((Anonymous ? bearer.Length != 0 : !ProxyTransportModes.Bearer(bearer))
             || path.Length is < 1 or > 64 || path.Any(letter => !char.IsAsciiLetterOrDigit(letter) && letter is not ('-' or '_'))
             || !UseCertificate && pin.Length > 0
             || pin.Length > 0 && (pin.Length != 64 || !pin.All(char.IsAsciiHexDigit)))

@@ -599,7 +599,8 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
             var split = line.IndexOf('=');
             var key = split > 0 ? line[..split].Trim() : string.Empty;
             var secret = key.Equals("PrivateKey", StringComparison.OrdinalIgnoreCase)
-                || key.Equals("PresharedKey", StringComparison.OrdinalIgnoreCase);
+                || key.Equals("PresharedKey", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("# AmneziaGeo Proxy List", StringComparison.OrdinalIgnoreCase);
             result.Append(secret ? $"{key} = {Masked}" : line).Append('\n');
         }
 

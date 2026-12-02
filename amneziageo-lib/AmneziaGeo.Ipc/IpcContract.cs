@@ -74,6 +74,8 @@ public static class IpcContract
     /// </summary>
     public const string OpSelectTransportProxy = "select-transport-proxy";
 
+    public const string OpProxyFailover = "proxy-failover";
+
     /// <summary>
     /// Probes a transport proxy.
     /// </summary>

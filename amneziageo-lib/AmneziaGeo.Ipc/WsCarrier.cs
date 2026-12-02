@@ -263,7 +263,10 @@ public sealed class WsCarrier : IDisposable
         {
             var host = front.TargetHost.Contains(':', StringComparison.Ordinal) ? "[" + front.TargetHost + "]" : front.TargetHost;
             request.Append($"X-AmneziaGeo-Target: {host}:{targetPort}\r\n");
-            request.Append($"Authorization: Bearer {front.Bearer}\r\n");
+            if (!front.Anonymous)
+            {
+                request.Append($"Authorization: Bearer {front.Bearer}\r\n");
+            }
         }
         else if (authorization is not null)
         {

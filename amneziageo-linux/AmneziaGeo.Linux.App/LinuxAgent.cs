@@ -1242,14 +1242,59 @@ internal sealed class LinuxAgent : IDisposable
         _hold.Dialled();
         _recovery.Held = _hold.Active;
         _heldUnanswered = false;
-        var pickedProxy = await ResolveTransportAsync(configName, ct).ConfigureAwait(false);
+        var catalog = TransportProxyCatalog.For(_store);
+        var candidates = await catalog.FailoverAsync(configName, ct).ConfigureAwait(false);
         var options = TunnelOptions.Read(configDns?.Servers, _routeTtlSeconds, configTransport, _dnsTransport) with
         {
-            Offer = offer, Dns = configDns, Proxy = pickedProxy.Proxy, ProxyChosen = true,
+            Offer = offer, Dns = configDns, ProxyChosen = true,
         };
         _tunnel.SetRouteMemory(new StoredRouteMemory(_store, configName, routing.TunnelApps, routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains));
         _tunnel.FrontAsker = Asker(configName, config);
-        var failure = pickedProxy.Refusal ?? await _tunnel.UpAsync(config, routing, options, ct).ConfigureAwait(false);
+        var failure = default(TunnelFailure?);
+        if (candidates is null)
+        {
+            var pickedProxy = await ResolveTransportAsync(configName, ct).ConfigureAwait(false);
+            failure = pickedProxy.Refusal ?? await _tunnel.UpAsync(config, routing, options with { Proxy = pickedProxy.Proxy }, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var outcome = await ProxyFailover.RunAsync(candidates, async (reference, token) =>
+            {
+                var selected = await catalog.ResolveCandidateAsync(configName, reference, token).ConfigureAwait(false);
+                var raised = false;
+                try
+                {
+                    if (await _tunnel.UpAsync(config, routing, options with { Proxy = selected }, token).ConfigureAwait(false) is { } refused)
+                    {
+                        return DialOutcome.Failed(refused.Reason, refused.Detail);
+                    }
+
+                    while (!token.IsCancellationRequested)
+                    {
+                        if (await FirstHandshakeAsync(token).ConfigureAwait(false))
+                        {
+                            raised = true;
+                            return DialOutcome.Raised;
+                        }
+                    }
+
+                    token.ThrowIfCancellationRequested();
+                    return DialOutcome.Failed(ConnectFailureReason.NoHandshake);
+                }
+                finally
+                {
+                    if (!raised)
+                    {
+                        await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+            }, (reference, result) => _log.Warn("agent", $"{configName}: proxy {reference.Source}/{reference.Id} failed with {result.Reason}"), ct).ConfigureAwait(false);
+            if (!outcome.Up)
+            {
+                failure = new TunnelFailure(outcome.Reason, outcome.Detail);
+            }
+        }
+
         ct.ThrowIfCancellationRequested();
         if (failure is { } refusal)
         {
@@ -1263,8 +1308,13 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         StartLossProbe(config);
-        if (await FirstHandshakeAsync(ct).ConfigureAwait(false))
+        if (candidates is not null || await FirstHandshakeAsync(ct).ConfigureAwait(false))
         {
+            if (candidates is not null)
+            {
+                _offers.Warm([(configName, config)], OfferChangedAsync);
+            }
+
             _boundStatus = ConnectionStatus.Connected;
             Stood();
             FindAppsLater();
@@ -3701,6 +3751,7 @@ internal sealed class LinuxAgent : IDisposable
         var handshake = bound ? _handshakeAge : -1;
         var reading = bound ? _link : LinkReading.Empty;
         var shown = bound ? (_loss?.Now ?? LinkNow.Unknown) : LinkNow.Unknown;
+        var proxy = await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false);
         return new ConfigEntry(
             name,
             WgConfigEditor.GetEndpoint(text) ?? string.Empty,
@@ -3749,9 +3800,10 @@ internal sealed class LinuxAgent : IDisposable
             offer.Ours,
             offered?.Fault ?? string.Empty,
             offered?.Detail ?? string.Empty,
-            (await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false)).Reference,
-            (await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false)).UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
-            TransportProxyEnabled: (await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false)).Enabled,
+            proxy.Reference,
+            proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
+            TransportProxyEnabled: proxy.Enabled,
+            TransportProxyAutomatic: proxy.Automatic,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));
     }
 

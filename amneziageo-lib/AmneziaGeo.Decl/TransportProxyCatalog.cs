@@ -87,7 +87,8 @@ public sealed class TransportProxyCatalog
         var before = (await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false)).Revision;
         await ChangeAsync(state =>
         {
-            var synchronized = Synchronize(state, publisher, target, offer, endpointPort).State;
+            var imported = Bootstrap(state, publisher, text, target);
+            var synchronized = Synchronize(imported, publisher, target, offer, endpointPort).State;
             return (DefaultSelection(synchronized, publisher, new Context(target, endpointPort, publisher)), true);
         }, ct).ConfigureAwait(false);
         return before != (await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false)).Revision;
@@ -123,9 +124,9 @@ public sealed class TransportProxyCatalog
             }, ct).ConfigureAwait(false);
         }
 
-        await ChangeAsync(state => (state, false), ct).ConfigureAwait(false);
+        await ChangeAsync(state => (target is null ? state : Bootstrap(state, config, text, target), false), ct).ConfigureAwait(false);
         var held = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
-        if (held.Selections.Any(one => one.Config == config && (one.UserChosen || one.Reference is not null))
+        if (held.Selections.Any(one => one.Config == config && (one.UserChosen || one.Automatic || one.Reference is not null))
             && (target is null || held.Publications.Any(one => one.Publisher == config && one.Slot == "catalog" && one.Mark == target.Mark())))
         {
             return;
@@ -180,7 +181,9 @@ public sealed class TransportProxyCatalog
                 }
             }
 
-            var selections = state.Selections.Where(one => one.Config != config).Append(new TransportProxySelection(config, reference, enabled)).ToArray();
+            var held = state.Selections.FirstOrDefault(one => one.Config == config) ?? new TransportProxySelection(config, null);
+            var choice = held with { Reference = reference, Enabled = enabled, UserChosen = true, Automatic = false };
+            var selections = state.Selections.Where(one => one.Config != config).Append(choice).ToArray();
             return (state with { Selections = selections }, true);
         }, ct).ConfigureAwait(false);
     }
@@ -330,18 +333,122 @@ public sealed class TransportProxyCatalog
     }, ct);
 
     /// <summary>
+    /// Saves the ordered proxy candidates of a configuration.
+    /// </summary>
+    public async Task ConfigureFailoverAsync(string config, ProxyFailoverPlan plan, CancellationToken ct = default)
+    {
+        if (plan.Order.Count > 256 || plan.Disabled.Count > 256 || plan.Manual.Count > 256)
+        {
+            throw new TransportProxyFault("bad-proxy-command");
+        }
+
+        await EnsureSelectionAsync(config, ct).ConfigureAwait(false);
+        var context = await ContextAsync(ct).ConfigureAwait(false);
+        var endpoint = context.GetValueOrDefault(config);
+        await ChangeAsync(state =>
+        {
+            var held = state.Selections.Single(one => one.Config == config);
+            var published = AutomaticReferences(state, config, endpoint).ToHashSet();
+            var known = (held.Manual ?? []).Concat(published).ToHashSet();
+            var candidates = Candidates(state, context).ToArray();
+            foreach (var reference in plan.Manual.Distinct().Where(reference => !known.Contains(reference)))
+            {
+                var record = Choose(candidates.Where(one => one.Record.Reference == reference), config)?.Record
+                    ?? throw new TransportProxyFault("proxy-missing");
+                Check(record.Proxy, record.Legacy);
+                CheckRuntime(record);
+                if (TargetFault(record, endpoint) is { } fault)
+                {
+                    throw new TransportProxyFault(fault);
+                }
+            }
+
+            var manual = plan.Manual.ToHashSet();
+            var order = plan.Order.Where(reference => manual.Contains(reference) || published.Contains(reference)).Distinct().ToArray();
+            var disabled = (held.Disabled ?? []).Where(reference => !order.Contains(reference)).Concat(plan.Disabled).Distinct().ToArray();
+            var selection = held with
+            {
+                Reference = plan.Automatic ? order.FirstOrDefault(reference => !disabled.Contains(reference)) : held.Reference,
+                Automatic = plan.Automatic, Enabled = plan.Enabled, UserChosen = true,
+                Order = order, Disabled = disabled, Manual = [.. plan.Manual.Distinct()],
+            };
+            return (state with { Selections = [.. state.Selections.Select(one => one.Config == config ? selection : one)] }, true);
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns the ordered candidates for an automatic connection.
+    /// </summary>
+    public async Task<IReadOnlyList<ProxyReference>?> FailoverAsync(string config, CancellationToken ct = default)
+    {
+        var selected = await SelectionAsync(config, ct).ConfigureAwait(false);
+        if (!selected.Enabled || !selected.Automatic)
+        {
+            return null;
+        }
+
+        return await OrderedAsync(config, selected, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns the saved failover settings of a configuration.
+    /// </summary>
+    public async Task<ProxyFailoverPlan> FailoverPlanAsync(string config, CancellationToken ct = default)
+    {
+        var selection = await SelectionAsync(config, ct).ConfigureAwait(false);
+        var order = await OrderedAsync(config, selection, ct, includeDisabled: true).ConfigureAwait(false);
+        return new ProxyFailoverPlan(selection.Automatic, selection.Enabled, order, selection.Disabled ?? [], selection.Manual ?? []);
+    }
+
+    private async Task<IReadOnlyList<ProxyReference>> OrderedAsync(string config, TransportProxySelection selection,
+        CancellationToken ct = default, bool includeDisabled = false)
+    {
+        var context = await ContextAsync(ct).ConfigureAwait(false);
+        var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        var published = AutomaticReferences(state, config, context.GetValueOrDefault(config)).ToArray();
+        var manual = (selection.Manual ?? []).ToHashSet();
+        var disabled = (selection.Disabled ?? []).ToHashSet();
+        return [.. (selection.Order ?? []).Where(reference => manual.Contains(reference) || published.Contains(reference))
+            .Concat(published).Distinct().Where(reference => includeDisabled || !disabled.Contains(reference))];
+    }
+
+    private static IEnumerable<ProxyReference> AutomaticReferences(TransportProxyState state, string config, Context? endpoint) =>
+        state.Publications.Where(one => one.Publisher == config && one.Slot == "catalog" && one.Automatic
+            && one.Mark == endpoint?.Target?.Mark() && one.Error.Length == 0).SelectMany(one => one.Records).Select(one => one.Reference);
+
+    /// <summary>
     /// Resolves the selected proxy for the original UDP endpoint.
     /// </summary>
     public async Task<ResolvedTransportProxy?> ResolveAsync(string config, CancellationToken ct = default)
     {
         var selection = await SelectionAsync(config, ct).ConfigureAwait(false);
-        if (!selection.Enabled || selection.Reference is not { } reference)
+        if (!selection.Enabled)
         {
             return null;
         }
 
         var context = await ContextAsync(ct).ConfigureAwait(false);
-        return await ResolveReferenceAsync(config, reference, context.GetValueOrDefault(config), context, ct).ConfigureAwait(false);
+        if (selection.Automatic)
+        {
+            var ordered = await OrderedAsync(config, selection, ct).ConfigureAwait(false);
+            var fault = default(TransportProxyFault);
+            foreach (var proxy in ordered)
+            {
+                try
+                {
+                    return await ResolveReferenceAsync(config, proxy, context.GetValueOrDefault(config), context, ct).ConfigureAwait(false);
+                }
+                catch (TransportProxyFault ex)
+                {
+                    fault = ex;
+                }
+            }
+
+            throw fault ?? new TransportProxyFault("proxy-missing");
+        }
+
+        return selection.Reference is { } reference
+            ? await ResolveReferenceAsync(config, reference, context.GetValueOrDefault(config), context, ct).ConfigureAwait(false) : null;
     }
 
     /// <summary>
@@ -600,20 +707,65 @@ public sealed class TransportProxyCatalog
 
         next = Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey,
             legacy?.Reference.Source ?? "", legacy is null ? [] : [legacy], target.Host, Slot: "legacy"));
+        return (offer.Ours ? SynchronizeCatalog(next, publisher, target, offer.ProxyCatalog, offer.HasProxyCatalog)
+            : SynchronizeCatalog(next, publisher, target, null, false), true);
+    }
+
+    private static TransportProxyState Bootstrap(TransportProxyState state, string publisher, string text, ServiceTarget target)
+    {
+        var payload = ConfigServices.ProxyList(text);
+        if (payload.Length > 1024 * 1024)
+        {
+            return state;
+        }
+
+        var previous = state.Publications.FirstOrDefault(one => one.Publisher == publisher && one.Slot == "catalog" && one.Mark == target.Mark());
+        if (payload.Length == 0)
+        {
+            return previous is { Automatic: true, BootstrapStamp.Length: > 0 }
+                ? Replace(state, previous with { Records = [], Automatic = false, BootstrapStamp = "" })
+                : state;
+        }
+
+        var stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        if (previous?.BootstrapStamp == stamp)
+        {
+            return state;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(Convert.FromBase64String(payload));
+            if (OfferedProxyCatalog.Read(document.RootElement) is not { Version: 2, Automatic: true, Proof: not null } catalog)
+            {
+                return state;
+            }
+
+            return SynchronizeCatalog(state, publisher, target, catalog, true, stamp);
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            return state;
+        }
+    }
+
+    private static TransportProxyState SynchronizeCatalog(TransportProxyState next, string publisher, ServiceTarget target,
+        OfferedProxyCatalog? catalog, bool offered, string? bootstrapStamp = null)
+    {
         var previous = next.Publications.FirstOrDefault(one => one.Publisher == publisher && one.Slot == "catalog");
-        if (!offer.Ours || !offer.HasProxyCatalog)
+        if (!offered)
         {
             if (previous is { Source.Length: > 0 } && next.Trust.Any(one => one.Source == previous.Source && one.Kind == "signed"))
             {
-                return (Replace(next, previous with { Error = "proxy-source-downgrade" }), true);
+                return Replace(next, previous with { Error = "proxy-source-downgrade" });
             }
 
-            return (Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey, "", [], target.Host)), true);
+            return Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey, "", [], target.Host));
         }
 
-        if (offer.ProxyCatalog is not { } catalog)
+        if (catalog is null)
         {
-            return (Error(next, previous, publisher, target, "proxy-catalog-invalid"), true);
+            return Error(next, previous, publisher, target, "proxy-catalog-invalid");
         }
 
         var source = catalog.Source;
@@ -621,7 +773,7 @@ public sealed class TransportProxyCatalog
         var signed = catalog.Proof is not null;
         if (signed && !ProxySourceIdentity.Verify(catalog, target.ServerKey, out identity))
         {
-            return (Error(next, previous, publisher, target, "proxy-source-invalid"), true);
+            return bootstrapStamp is not null ? next : Error(next, previous, publisher, target, "proxy-source-invalid");
         }
 
         var trust = next.Trust.ToList();
@@ -632,7 +784,7 @@ public sealed class TransportProxyCatalog
             var pinned = trust.FirstOrDefault(one => one.Source == source && one.Kind == "signed");
             if (pinned is not null && pinned.PublicKey != identity)
             {
-                return (Error(next, previous, publisher, target, "proxy-source-conflict"), true);
+                return bootstrapStamp is not null ? next : Error(next, previous, publisher, target, "proxy-source-conflict");
             }
 
             if (pinned is null)
@@ -651,7 +803,7 @@ public sealed class TransportProxyCatalog
         {
             if (trust.Any(one => one.Source == ProxySourceIdentity.Signed(source) && one.Kind == "signed"))
             {
-                return (Error(next, previous, publisher, target, "proxy-source-downgrade"), true);
+                return Error(next, previous, publisher, target, "proxy-source-downgrade");
             }
 
             source = ProxySourceIdentity.Unsigned(source, target.ServerKey);
@@ -665,8 +817,9 @@ public sealed class TransportProxyCatalog
             previous?.Source == source ? previous.Records.FirstOrDefault(one => one.Proxy.Id == item.Id)?.Proxy : null);
 
         next = next with { Trust = trust };
-        return (Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey, source,
-            [.. catalog.Items.Select(item => new CatalogTransportProxy(new ProxyReference(source, item.Id), KeepProof(item)))], target.Host)), true);
+        return Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey, source,
+            [.. catalog.Items.Select(item => new CatalogTransportProxy(new ProxyReference(source, item.Id), KeepProof(item)))],
+            target.Host, Automatic: signed && (catalog.Automatic ?? previous?.Automatic ?? false), BootstrapStamp: bootstrapStamp ?? previous?.BootstrapStamp ?? ""));
     }
 
     private static TransportProxyState Error(TransportProxyState state, TransportProxyPublication? previous, string publisher, ServiceTarget target, string error) =>
@@ -702,9 +855,19 @@ public sealed class TransportProxyCatalog
     private TransportProxyState DefaultSelection(TransportProxyState state, string config, Context endpoint)
     {
         var selection = state.Selections.FirstOrDefault(one => one.Config == config);
-        if (selection is null || selection.UserChosen || selection.Reference is not null || endpoint.Target is null)
+        if (selection is null || selection.UserChosen || selection.Automatic || selection.Reference is not null || endpoint.Target is null)
         {
             return state;
+        }
+
+        if (state.Publications.Any(one => one.Publisher == config && one.Mark == endpoint.Target.Mark() && one.Automatic))
+        {
+            var primary = AutomaticReferences(state, config, endpoint).FirstOrDefault();
+            return primary is null ? state : state with
+            {
+                Selections = [.. state.Selections.Select(one => one.Config == config
+                    ? one with { Automatic = true, Enabled = true, Reference = primary } : one)],
+            };
         }
 
         var candidate = state.Publications.Where(one => one.Publisher == config && one.Mark == endpoint.Target.Mark() && one.Error.Length == 0)
@@ -916,8 +1079,8 @@ public sealed class TransportProxyCatalog
     }
 
     private static Candidate? Choose(IEnumerable<Candidate> candidates, string config) => candidates
-        .OrderByDescending(one => one.Record.Proxy.Updated)
-        .ThenBy(one => one.Publisher == config ? 0 : 1)
+        .OrderBy(one => one.Publisher == config ? 0 : 1)
+        .ThenByDescending(one => one.Record.Proxy.Updated)
         .ThenBy(one => one.Publisher, StringComparer.Ordinal).FirstOrDefault();
 
     private static string Stamp(CatalogTransportProxy record) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(record, Json))));
@@ -991,7 +1154,9 @@ public sealed class TransportProxyCatalog
     {
         Locals = [.. state.Locals.OrderBy(one => one.Reference.Source, StringComparer.Ordinal).ThenBy(one => one.Reference.Id, StringComparer.Ordinal)],
         Publications = [.. state.Publications.OrderBy(one => one.Publisher, StringComparer.Ordinal).ThenBy(one => one.Slot, StringComparer.Ordinal)
-            .Select(one => one with { Records = [.. one.Records.OrderBy(record => record.Reference.Source, StringComparer.Ordinal).ThenBy(record => record.Reference.Id, StringComparer.Ordinal)] })],
+            .Select(one => one.Automatic ? one
+                : one with { Records = [.. one.Records.OrderBy(record => record.Reference.Source, StringComparer.Ordinal)
+                    .ThenBy(record => record.Reference.Id, StringComparer.Ordinal)] })],
         Trust = [.. state.Trust.OrderBy(one => one.Source, StringComparer.Ordinal).ThenBy(one => one.Kind, StringComparer.Ordinal)],
         Selections = [.. state.Selections.OrderBy(one => one.Config, StringComparer.Ordinal)],
         Retired = [.. state.Retired.OrderBy(one => one.Reference.Source, StringComparer.Ordinal).ThenBy(one => one.Reference.Id, StringComparer.Ordinal)],

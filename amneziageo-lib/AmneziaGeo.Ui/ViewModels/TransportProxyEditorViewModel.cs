@@ -343,13 +343,6 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         }
     }
 
-    private void ApplyAvailability(TransportProxyProbeResult result, bool showFailure)
-    {
-        _availability = result.Availability;
-        OnPropertyChanged(nameof(Availability));
-        StatusMessage = !showFailure || result.Fault.Length == 0 ? string.Empty : TransportProxyWords.Fault(result.Fault, result.Diagnostic);
-    }
-
     public void ApplySummary(TransportProxySummary? summary)
     {
         if (summary?.DefinitionStamp != _definitionStamp || summary?.Missing == true)
@@ -399,7 +392,7 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         OnPropertyChanged(nameof(IsVerified));
     }
 
-    public async Task CheckAsync(string config, ProxyDestination? target = null, bool showFailure = true)
+    public async Task CheckAsync(string config, ProxyDestination? target = null, CancellationToken cancellationToken = default)
     {
         InvalidateVerification();
         if (_missing || config.Length == 0 || Editable && !CanCommit())
@@ -415,23 +408,38 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         {
             command = command with { Args = [.. command.Args, target.Host, target.Port.ToString(CultureInfo.InvariantCulture)] };
         }
-        var ack = await _connection.SendCommandAsync(command);
+        var result = await ProbeAsync(command, cancellationToken);
         if (revision != _checkRevision)
         {
             return;
         }
 
-        var result = TransportProxyWords.Read<TransportProxyProbeResult>(ack)
-            ?? new(TransportProxyAvailability.Unavailable, ack.Ok ? "proxy-bad-answer" : ack.Message);
         LastProbeResult = result;
         _verified = TransportProxyWords.Verified(result);
-        ApplyAvailability(result, showFailure);
-        if (_verified)
-        {
-            StatusMessage = Loc.Instance.Get("Proxies_CheckPassed");
-        }
-
+        _availability = result.Availability;
+        StatusMessage = _verified ? Loc.Instance.Get("Proxies_CheckPassed")
+            : result.Fault.Length == 0 ? Availability : TransportProxyWords.Fault(result.Fault, result.Diagnostic);
+        OnPropertyChanged(nameof(Availability));
         OnPropertyChanged(nameof(IsVerified));
+    }
+
+    private async Task<TransportProxyProbeResult> ProbeAsync(IpcCommand command, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var ack = await _connection.SendCommandAsync(command).WaitAsync(cancellationToken).ConfigureAwait(false);
+            return TransportProxyWords.Read<TransportProxyProbeResult>(ack)
+                ?? new(TransportProxyAvailability.Unavailable, ack.Ok ? "proxy-bad-answer" : ack.Message);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return new(TransportProxyAvailability.Unavailable, "proxy-no-answer", Diagnostic: new("connect", "timeout"));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("{0}", ex);
+            return new(TransportProxyAvailability.Unavailable, "proxy-no-answer");
+        }
     }
 
     public void RefreshWords()

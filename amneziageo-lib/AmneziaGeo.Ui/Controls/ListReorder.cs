@@ -58,17 +58,7 @@ internal sealed class ListReorder<TRow>
         _actions = actions;
         _faceFocusable = face.Focusable;
         _hold.Tick += OnHeld;
-        entry.Click += (_, _) =>
-        {
-            if (UiPlatform.WalksFocus)
-            {
-                Start();
-            }
-            else
-            {
-                ShowMenu();
-            }
-        };
+        entry.Click += (_, _) => Start();
         bar.MoveRequested += Move;
         bar.Completed += () => Finish(cancel: false);
         bar.Canceled += () => Finish(cancel: true);

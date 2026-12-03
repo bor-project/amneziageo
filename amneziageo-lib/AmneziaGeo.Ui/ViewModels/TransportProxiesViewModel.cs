@@ -925,37 +925,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         try
         {
             var context = _configContext;
-            await editor.CheckAsync(ConfigurationName, context?.ProxyDestination, showFailure: context is null).WaitAsync(cancellation.Token);
+            await editor.CheckAsync(ConfigurationName, context?.ProxyDestination, cancellation.Token);
             if (context is not null && Editor == editor && generation == _contextGeneration && editor.LastProbeResult is { } result)
             {
                 context.LogProxyCheckFailure(editor.Reference, result);
                 if (!editor.IsDirty && summary is not null && context.ProxyDestination is not null)
-                {
-                    KeepScopedProbe(summary, result, generation, identity);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-            if (ReferenceEquals(_catalogueCancellation, cancellation))
-            {
-                var result = new TransportProxyProbeResult(TransportProxyAvailability.Unavailable,
-                    "proxy-no-answer", Diagnostic: new("connect", "timeout"));
-                _configContext?.LogProxyCheckFailure(editor.Reference, result);
-                if (summary is not null && !editor.IsDirty)
-                {
-                    KeepScopedProbe(summary, result, generation, identity);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Trace.TraceError("{0}", ex);
-            if (ReferenceEquals(_catalogueCancellation, cancellation))
-            {
-                var result = new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-no-answer");
-                _configContext?.LogProxyCheckFailure(editor.Reference, result);
-                if (summary is not null && !editor.IsDirty)
                 {
                     KeepScopedProbe(summary, result, generation, identity);
                 }

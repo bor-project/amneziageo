@@ -527,6 +527,26 @@ public sealed class TransportProxyUiTests
     }
 
     [Fact]
+    public async Task AProbeTimeoutPreservesTheFailureAfterALateReply()
+    {
+        var pending = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var agent = new Agent { ProbeReply = pending.Task };
+        var editor = new TransportProxyEditorViewModel(agent, summary: Summary(First));
+        using var timeout = new CancellationTokenSource();
+        var probe = editor.CheckAsync("vpn", cancellationToken: timeout.Token);
+
+        timeout.Cancel();
+        await probe.ConfigureAwait(false);
+        var reason = TransportProxyWords.Fault("proxy-no-answer", new("connect", "timeout"));
+        Assert.Equal(reason, editor.StatusMessage);
+        Assert.False(editor.IsVerified);
+
+        pending.SetResult(Reply(new TransportProxyProbeResult(TransportProxyAvailability.Available)));
+        Assert.Equal(reason, editor.StatusMessage);
+        Assert.False(editor.IsVerified);
+    }
+
+    [Fact]
     public async Task DeleteReturnsToTheCatalogWithoutSelectingAnotherProxy()
     {
         var agent = new Agent { Local = new CatalogTransportProxy(First, Definition(), true), Summaries = [Summary(First) with { Local = true }] };

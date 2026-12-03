@@ -407,7 +407,7 @@ public sealed class TransportProxyCatalogueActionsTests
     }
 
     [Fact]
-    public async Task AFailedEditorCheckHidesTheSavedCardWithoutChangingSelection()
+    public async Task ARequestedEditorCheckShowsTheFailureAndHidesTheSavedCard()
     {
         var agent = new Agent { Summaries = [Summary(First)] };
         var context = Settings(agent);
@@ -421,7 +421,7 @@ public sealed class TransportProxyCatalogueActionsTests
 
         Assert.Null(context.SelectedProxyChoice?.Reference);
         Assert.False(context.SelectedProxyEnabled);
-        Assert.Empty(catalog.Editor!.StatusMessage);
+        Assert.Equal(TransportProxyWords.Fault("proxy-auth"), catalog.Editor!.StatusMessage);
         catalog.TryNavigateBack();
         catalog.Apply(Snapshot(agent.Summaries));
         Assert.Empty(catalog.Items);

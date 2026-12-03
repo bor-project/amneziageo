@@ -49,7 +49,7 @@
     </UniformGrid>
     <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Classes="fieldwarn" TextWrapping="Wrap" Margin="0,12,0,0"
                IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-    <Panel Grid.Row="3" x:Name="Body" KeyDown="OnBodyKeyDown" Margin="0,12,0,0">
+    <Grid Grid.Row="3" x:Name="Body" RowDefinitions="*,Auto" KeyDown="OnBodyKeyDown" Margin="0,12,0,0">
       <ScrollViewer x:Name="CatalogueScroll" IsVisible="{Binding IsCatalogue}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="12">
           <ProgressBar IsVisible="{Binding IsCatalogueLoading}" IsIndeterminate="True" MaxWidth="320" />
@@ -175,9 +175,21 @@
               </DataTemplate>
             </ContentControl.ContentTemplate>
           </ContentControl>
-          <Button Classes="methodpick" Content="{l:Tr Proxies_Check}" Command="{Binding ProbeCommand}" IsEnabled="{Binding CanProbe}" HorizontalAlignment="Right" />
-          <ProgressBar IsVisible="{Binding IsProbing}" IsIndeterminate="{Binding IsProbing}" />
-          <ContentControl Content="{Binding Editor}" HorizontalContentAlignment="Stretch">
+          <StackPanel Spacing="10" IsVisible="{Binding CanDelete}">
+            <Button Classes="methodpick" Content="{l:Tr Proxies_Delete}" Command="{Binding RequestDeleteCommand}" IsVisible="{Binding !DeletePending}" HorizontalAlignment="Left" />
+            <StackPanel Orientation="Horizontal" Spacing="10" IsVisible="{Binding DeletePending}"><Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" Command="{Binding CancelDeleteCommand}" /><Button Classes="accent" Content="{l:Tr Proxies_Delete}" Command="{Binding DeleteCommand}" /></StackPanel>
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+      <Grid Grid.Row="1" x:Name="ProbeFooter" IsVisible="{Binding ShowEditor}" ColumnDefinitions="*,Auto"
+            ColumnSpacing="12" Margin="0,12,14,0" MaxWidth="1100">
+        <Panel VerticalAlignment="Center">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" IsVisible="{Binding IsProbing}">
+            <PathIcon Classes.spin="True" Data="{DynamicResource AgRefreshGeometry}" Width="14" Height="14"
+                      VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Classes="muted" Text="{l:Tr MainVm_UpdateChecking}" TextWrapping="Wrap" />
+          </Grid>
+          <ContentControl Content="{Binding Editor}" IsVisible="{Binding !IsProbing}" HorizontalContentAlignment="Stretch">
             <ContentControl.ContentTemplate>
               <DataTemplate x:DataType="vm:TransportProxyEditorViewModel">
                 <TextBlock Text="{Binding StatusMessage}" Classes="muted" Classes.fieldwarn="{Binding !IsVerified}"
@@ -186,12 +198,10 @@
               </DataTemplate>
             </ContentControl.ContentTemplate>
           </ContentControl>
-          <StackPanel Spacing="10" IsVisible="{Binding CanDelete}">
-            <Button Classes="methodpick" Content="{l:Tr Proxies_Delete}" Command="{Binding RequestDeleteCommand}" IsVisible="{Binding !DeletePending}" HorizontalAlignment="Left" />
-            <StackPanel Orientation="Horizontal" Spacing="10" IsVisible="{Binding DeletePending}"><Button Classes="methodpick" Content="{l:Tr Main_CancelButton}" Command="{Binding CancelDeleteCommand}" /><Button Classes="accent" Content="{l:Tr Proxies_Delete}" Command="{Binding DeleteCommand}" /></StackPanel>
-          </StackPanel>
-        </StackPanel>
-      </ScrollViewer>
-    </Panel>
+        </Panel>
+        <Button Grid.Column="1" x:Name="ProbeButton" Classes="methodpick" Content="{l:Tr Proxies_Check}" Command="{Binding ProbeCommand}"
+                IsEnabled="{Binding CanProbe}" VerticalAlignment="Center" />
+      </Grid>
+    </Grid>
   </Grid>
 </UserControl>

@@ -2129,7 +2129,8 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var routing = await TunnelRouting.LoadAsync(_store, name, ct).ConfigureAwait(false);
-        if (!await _tunnel.ApplyInboundAsync(transport, routing, ct).ConfigureAwait(false))
+        var offer = await _offers.OfferAsync(name, await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        if (!await _tunnel.ApplyInboundAsync(transport, routing, ct, offer).ConfigureAwait(false))
         {
             _restartRequired = true;
             _log.Info("agent", "access from the tunnel applies on the next connect");
@@ -3460,6 +3461,10 @@ internal sealed class LinuxAgent : IDisposable
                 async () =>
                 {
                     await KeepServerListsAsync(config, CancellationToken.None).ConfigureAwait(false);
+                    if (await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false) is { } transport)
+                    {
+                        await ApplyInboundAsync(config, transport, CancellationToken.None).ConfigureAwait(false);
+                    }
                     await ApplyRoutingAsync(CancellationToken.None).ConfigureAwait(false);
                 },
                 CancellationToken.None).ConfigureAwait(false);

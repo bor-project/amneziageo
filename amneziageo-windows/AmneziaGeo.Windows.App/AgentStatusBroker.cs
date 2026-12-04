@@ -1705,6 +1705,13 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     {
         var scope = CurrentScope;
         FindAppsLater(scope);
+        if (IsRunningMember(config)
+            && (await scope.Store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false))?.AllowInbound == true
+            && activeScope.IsOwnedBy(scope.UserRoot, scope.Sid) && IsRunningMember(config))
+        {
+            MarkRestartRequired();
+        }
+
         if (await KeepServerListsAsync(scope.Store, config, CancellationToken.None).ConfigureAwait(false)
             && activeScope.IsOwnedBy(scope.UserRoot, scope.Sid) && IsRunningMember(config))
         {

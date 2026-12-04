@@ -365,9 +365,7 @@ internal sealed class TunnelRunner(
 
         // Inbound access: the ranges traffic may arrive from ride along with the resolver infrastructure, so the
         // tunnel accepts them and the answers go back the same way. Off by default, and never in the reconcilable set.
-        IReadOnlyList<string> inboundRoutes = transport?.AllowInbound == true
-            ? TunnelInbound.Ranges(WgConfigEditor.GetAddresses(config), WgConfigEditor.GetAllowedIps(config), transport.InboundNetwork)
-            : [];
+        var inboundRoutes = TunnelInbound.Of(config, transport, offer);
         IReadOnlyList<string> inboundAddresses = inboundRoutes.Count > 0
             ? TunnelInbound.Hosts(WgConfigEditor.GetAddresses(config))
             : [];
@@ -1056,7 +1054,7 @@ internal sealed class TunnelRunner(
         // Permits the selected carrier executable.
         var underlayAppPath = selectedProxy?.Record.Proxy.Transport is "http" or "xhttp" or "quic" ? XHttpProcess.ExecutablePath
             : legacyCarrier ? TunnelPaths.WsTunnelExe() : useCarrier ? Environment.ProcessPath : null;
-        _ = Task.Run(() => ArmFirewallAsync(name, killSwitch, !stripV6, underlayAppPath, bypassCidrs, peers, endpoint, routing, transport?.AllowInbound != true, signal, otherVpns, sessionCts.Token));
+        _ = Task.Run(() => ArmFirewallAsync(name, killSwitch, !stripV6, underlayAppPath, bypassCidrs, peers, endpoint, routing, inboundRoutes.Count == 0, signal, otherVpns, sessionCts.Token));
 
         // Re-flush after the adapter appears to drop bring-up-window poison.
         if (applied)

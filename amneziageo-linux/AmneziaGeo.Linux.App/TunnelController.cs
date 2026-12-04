@@ -67,6 +67,8 @@ internal sealed class TunnelController : IDisposable
     private OtherVpns? _others;
     private bool _inboundBlocked;
     private IReadOnlyList<string> _inboundRoutes = [];
+
+    private ServerOffer? _sessionOffer;
     private SignalPlace? _signal;
     private IReadOnlyList<string> _signalRoutes = [];
     private IReadOnlyList<string> _standingRoutes = [];
@@ -241,7 +243,8 @@ internal sealed class TunnelController : IDisposable
         IReadOnlyList<string> resolverRanges = [.. startupRoutes];
 
         // Inbound access: what the tunnel may reach this machine from. Off by default.
-        var inboundRoutes = TunnelInbound.Of(resolved, options.Transport);
+        var inboundRoutes = TunnelInbound.Of(resolved, options.Transport, options.Offer);
+        _sessionOffer = options.Offer;
         foreach (var inbound in inboundRoutes)
         {
             if (!startupRoutes.Contains(inbound))
@@ -373,9 +376,14 @@ internal sealed class TunnelController : IDisposable
                     }
                 }
 
-                // Inbound access off holds the tunnel off this machine; with it on the ranges above carry it and no table stands.
-                _inboundBlocked = options.Transport?.AllowInbound != true
-                    && await InboundFirewall.ApplyAsync(_iface, signal, _log, ct).ConfigureAwait(false);
+                // Applies the inbound sources of the session.
+                _inboundBlocked = (inboundRoutes.Count == 0 || _sessionOffer?.HasInboundAccess == true)
+                    && await InboundFirewall.ApplyAsync(_iface, signal, _log, ct, inboundRoutes).ConfigureAwait(false);
+                if (_sessionOffer?.HasInboundAccess == true && !_inboundBlocked)
+                {
+                    await DownAsync(ct).ConfigureAwait(false);
+                    return Refused("the inbound access policy could not be applied");
+                }
 
                 // In a container the connections that come in beside the tunnel are answered the way they came.
                 _returnRouted = ContainerHost.Detected && hop is ({ } via, { } dev)
@@ -650,15 +658,16 @@ internal sealed class TunnelController : IDisposable
     /// Applies inbound access to the running tunnel: the ranges the tunnel reaches this machine at and the table
     /// that holds it off; false when no session stands to take the change.
     /// </summary>
-    public async Task<bool> ApplyInboundAsync(ConfigTransport? transport, TunnelRouting routing, CancellationToken ct)
+    public async Task<bool> ApplyInboundAsync(ConfigTransport? transport, TunnelRouting routing, CancellationToken ct, ServerOffer? offer = null)
     {
         if (_cache is not { } cache || _standingBasis is null)
         {
             return false;
         }
 
-        var wanted = TunnelInbound.Of(_sessionConfig, transport);
-        var block = transport?.AllowInbound != true;
+        _sessionOffer = offer ?? _sessionOffer;
+        var wanted = TunnelInbound.Of(_sessionConfig, transport, _sessionOffer);
+        var block = wanted.Count == 0;
         if (block)
         {
             await BlockInboundAsync(true, ct).ConfigureAwait(false);
@@ -801,6 +810,17 @@ internal sealed class TunnelController : IDisposable
     // Raises or drops the table holding the tunnel off this machine.
     private async Task BlockInboundAsync(bool block, CancellationToken ct)
     {
+        if (_sessionOffer?.HasInboundAccess == true)
+        {
+            _inboundBlocked = await InboundFirewall.ApplyAsync(_iface, _signal, _log, ct, block ? [] : _inboundRoutes).ConfigureAwait(false);
+            if (!_inboundBlocked)
+            {
+                throw new InvalidOperationException("the inbound access policy could not be applied");
+            }
+
+            return;
+        }
+
         if (block == _inboundBlocked)
         {
             return;

@@ -156,6 +156,8 @@ public sealed class ServerOffer
 
     public const string ProxiesV2Feature = "proxiesV2";
 
+    public const string InboundAccessFeature = "inboundAccess";
+
     /// <summary>
     /// The feature that measures the speed of the way to the server.
     /// </summary>
@@ -258,7 +260,7 @@ public sealed class ServerOffer
         _features = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var (name, arguments) in features)
         {
-            if (arguments.ValueKind == JsonValueKind.Object || name is ProxiesFeature or ProxiesV2Feature)
+            if (arguments.ValueKind == JsonValueKind.Object || name is ProxiesFeature or ProxiesV2Feature or InboundAccessFeature)
             {
                 _features[name] = arguments.Clone();
             }
@@ -284,6 +286,11 @@ public sealed class ServerOffer
     /// The arguments of every feature, by name.
     /// </summary>
     public IReadOnlyDictionary<string, JsonElement> Features => _features;
+
+    public bool HasInboundAccess => _features.ContainsKey(InboundAccessFeature);
+
+    public OfferedInboundAccess? InboundAccess =>
+        _features.TryGetValue(InboundAccessFeature, out var body) ? OfferedInboundAccess.Read(body) : null;
 
     /// <summary>
     /// Whether the server publishes a proxy catalog.
@@ -632,8 +639,15 @@ public sealed class ServerOffer
         return Ours == other.Ours
             && WebSocketPort == other.WebSocketPort
             && string.Equals(WebSocketPath, other.WebSocketPath, StringComparison.Ordinal)
-            && string.Equals(ProxyMeaning(), other.ProxyMeaning(), StringComparison.Ordinal);
+            && string.Equals(ProxyMeaning(), other.ProxyMeaning(), StringComparison.Ordinal)
+            && SettlesInbound(other);
     }
+
+    public bool SettlesInbound(ServerOffer other) =>
+        string.Equals(InboundMeaning(), other.InboundMeaning(), StringComparison.Ordinal);
+
+    private string InboundMeaning() => !HasInboundAccess ? "absent"
+        : InboundAccess is { } access ? string.Join('\n', access.Sources.Order(StringComparer.Ordinal)) : "invalid";
 
     private string ProxyMeaning()
     {

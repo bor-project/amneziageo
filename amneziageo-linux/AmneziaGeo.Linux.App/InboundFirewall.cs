@@ -22,20 +22,19 @@ internal static class InboundFirewall
     /// Drops what the tunnel opens towards this machine and returns whether the table stands; the flows this
     /// machine opened itself keep answering, and the signal of the server to disconnect is let in.
     /// </summary>
-    public static async Task<bool> ApplyAsync(string iface, SignalPlace? signal, AgentLog log, CancellationToken ct)
+    public static async Task<bool> ApplyAsync(string iface, SignalPlace? signal, AgentLog log, CancellationToken ct, IReadOnlyList<string>? sources = null)
     {
         var path = Path.Combine(AgentPaths.Root, "inbound.nft");
         try
         {
-            await File.WriteAllTextAsync(path, Rules(iface, signal), ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(path, Rules(iface, signal, sources), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            log.Warn("tunnel", $"the rules holding the tunnel off this machine could not be written: {ex.Message}");
+            log.Error("tunnel", "the inbound access rules could not be written", ex);
             return false;
         }
 
-        await RemoveAsync(ct).ConfigureAwait(false);
         var applied = await Shell.RunAsync("nft", ct, "-f", path).ConfigureAwait(false);
         if (applied.ExitCode != 0)
         {
@@ -43,17 +42,18 @@ internal static class InboundFirewall
             return false;
         }
 
-        log.Info("tunnel", signal is null
-            ? $"nothing inside the tunnel can open a connection to this machine over {iface}"
-            : $"nothing inside the tunnel can open a connection to this machine over {iface} but its server, on port {signal.Port} alone");
+        log.Info("tunnel", sources is { Count: > 0 }
+            ? $"{iface} accepts inbound connections from {string.Join(", ", sources)}"
+            : signal is null ? $"nothing inside the tunnel can open a connection to this machine over {iface}"
+                : $"nothing inside the tunnel can open a connection to this machine over {iface} but its server, on port {signal.Port} alone");
         return true;
     }
 
-    // The table: what the tunnel opens is dropped but the signal of the server to disconnect.
-    internal static string Rules(string iface, SignalPlace? signal)
+    // Filters connections arriving on the tunnel interface.
+    internal static string Rules(string iface, SignalPlace? signal, IReadOnlyList<string>? sources = null)
     {
         var rules = new StringBuilder();
-        rules.Append(CultureInfo.InvariantCulture, $"table inet {Table} {{\n");
+        rules.Append(CultureInfo.InvariantCulture, $"table inet {Table}\ndelete table inet {Table}\ntable inet {Table} {{\n");
         rules.Append("  chain input {\n");
         rules.Append("    type filter hook input priority filter; policy accept;\n");
         rules.Append(CultureInfo.InvariantCulture, $"    iifname \"{iface}\" ct state established,related accept\n");
@@ -62,6 +62,12 @@ internal static class InboundFirewall
         {
             var family = source.AddressFamily == AddressFamily.InterNetworkV6 ? "ip6" : "ip";
             rules.Append(CultureInfo.InvariantCulture, $"    iifname \"{iface}\" {family} saddr {source} tcp dport {signal!.Port} accept\n");
+        }
+
+        foreach (var source in sources ?? [])
+        {
+            var family = source.Contains(':', StringComparison.Ordinal) ? "ip6" : "ip";
+            rules.Append(CultureInfo.InvariantCulture, $"    iifname \"{iface}\" {family} saddr {source} accept\n");
         }
 
         rules.Append(CultureInfo.InvariantCulture, $"    iifname \"{iface}\" drop\n");

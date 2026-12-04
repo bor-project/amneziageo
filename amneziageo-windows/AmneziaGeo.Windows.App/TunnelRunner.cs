@@ -124,6 +124,7 @@ internal sealed class TunnelRunner(
             if (turn.Held)
             {
                 routes.RestoreHostRoutes(name);
+                await RoutingCacheRepair.ApplyAsync(store, name).ConfigureAwait(false);
             }
 
             await RunInnerAsync(name);

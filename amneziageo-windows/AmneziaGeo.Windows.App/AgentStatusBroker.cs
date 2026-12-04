@@ -340,6 +340,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpCheckTarget => await CheckTargetAsync(command.Args, ct),
                 IpcContract.OpProbeTarget => await ProbeTargetAsync(command.Args, ct),
                 IpcContract.OpLogClient => LogClient(command.Args),
+                IpcContract.OpRepairNetwork => await RepairNetworkAsync(ct).ConfigureAwait(false),
                 _ => await UnknownAsync(command, ct),
             };
         }
@@ -356,6 +357,36 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     protected virtual Task<IpcAck> UnknownAsync(IpcCommand command, CancellationToken ct)
     {
         return Task.FromResult(new IpcAck(false, $"unknown command: {command.Op}"));
+    }
+
+    private async Task<IpcAck> RepairNetworkAsync(CancellationToken ct)
+    {
+        await RoutingCacheRepair.RequestAsync(store, ct).ConfigureAwait(false);
+        var scope = CurrentScope;
+        var active = RunningMembers();
+        if (active.Count > 0 && !activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
+        {
+            return new IpcAck(false, IpcMessage.Key("Agent_TunnelOwnedByOther"));
+        }
+
+        if (active.Count > 0)
+        {
+            ReconnectForNetworkRepair(active);
+        }
+        else if (InstallerMaintenance.TransientTunnels().Count == 0)
+        {
+            InstallerMaintenance.RestoreDnsRedirect();
+        }
+
+        return new IpcAck(true, IpcMessage.Key("General_RoutingRepairRequested"));
+    }
+
+    /// <summary>
+    /// Reconnects active configurations.
+    /// </summary>
+    protected virtual void ReconnectForNetworkRepair(IReadOnlyCollection<string> active)
+    {
+        Control.Invalidate();
     }
 
     // Records a line from the tray or the app window in the agent log.

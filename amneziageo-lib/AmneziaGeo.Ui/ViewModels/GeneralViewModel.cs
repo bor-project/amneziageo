@@ -1114,21 +1114,33 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Elevated one-shot that reverts a leftover DNS redirect so the internet works again after a dead or hung
-    /// agent stranded the resolver. A separate elevated process, so it works even when the agent is unresponsive;
-    /// touches DNS only - not configs or routes.
+    /// Repairs the Windows DNS and routing caches.
     /// </summary>
     [RelayCommand]
-    private void RepairNetwork()
+    private async Task RepairNetworkAsync()
     {
         if (!OperatingSystem.IsWindows())
         {
             return;
         }
 
-        var exe = Path.Combine(AppContext.BaseDirectory, "AmneziaGeo.Windows.App.exe");
         try
         {
+            var reply = await _connection.SendCommandRawAsync(new IpcCommand(IpcContract.OpRepairNetwork, []));
+            if (IpcMessage.TryParse(reply.Message, out var key, out var args))
+            {
+                NetworkRepairStatus = Loc.Instance.Get(key, args);
+                return;
+            }
+
+            if (reply.Message is not ("not connected to agent" or "command timed out")
+                && !reply.Message.StartsWith("send failed:", StringComparison.Ordinal))
+            {
+                NetworkRepairStatus = Loc.Instance.Get("General_NetworkRepairFailed");
+                return;
+            }
+
+            var exe = Path.Combine(AppContext.BaseDirectory, "AmneziaGeo.Windows.App.exe");
             Process.Start(new ProcessStartInfo(exe)
             {
                 Arguments = "--heal-dns",

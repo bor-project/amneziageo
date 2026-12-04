@@ -53,13 +53,10 @@ internal sealed class DnsProxy
     // for the report of its asker.
     private const int PassWindowMs = 100;
     private const int PassReportMs = 20;
-    // Reachability probe (serve-known heal): a short TCP handshake to a domain's last-good IPs decides whether
-    // the cached set still connects BEFORE any re-resolve. 443 is the near-universal port for tunneled web/CDN
-    // hosts; a completed handshake or a refusal (RST) both prove the path+host are alive, only silence is dead.
-    // The re-resolve is gated on this failing, so a working IP is left pinned instead of churned every window.
+    // TCP probe for cached domain addresses.
     private const int ProbePort = 443;
     private const int ProbeTimeoutMs = 3000;
-    private const int MaxProbeIps = 3;
+    private const int MaxParallelProbes = 3;
 
     // Loopback aliases the proxy may listen on: 127.0.0.1:53 is taken by another resolver, or by another tunnel
     // of the set, so every tunnel a machine keeps up gets one of its own.
@@ -1109,8 +1106,7 @@ internal sealed class DnsProxy
                 // Already-tracked domain: its IPs are installed as /32 routes and carrying traffic. Answer
                 // instantly from that last-good set instead of re-querying the tunnel resolver, which rides
                 // the same lossy underlay and would stall the client for seconds. In the background, probe
-                // that set's reachability and re-resolve ONLY if it is dead - a working CDN IP is left pinned
-                // (no churn on the lossy resolver). Cache the synthetic answer (short TTL) so repeat queries
+                // cached addresses for refusals and reachability. Cache the synthetic answer (short TTL) so repeat queries
                 // take the lock-free cache path, and treat it as already-handled so the route step below is
                 // skipped (routes for a known domain are already installed).
                 response = DnsMessage.BuildAAnswer(query, known, ServeKnownTtlSeconds);
@@ -1321,9 +1317,7 @@ internal sealed class DnsProxy
         }
     }
 
-    // Schedules a reachability-gated refresh off the client's query path. Rate-limited per name so a chatty
-    // client cannot storm the probe/resolver. The refresh only re-resolves when the last-good set is proven
-    // dead - a working set is left pinned (this is the optimization over the old blind per-window re-resolve).
+    // Schedules a check of cached domain addresses.
     private void TriggerReachabilityRefresh(string name, IReadOnlyList<string> ips)
     {
         var tracker = _tracker;
@@ -1343,80 +1337,37 @@ internal sealed class DnsProxy
         _ = ReachabilityRefreshAsync(name, ips, tracker);
     }
 
-    // Off the query path: probe the domain's last-good IPs and re-resolve ONLY if none is reachable through
-    // the tunnel. A live probe means the cached value still connects, so we resolve nothing (no churn on the
-    // lossy resolver). If the set looks dead, we DON'T evict blindly - first we re-resolve, and that query
-    // doubles as a connectivity check: if the resolver itself is unreachable the whole tunnel path is down
-    // (not these IPs), so we keep the cached set and evict nothing. Only when the resolver answers with a
-    // DIFFERENT set is the edge genuinely dead -> Replace (evict dead, install fresh, rebuild allowed-ips =
-    // the "save") and drop the synthetic serve-known entry. If the resolver re-confirms the SAME set, the
-    // probe miss was transient and we leave it pinned. This guards against erroneous eviction/re-resolve when
-    // connectivity - not the address - is what dropped. Bounded by _revalidateSlots; async so a lossy
-    // probe/resolve parks a Task, not a pool thread.
+    // Refreshes cached domain addresses.
     private async Task ReachabilityRefreshAsync(string name, IReadOnlyList<string> ips, DomainTracker tracker)
     {
         if (!await _revalidateSlots.WaitAsync(0).ConfigureAwait(false))
         {
-            return; // too many refreshes in flight; the per-name window retries this later
+            return;
         }
 
         try
         {
-            if (await ProbeAnyReachableAsync(ips).ConfigureAwait(false))
+            var fresh = await FindChangedAddressesAsync(name, ips, _tunnelAsk, _logger).ConfigureAwait(false);
+            if (fresh is null)
             {
-                return; // cached value still connects - no re-resolve
-            }
-
-            // The last-good set did not answer. Don't evict it yet - re-resolve through the tunnel first, and
-            // let that query double as a connectivity check. ForwardAsync throws when the resolver/path is
-            // unreachable, i.e. the whole tunnel is down rather than these IPs being dead; in that case we keep
-            // the cached set and evict nothing (a transient outage must never blackhole a live domain).
-            byte[] response;
-            try
-            {
-                response = await _tunnelAsk.AskAsync(DnsMessage.BuildQuery(name, TypeA)).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug("{Name}: its addresses could not be rechecked, the tunnel resolver is unreachable ({Reason}); keeping the ones already in use", name, ex.Message);
                 return;
             }
 
-            var fresh = DnsMessage.Addresses(response)
-                .Where(a => a.AddressFamily == AddressFamily.InterNetwork)
-                .Select(a => a.ToString())
-                .ToList();
-            if (fresh.Count == 0)
-            {
-                return; // resolver answered but gave no A records: keep the old set (never blackhole)
-            }
-
-            // Connectivity is proven (the resolver answered), yet it still hands out the same IPs the probe
-            // just missed: the miss was transient (congestion/underlay drop), the set is not actually dead.
-            // Evicting/rebuilding here would be the erroneous deletion + churn we want to avoid.
-            if (SameV4Set(ips, fresh))
-            {
-                _logger.LogDebug("{Name}: its addresses went quiet, but the resolver returns the same ones; keeping them", name);
-                return;
-            }
-
-            // Genuinely dead: the resolver moved the domain to a different set. Replace evicts the dropped/dead
-            // IPs and installs the fresh ones - this is the save of the new value.
             tracker.Replace(name, fresh);
 
             // Drop the short synthetic serve-known answer so the next client query serves the fresh set at
             // once instead of the now-dead IP for up to ServeKnownTtlSeconds.
             _cache.TryRemove(CacheKey(name, TypeA), out _);
 
-            _logger.LogInformation("{Name}: its addresses stopped responding, so it was resolved again to {Ips}", name, string.Join(", ", fresh));
+            _logger.LogInformation("{Name}: refreshed its DNS addresses to {Ips}", name, string.Join(", ", fresh));
             if (RouteLog.Enabled)
             {
-                RouteLog.Note($"heal {name.TrimEnd('.').ToLowerInvariant()}: dead set -> [{string.Join(",", fresh)}]");
+                RouteLog.Note($"heal {name.TrimEnd('.').ToLowerInvariant()}: updated addresses -> [{string.Join(",", fresh)}]");
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Background refresh; a lost probe/query just means we try again on the next window.
+            _logger.LogDebug(ex, "{Name}: cached addresses could not be refreshed", name);
         }
         finally
         {
@@ -1424,54 +1375,99 @@ internal sealed class DnsProxy
         }
     }
 
-    // TCP reachability probe: a SYN to :443 on the last-good IPs through the tunnel (their /32s are already
-    // routed there), racing the first few in parallel so a dead set fails fast within one short deadline. A
-    // completed handshake OR a refusal (RST) both prove the path+host are alive; only silence (timeout /
-    // unreachable) is dead. First live IP wins and cancels the rest.
-    private static async Task<bool> ProbeAnyReachableAsync(IReadOnlyList<string> ips)
+    /// <summary>
+    /// Resolves cached addresses again after a failed TCP probe.
+    /// </summary>
+    internal static async Task<IReadOnlyList<string>?> FindChangedAddressesAsync(
+        string name,
+        IReadOnlyList<string> ips,
+        NameUpstream resolver,
+        ILogger<DnsProxy> logger,
+        int probePort = ProbePort)
     {
-        var targets = ips
-            .Where(ip => IPAddress.TryParse(ip, out var a) && a.AddressFamily == AddressFamily.InterNetwork)
-            .Take(MaxProbeIps)
-            .Select(IPAddress.Parse)
-            .ToList();
-        if (targets.Count == 0)
+        if (!await NeedsAddressRefreshAsync(ips, probePort, logger).ConfigureAwait(false))
         {
-            return false;
+            return null;
         }
 
-        using var cts = new CancellationTokenSource(ProbeTimeoutMs);
-        var probes = targets.Select(addr => ProbeOneAsync(addr, cts.Token)).ToList();
+        try
+        {
+            var response = await resolver.AskAsync(DnsMessage.BuildQuery(name, TypeA)).ConfigureAwait(false);
+            var fresh = DnsMessage.Addresses(response)
+                .Where(address => address.AddressFamily == AddressFamily.InterNetwork)
+                .Select(address => address.ToString())
+                .ToList();
+
+            return fresh.Count > 0 && !SameV4Set(ips, fresh) ? fresh : null;
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "{Name}: the tunnel resolver could not refresh its cached addresses", name);
+            return null;
+        }
+    }
+
+    // Checks whether the cached addresses need a fresh DNS answer.
+    private static async Task<bool> NeedsAddressRefreshAsync(IReadOnlyList<string> ips, int port, ILogger logger)
+    {
+        var targets = ips
+            .Where(ip => IPAddress.TryParse(ip, out var address) && address.AddressFamily == AddressFamily.InterNetwork)
+            .Select(IPAddress.Parse)
+            .Distinct();
+        using var pending = targets.GetEnumerator();
+        using var budget = new CancellationTokenSource(ProbeTimeoutMs);
+        var probes = new List<Task<AddressProbe>>(MaxParallelProbes);
+        for (var index = 0; index < MaxParallelProbes && pending.MoveNext(); index++)
+        {
+            probes.Add(ProbeOneAsync(pending.Current, port, logger, budget.Token));
+        }
+        var connected = false;
         while (probes.Count > 0)
         {
             var done = await Task.WhenAny(probes).ConfigureAwait(false);
             probes.Remove(done);
-            if (done.Result)
+            var reply = await done.ConfigureAwait(false);
+            if (reply == AddressProbe.Refused)
             {
-                cts.Cancel(); // one live IP is enough; stop the remaining probes
+                budget.Cancel();
                 return true;
+            }
+
+            connected |= reply == AddressProbe.Connected;
+            if (!budget.IsCancellationRequested && pending.MoveNext())
+            {
+                probes.Add(ProbeOneAsync(pending.Current, port, logger, budget.Token));
             }
         }
 
-        return false; // nothing answered: the set is dead from this exit
+        return !connected;
     }
 
-    private static async Task<bool> ProbeOneAsync(IPAddress addr, CancellationToken ct)
+    private static async Task<AddressProbe> ProbeOneAsync(IPAddress address, int port, ILogger logger, CancellationToken ct)
     {
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         try
         {
-            await socket.ConnectAsync(new IPEndPoint(addr, ProbePort), ct).ConfigureAwait(false);
-            return true; // handshake completed: reachable
+            await socket.ConnectAsync(new IPEndPoint(address, port), ct).ConfigureAwait(false);
+            return AddressProbe.Connected;
         }
-        catch (SocketException se) when (se.SocketErrorCode == SocketError.ConnectionRefused)
+        catch (SocketException ex)
         {
-            return true; // RST: the host answered, the path is alive
+            logger.LogTrace(ex, "TCP probe failed for {Address}", address);
+            return ex.SocketErrorCode == SocketError.ConnectionRefused ? AddressProbe.Refused : AddressProbe.Unreachable;
         }
-        catch
+        catch (OperationCanceledException ex)
         {
-            return false; // timeout / unreachable / cancelled: not reachable via this probe
+            logger.LogTrace(ex, "TCP probe ended for {Address}", address);
+            return AddressProbe.Unreachable;
         }
+    }
+
+    private enum AddressProbe
+    {
+        Unreachable,
+        Connected,
+        Refused,
     }
 
     // True when the fresh v4 answer is the SAME set (order-independent) as the domain's current v4 IPs. Used

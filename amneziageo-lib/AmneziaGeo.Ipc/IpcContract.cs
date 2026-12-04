@@ -509,6 +509,11 @@ public static class IpcContract
     public const string OpLogClient = "log-client";
 
     /// <summary>
+    /// Requests Windows network repair.
+    /// </summary>
+    public const string OpRepairNetwork = "repair-network";
+
+    /// <summary>
     /// Sent once by the UI to mark its pipe connection as a presence-holding session. No args. The agent
     /// ties the tunnel's lifetime to UI presence and disconnects after a short grace when the last UI
     /// session drops. Transient command clients never send this.

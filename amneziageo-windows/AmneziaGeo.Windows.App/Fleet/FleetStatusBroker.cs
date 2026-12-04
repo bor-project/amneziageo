@@ -252,6 +252,21 @@ internal sealed class FleetStatusBroker(
     }
 
     /// <inheritdoc/>
+    protected override void ReconnectForNetworkRepair(IReadOnlyCollection<string> active)
+    {
+        if (!mode.MultiServer)
+        {
+            base.ReconnectForNetworkRepair(active);
+            return;
+        }
+
+        foreach (var name in active)
+        {
+            live.Of(name)?.Invalidate();
+        }
+    }
+
+    /// <inheritdoc/>
     protected override IReadOnlyList<string> ServerListsOrder(string config)
     {
         if (!mode.MultiServer || !fleet.Wanted.Contains(config, StringComparer.Ordinal))

@@ -68,7 +68,7 @@
     <value>Восстановление сети</value>
   </data>
   <data name="General_NetworkRepairHint" xml:space="preserve">
-    <value>Если пропал интернет, возвращает сетевым адаптерам прежние DNS-серверы. Конфигурации и маршруты не меняются.</value>
+    <value>Сбрасывает кэш DNS и маршрутов и переподключает активные VPN. Если служба недоступна, возвращает сетевым адаптерам прежние DNS-серверы.</value>
   </data>
   <data name="General_NetworkRepairButton" xml:space="preserve">
     <value>Восстановить</value>
@@ -78,6 +78,9 @@
   </data>
   <data name="General_NetworkRepairFailed" xml:space="preserve">
     <value>Не удалось запустить восстановление.</value>
+  </data>
+  <data name="General_RoutingRepairRequested" xml:space="preserve">
+    <value>Восстановление запущено. Активные VPN переподключатся.</value>
   </data>
   <data name="General_ShowNotifications" xml:space="preserve">
     <value>Показывать оповещения</value>

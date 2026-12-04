@@ -3545,7 +3545,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     private async Task OfferSettingsChangedAsync(string config)
     {
+        var previous = _offered.GetValueOrDefault(config) ?? ServerOffer.None;
         await RefreshOffersAsync().ConfigureAwait(false);
+        if (_active && string.Equals(_boundTarget, config, StringComparison.Ordinal)
+            && _transports.GetValueOrDefault(config)?.AllowInbound == true
+            && !previous.SettlesInbound(_offered.GetValueOrDefault(config) ?? ServerOffer.None))
+        {
+            RequireRestart();
+        }
         await RefreshRunningTransportAsync().ConfigureAwait(false);
         await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
         var pickedList = await ConfigRouting.SelectedListAsync(_store, config).ConfigureAwait(false);
@@ -4034,7 +4041,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             return [];
         }
 
-        return TunnelInbound.Ranges(WgConfigEditor.GetAddresses(text), WgConfigEditor.GetAllowedIps(text), transport.InboundNetwork);
+        return TunnelInbound.Of(text, transport, _offered.GetValueOrDefault(name));
     }
 
     // How the session reads in the log: rules deciding each destination with the named applications added to them,

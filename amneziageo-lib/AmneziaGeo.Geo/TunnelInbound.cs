@@ -44,10 +44,23 @@ public static class TunnelInbound
     /// Returns the ranges the configuration takes traffic from under the given transport; none when inbound
     /// access is off.
     /// </summary>
-    public static IReadOnlyList<string> Of(string configText, ConfigTransport? transport) =>
-        transport?.AllowInbound == true
-            ? Ranges(WgConfigEditor.GetAddresses(configText), WgConfigEditor.GetAllowedIps(configText), transport.InboundNetwork)
-            : [];
+    public static IReadOnlyList<string> Of(string configText, ConfigTransport? transport, ServerOffer? offer = null)
+    {
+        if (transport?.AllowInbound != true)
+        {
+            return [];
+        }
+
+        var local = Ranges(WgConfigEditor.GetAddresses(configText), WgConfigEditor.GetAllowedIps(configText), transport.InboundNetwork);
+        if (offer?.HasInboundAccess != true)
+        {
+            return local;
+        }
+
+        var sources = offer.InboundAccess?.Sources ?? [];
+        return transport.InboundNetwork ? sources
+            : [.. sources.Where(one => local.Contains(one, StringComparer.OrdinalIgnoreCase))];
+    }
 
     // Restates the address with the prefix of the narrowest network of the list that holds it.
     private static string Covered(string entry, IReadOnlyList<string> allowedIps)

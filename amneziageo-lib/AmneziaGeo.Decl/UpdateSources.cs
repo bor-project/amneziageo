@@ -221,6 +221,11 @@ public sealed record UpdateRoute(string Key, string Url, string Pin, bool Server
 public sealed record UpdateRelease(UpdateManifest Manifest, Uri BaseUrl);
 
 /// <summary>
+/// Describes the outcome of checking update sources.
+/// </summary>
+public sealed record UpdateAttempt<T>(UpdateRoute Route, T? Offer, bool Succeeded, Exception? Error) where T : class;
+
+/// <summary>
 /// The failure of the last search for updates at a server, and when it began.
 /// </summary>
 /// <param name="Text">What went wrong, empty while the search goes through.</param>
@@ -231,6 +236,50 @@ public sealed record UpdateFault(string Text, long Since)
     /// Nothing wrong.
     /// </summary>
     public static UpdateFault None { get; } = new(string.Empty, 0);
+
+    internal UpdateRoute? Route { get; init; }
+    internal string Channel { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Returns the fault of the given release source.
+    /// </summary>
+    public UpdateFault For(UpdateRoute route, string channel) => Route == route && Channel == channel ? this : None;
+}
+
+/// <summary>
+/// Queues the latest check after a source selection.
+/// </summary>
+public sealed class UpdateCheckQueue
+{
+    private readonly SemaphoreSlim _checks = new(1, 1);
+    private long _request;
+
+    /// <summary>
+    /// Records a requested source check.
+    /// </summary>
+    public long Request() => Interlocked.Increment(ref _request);
+
+    /// <summary>
+    /// Runs a check, waiting for the active check when it follows a source selection.
+    /// </summary>
+    public async Task<T?> RunAsync<T>(long request, Func<Task<T>> check, CancellationToken ct) where T : class
+    {
+        if (!await _checks.WaitAsync(request == 0 ? 0 : Timeout.Infinite, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        try
+        {
+            return request == 0 || request == Volatile.Read(ref _request)
+                ? await check().ConfigureAwait(false)
+                : null;
+        }
+        finally
+        {
+            _checks.Release();
+        }
+    }
 }
 
 /// <summary>
@@ -325,22 +374,32 @@ public static class UpdateSources
     {
         ArgumentNullException.ThrowIfNull(offers);
 
-        var servers = new List<UpdateServer>();
-        foreach (var (config, offer) in offers)
-        {
-            if (offer.Updates() is not { } updates)
-            {
-                continue;
-            }
+        return Servers(offers.Select(item => (item.Config, item.Offer, default(string))));
+    }
 
-            var index = servers.FindIndex(server => Same(server.Url, updates.Url));
-            if (index < 0)
+    /// <summary>
+    /// Lists the update servers of the configurations.
+    /// </summary>
+    public static IReadOnlyList<UpdateServer> Servers(IEnumerable<(string Config, ServerOffer Offer, string? Text)> offers)
+    {
+        ArgumentNullException.ThrowIfNull(offers);
+
+        var servers = new List<UpdateServer>();
+        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (config, offer, text) in offers)
+        {
+            var feeds = offer.Ours ? offer.UpdateFeeds() : ServerOffer.UpdateFeedsFromConfig(text);
+            foreach (var updates in feeds)
             {
-                servers.Add(new UpdateServer(updates.Url, updates.Pin, updates.Default, config));
-            }
-            else if (updates.Default && !servers[index].Default)
-            {
-                servers[index] = servers[index] with { Default = true };
+                if (!indices.TryGetValue(updates.Url, out var index))
+                {
+                    indices.Add(updates.Url, servers.Count);
+                    servers.Add(new UpdateServer(updates.Url, updates.Pin, updates.Default, config));
+                }
+                else if (updates.Default && !servers[index].Default)
+                {
+                    servers[index] = servers[index] with { Default = true };
+                }
             }
         }
 
@@ -419,6 +478,102 @@ public static class UpdateSources
             .Select(server => new UpdateSourceEntry(server.Url, HostOf(server.Url), server.Config, server.Default, AddressOf(server.Url))));
 
         return entries;
+    }
+
+    /// <summary>
+    /// Lists the update routes in source order.
+    /// </summary>
+    public static IReadOnlyList<UpdateRoute> Candidates(
+        string baked, UpdateOrigin origin, IReadOnlyList<UpdateServer> servers, string channel, string testUrl)
+    {
+        ArgumentNullException.ThrowIfNull(origin);
+        ArgumentNullException.ThrowIfNull(servers);
+
+        if (channel == UpdateChannels.Test)
+        {
+            return [TestUpdateFeed.Route(testUrl)];
+        }
+
+        var home = Home(baked, origin, servers);
+        var routes = new List<UpdateRoute> { home };
+        var seen = new HashSet<string>(StringComparer.Ordinal) { home.Url };
+        foreach (var server in servers)
+        {
+            if (seen.Add(server.Url))
+            {
+                routes.Add(Route(server, origin));
+            }
+        }
+
+        return routes;
+    }
+
+    /// <summary>
+    /// Selects the newest compatible update.
+    /// </summary>
+    public static async Task<UpdateAttempt<T>> CheckAvailableAsync<T>(
+        IReadOnlyList<UpdateRoute> routes,
+        string channel,
+        Func<UpdateRoute, CancellationToken, Task<T?>> check,
+        Func<T, string> version,
+        Action<UpdateRoute, Exception?> onFailure,
+        CancellationToken ct) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(check);
+        ArgumentNullException.ThrowIfNull(version);
+        ArgumentNullException.ThrowIfNull(onFailure);
+
+        var firstFailure = default(UpdateAttempt<T>);
+        var firstAnswer = default(UpdateAttempt<T>);
+        var newest = default(UpdateAttempt<T>);
+        var newestVersion = default(Version);
+        var attemptTimeout = TimeSpan.FromSeconds(12);
+        foreach (var candidate in routes)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var route = candidate;
+            if (candidate.Gone.Length > 0)
+            {
+                onFailure(candidate, null);
+                firstFailure ??= new UpdateAttempt<T>(candidate, null, false, null);
+                route = candidate with { Gone = string.Empty };
+            }
+
+            var offer = default(T);
+            var error = default(Exception);
+            try
+            {
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(attemptTimeout);
+                offer = await check(route, attempt.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                error = ex;
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (FaultKey(route, offer is not null, error).Length == 0)
+            {
+                firstAnswer ??= new UpdateAttempt<T>(route, null, true, null);
+                if (offer is not null
+                    && Version.TryParse(version(offer), out var offeredVersion)
+                    && (newestVersion is null || offeredVersion > newestVersion))
+                {
+                    newest = new UpdateAttempt<T>(route, offer, true, null);
+                    newestVersion = offeredVersion;
+                }
+
+                continue;
+            }
+
+            onFailure(route, error);
+            firstFailure ??= new UpdateAttempt<T>(route, null, false, error);
+        }
+
+        return newest ?? firstAnswer ?? firstFailure ?? throw new ArgumentException("At least one update source is required.", nameof(routes));
     }
 
     /// <summary>
@@ -556,7 +711,7 @@ public static class UpdateSources
 
     /// <summary>
     /// The text key of what kept a check of a source from a release: the server picked by hand gone, the failure of
-    /// the reading at a server, nothing for the releases of the project or a check that went through.
+    /// the reading at a server, nothing for a check that went through.
     /// </summary>
     /// <param name="route">The source checked.</param>
     /// <param name="found">Whether a release was read.</param>
@@ -570,7 +725,7 @@ public static class UpdateSources
             return GoneKey;
         }
 
-        if (!route.Server || (error is null && (found || route.Key == UpdateChannels.Test)))
+        if (error is null && (found || !route.Server || route.Key == UpdateChannels.Test))
         {
             return string.Empty;
         }
@@ -587,20 +742,20 @@ public static class UpdateSources
     /// <summary>
     /// The fault after a check: the one held while the text stays the same, a new one from now when it changes.
     /// </summary>
-    public static UpdateFault Next(UpdateFault held, string text, DateTimeOffset now)
+    public static UpdateFault Next(UpdateFault held, string text, DateTimeOffset now, UpdateRoute? route = null, string channel = "")
     {
         ArgumentNullException.ThrowIfNull(held);
 
-        if (string.Equals(held.Text, text, StringComparison.Ordinal))
+        if (held.Route == route && held.Channel == channel && string.Equals(held.Text, text, StringComparison.Ordinal))
         {
             return held;
         }
 
-        return text.Length == 0 ? UpdateFault.None : new UpdateFault(text, now.ToUnixTimeMilliseconds());
+        return text.Length == 0 ? UpdateFault.None : new UpdateFault(text, now.ToUnixTimeMilliseconds()) { Route = route, Channel = channel };
     }
 
     // Addresses of the same server; the host goes in any case.
-    private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    private static bool Same(string left, string right) => string.Equals(left, right, StringComparison.Ordinal);
 
     // The source the installed copy came from: its server while a config still names it, the baked address otherwise.
     private static UpdateRoute Home(string baked, UpdateOrigin origin, IReadOnlyList<UpdateServer> servers)

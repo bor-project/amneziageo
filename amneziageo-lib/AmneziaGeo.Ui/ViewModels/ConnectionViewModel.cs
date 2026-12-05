@@ -1,6 +1,7 @@
 using System.Net.NetworkInformation;
 using Avalonia.Media;
 using Avalonia.Threading;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -130,14 +131,18 @@ internal partial class ConnectionViewModel : ViewModelBase
     private string _updateFaultText = string.Empty;
 
     // When that failure began; hiding the mark holds it hidden until a new one begins.
+    private string _updateSourceKey = UpdateSources.OriginKey;
+
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowUpdateFault))]
-    private long _updateFaultSince;
+    private bool _hasUpdateFaultSources;
+
+    public IAsyncRelayCommand RetryUpdateCommand => _host.General.CheckUpdateCommand;
 
     /// <summary>
-    /// Whether the mark of a failed search for updates stands by the status.
+    /// Indicates whether the update source warning is visible.
     /// </summary>
-    public bool ShowUpdateFault => UpdateFaultText.Length > 0 && UpdateFaultSince != _prefs.HiddenUpdateFault;
+    public bool ShowUpdateFault => UpdateFaultText.Length > 0 &&
+        !string.Equals(_updateSourceKey, _prefs.MuteUpdateFaultSource, StringComparison.Ordinal);
 
     // The last dial gave up; keeps a failed trace on the status surfaces until the next connect.
     [ObservableProperty]
@@ -682,10 +687,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         RetryAttempt = snapshot.RetryAttempt;
         RestartPending = snapshot.RestartRequired;
         NamesUnrouted = snapshot.DnsUnreachable;
-        UpdateFaultText = IpcMessage.TryParse(snapshot.UpdateSourceError, out var faultKey, out var faultArgs)
-            ? Loc.Instance.Get(faultKey, faultArgs)
-            : snapshot.UpdateSourceError;
-        UpdateFaultSince = snapshot.UpdateSourceErrorSince;
+        ApplyUpdateFault(snapshot);
         if (!ToggleInFlight && KnowsAsked(snapshot.Active))
         {
             IsTunnelActive = snapshot.Active;
@@ -1272,13 +1274,49 @@ internal partial class ConnectionViewModel : ViewModelBase
     [RelayCommand]
     private Task UpdateConfigs() => _host.Config.RefreshAllSubscriptionsCommand.ExecuteAsync(null);
 
-    // Hides the mark of the failed search for updates till a new failure begins.
     [RelayCommand]
-    private void HideUpdateFault()
+    private void MuteUpdateFault()
     {
-        _prefs.HiddenUpdateFault = UpdateFaultSince;
+        SetUpdateFaultMute(_updateSourceKey);
+    }
+
+    internal void ClearUpdateFaultMute() => SetUpdateFaultMute(string.Empty);
+
+    private void SetUpdateFaultMute(string source)
+    {
+        if (string.Equals(_prefs.MuteUpdateFaultSource, source, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _prefs.MuteUpdateFaultSource = source;
         _prefs.Save();
         OnPropertyChanged(nameof(ShowUpdateFault));
+    }
+
+    [RelayCommand]
+    private void OpenUpdateSources() => _host.ShowUpdateSources();
+
+    private void ApplyUpdateFault(StatusSnapshot snapshot)
+    {
+        HasUpdateFaultSources = snapshot.UpdateSources is { Count: > 0 };
+        var source = snapshot.UpdateSource.Length > 0 ? snapshot.UpdateSource : _updateSourceKey;
+        var sourceChanged = !string.Equals(_updateSourceKey, source, StringComparison.Ordinal);
+        _updateSourceKey = source;
+        if (snapshot.UpdateChecking ||
+            (snapshot.UpdateSource.Length > 0 && _prefs.MuteUpdateFaultSource.Length > 0 &&
+             !string.Equals(_prefs.MuteUpdateFaultSource, source, StringComparison.Ordinal)))
+        {
+            ClearUpdateFaultMute();
+        }
+
+        UpdateFaultText = IpcMessage.TryParse(snapshot.UpdateSourceError, out var faultKey, out var faultArgs)
+            ? Loc.Instance.Get(faultKey, faultArgs)
+            : snapshot.UpdateSourceError;
+        if (sourceChanged)
+        {
+            OnPropertyChanged(nameof(ShowUpdateFault));
+        }
     }
 
     // Hides the update warning till the servers name the next revisions.

@@ -488,8 +488,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             UpdateDownloaded = true;
         }
 
-        // A newly offered version invalidates the setup downloaded for the previous one.
-        if (UpdateDownloaded && !string.Equals(snapshot.UpdateVersion, _downloadedVersion, StringComparison.Ordinal))
+        var setupCleared = !snapshot.UpdateDownloaded && _downloadCts is null && !_applying;
+        if (UpdateDownloaded && (setupCleared || !string.Equals(snapshot.UpdateVersion, _downloadedVersion, StringComparison.Ordinal)))
         {
             UpdateDownloaded = false;
             _downloadedSetupPath = null;
@@ -637,6 +637,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             return;
         }
 
+        _host.Home.ClearUpdateFaultMute();
         var previous = UpdateVersion;
         _manualChecking = true;
         UpdateCheckFailed = false;

@@ -106,8 +106,17 @@
   <data name="Connections_UpdateSourceDefault" xml:space="preserve">
     <value>Default</value>
   </data>
-  <data name="Main_UpdateFaultHide" xml:space="preserve">
-    <value>Hide</value>
+  <data name="Main_UpdateFaultAll" xml:space="preserve">
+    <value>All sources...</value>
+  </data>
+  <data name="Main_UpdateFaultMute" xml:space="preserve">
+    <value>Don't show again</value>
+  </data>
+  <data name="Main_UpdateFaultTitle" xml:space="preserve">
+    <value>Update source error</value>
+  </data>
+  <data name="Agent_UpdateSourcesUnavailable" xml:space="preserve">
+    <value>None of the update sources is available.</value>
   </data>
   <data name="Agent_UpdateSourceUnreachable" xml:space="preserve">
     <value>The update server {0} does not answer</value>

@@ -8,11 +8,21 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed record UpdateInfo(bool Available, string Version, string SetupUrl, string Description, string Sha256, UpdateAsset? Asset = null, UpdateRoute? Route = null, string Channel = "")
 {
+    public bool Compatible { get; init; } = true;
+    public UpdateRoute? Selection { get; init; }
+
     /// <summary>
-    /// Whether the offer came from a source on a channel.
+    /// Whether the offer belongs to the selected source and channel.
     /// </summary>
-    public bool CameFrom(UpdateRoute route, string channel) =>
-        Route is not null && string.Equals(Route.Url, route.Url, StringComparison.OrdinalIgnoreCase) && Channel == channel;
+    public bool MatchesSelection(UpdateRoute route, string channel) => Selection == route && Channel == channel;
+
+    /// <summary>
+    /// Whether an update carries the same installer.
+    /// </summary>
+    public bool SameSetup(UpdateInfo? other) => other is not null && Version == other.Version
+        && string.Equals(Sha256, other.Sha256, StringComparison.OrdinalIgnoreCase)
+        && (Sha256.Length > 0 || SetupUrl == other.SetupUrl)
+        && Asset?.Patch == other.Asset?.Patch;
 }
 
 /// <summary>
@@ -59,7 +69,7 @@ internal sealed class UpdateChecker(HttpClient http)
             meta.Description ?? string.Empty,
             sha256,
             asset,
-            route);
+            route) { Compatible = carried };
     }
 
     // The per-build installer name (AmneziaGeo-<version>-<target>.exe) so each arch/payload gets its own file;

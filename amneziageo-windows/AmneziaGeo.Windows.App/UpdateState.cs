@@ -6,7 +6,23 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class UpdateState
 {
-    public UpdateInfo? Latest { get; set; }
+    public UpdateInfo? Latest { get; private set; }
+
+    /// <summary>
+    /// Replaces the offered update and invalidates a different downloaded installer.
+    /// </summary>
+    public void ReplaceOffer(UpdateInfo? offer)
+    {
+        if (DownloadPhase == UpdateDownloadPhase.Downloaded && Latest?.SameSetup(offer) != true)
+        {
+            DownloadPhase = UpdateDownloadPhase.Idle;
+            DownloadPercent = 0;
+            DownloadedSetupPath = string.Empty;
+            DownloadedVersion = string.Empty;
+        }
+
+        Latest = offer;
+    }
 
     /// <summary>
     /// The current setup download phase.

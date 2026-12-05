@@ -1,3 +1,5 @@
+using System.Buffers.Text;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -217,6 +219,11 @@ public sealed class ServerOffer
     /// The most geo sources one answer is taken for.
     /// </summary>
     public const int MaxSources = 64;
+
+    /// <summary>
+    /// Maximum update sources accepted from one server.
+    /// </summary>
+    public const int MaxUpdateSources = 64;
 
     /// <summary>
     /// The most routing lists one answer is taken for.
@@ -517,19 +524,76 @@ public sealed class ServerOffer
     }
 
     /// <summary>
-    /// Returns where the server hands out the releases of the client; null when it hands out none.
+    /// Returns the first update source.
     /// </summary>
-    public OfferedUpdates? Updates()
+    public OfferedUpdates? Updates() => UpdateFeeds().FirstOrDefault();
+
+    /// <summary>
+    /// Lists the update sources in server order.
+    /// </summary>
+    public IReadOnlyList<OfferedUpdates> UpdateFeeds()
     {
-        if (Arguments(UpdatesFeature) is not { } arguments
-            || UpdateSources.Base(Text(arguments, "url")) is not { } url)
+        if (Arguments(UpdatesFeature) is not { } arguments || arguments.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+
+        if (!arguments.TryGetProperty("sources", out var sources) || sources.ValueKind != JsonValueKind.Array)
+        {
+            return ReadUpdates(arguments) is { } legacy ? [legacy] : [];
+        }
+
+        return ReadUpdateFeeds(sources);
+    }
+
+    /// <summary>
+    /// Reads the update sources embedded in a configuration.
+    /// </summary>
+    public static IReadOnlyList<OfferedUpdates> UpdateFeedsFromConfig(string? text)
+    {
+        var payload = ConfigServices.UpdateSourceList(text);
+        if (payload.Length is 0 or > 1024 * 1024)
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(Base64Url.DecodeFromChars(payload));
+            return document.RootElement.ValueKind == JsonValueKind.Array ? ReadUpdateFeeds(document.RootElement) : [];
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            Trace.TraceWarning("Could not read the configuration update sources. {0}", ex);
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<OfferedUpdates> ReadUpdateFeeds(JsonElement sources)
+    {
+        var feeds = new List<OfferedUpdates>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in sources.EnumerateArray().Take(MaxUpdateSources))
+        {
+            if (item.ValueKind == JsonValueKind.Object && ReadUpdates(item) is { } feed && seen.Add(feed.Url))
+            {
+                feeds.Add(feed);
+            }
+        }
+
+        return feeds;
+    }
+
+    private static OfferedUpdates? ReadUpdates(JsonElement source)
+    {
+        if (UpdateSources.Base(Text(source, "url")) is not { } url)
         {
             return null;
         }
 
-        var pin = Text(arguments, "pin").Trim().ToLowerInvariant();
+        var pin = Text(source, "pin").Trim().ToLowerInvariant();
 
-        return new OfferedUpdates(url, Flag(arguments, "default"), pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty);
+        return new OfferedUpdates(url, Flag(source, "default"), pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty);
     }
 
     /// <summary>

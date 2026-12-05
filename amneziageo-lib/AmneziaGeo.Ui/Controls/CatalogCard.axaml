@@ -13,7 +13,7 @@
        по этим же контролам. -->
   <Button x:Name="FacePart" Classes="serverrow noclick">
     <Panel>
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto">
+      <Grid RowDefinitions="Auto,Auto,Auto">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8"
               Margin="12,10">
           <!-- Имя с адресом занимают строку целиком. -->
@@ -107,28 +107,34 @@
         <!-- Подвал карточки: место режима и метки настроек слева, настройки конфигурации справа. -->
         <StackPanel Grid.Row="1" Spacing="5" Margin="12,0,12,10">
         </StackPanel>
-        <Border x:Name="FooterPart" Grid.Row="2" Classes="cardfoot">
-          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-            <!-- Место режима: у машины с одним туннелем пусто и места не занимает. -->
-            <ContentControl x:Name="ExtrasPart" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
-                            Content="{Binding $parent[controls:CatalogCard].Extras}"
-                            IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
-            <controls:CardTags x:Name="TagsPart" Grid.Column="1" Margin="0,0,8,0" Tags="{Binding Tags}" VerticalAlignment="Center" />
-            <!-- Шестерёнка встаёт под кнопку подключения: поле повторяет её ширину. -->
-            <Button x:Name="MovePart" Grid.Column="2" Classes="methodpick cardgear"
-                    ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
-              <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
-            </Button>
-            <Panel Grid.Column="3" Width="64" VerticalAlignment="Top">
-              <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
-                      ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
-                      Command="{Binding $parent[controls:CatalogCard].OpenCommand}" CommandParameter="{Binding}">
-                <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
-              </Button>
+        <Border Grid.Row="2" Classes="cardfoot">
+          <Grid ColumnDefinitions="*,Auto">
+            <Grid x:Name="DetailsPart" ColumnDefinitions="Auto,*">
+              <!-- Место режима: у машины с одним туннелем пусто и места не занимает. -->
+              <ContentControl x:Name="ExtrasPart" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
+                              Content="{Binding $parent[controls:CatalogCard].Extras}"
+                              IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
+              <controls:CardTags x:Name="TagsPart" Grid.Column="1" Margin="0,0,8,0" Tags="{Binding Tags}" VerticalAlignment="Center" />
+            </Grid>
+            <Panel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto">
+                <!-- Шестерёнка встаёт под кнопку подключения: поле повторяет её ширину. -->
+                <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear"
+                        ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
+                  <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
+                </Button>
+                <Panel Grid.Column="1" Width="64" VerticalAlignment="Top">
+                  <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
+                          ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
+                          Command="{Binding $parent[controls:CatalogCard].OpenCommand}" CommandParameter="{Binding}">
+                    <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
+                  </Button>
+                </Panel>
+              </Grid>
+              <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" IsVisible="False" />
             </Panel>
           </Grid>
         </Border>
-        <controls:ReorderBar x:Name="ReorderPart" Grid.Row="3" IsVisible="False" />
       </Grid>
 
       <!-- Светлая рамка у всякой карточки; поверх неё рамка выбранной в каталоге - акцентом, за состоянием

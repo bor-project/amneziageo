@@ -190,7 +190,8 @@
                                  VerticalAlignment="Center" />
                       <TextBlock Grid.Column="2" Text="{Binding General.UpdateDownloadPercent, StringFormat='{}{0}%'}"
                                  FontSize="12.5" FontWeight="SemiBold" Margin="8,0,0,0"
-                                 VerticalAlignment="Center" IsVisible="{Binding General.DownloadActive}" />
+                                 Width="36" TextAlignment="Right" VerticalAlignment="Center"
+                                 IsVisible="{Binding General.DownloadActive}" />
                     </Grid>
                   </Button>
 

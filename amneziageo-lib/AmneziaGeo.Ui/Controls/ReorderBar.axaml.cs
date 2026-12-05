@@ -8,6 +8,8 @@ namespace AmneziaGeo.Ui.Controls;
 /// </summary>
 internal sealed partial class ReorderBar : UserControl
 {
+    public const double ButtonWidth = 34;
+    public const double ButtonSpacing = 4;
     private int _columns = 1;
 
     /// <summary>
@@ -24,15 +26,6 @@ internal sealed partial class ReorderBar : UserControl
         CancelPart.Click += (_, _) => Canceled?.Invoke();
         ActionsPart.IsVisible = !UiPlatform.IsTelevision;
         RemotePart.IsVisible = UiPlatform.IsTelevision;
-        foreach (var button in new[] { LeftPart, UpPart, DownPart, RightPart, DonePart, CancelPart })
-        {
-            button.Focusable = !UiPlatform.IsTelevision;
-            if (!UiPlatform.WalksFocus)
-            {
-                button.MinHeight = 44;
-                button.MinWidth = Math.Max(button.MinWidth, 44);
-            }
-        }
     }
 
     public event Action<int>? MoveRequested;
@@ -40,6 +33,12 @@ internal sealed partial class ReorderBar : UserControl
     public event Action? Completed;
 
     public event Action? Canceled;
+
+    public static double WidthFor(int columns)
+    {
+        var count = columns > 1 ? 6 : 4;
+        return count * ButtonWidth + (count - 1) * ButtonSpacing;
+    }
 
     public void Update(bool active, int columns, Func<int, bool> canMove)
     {

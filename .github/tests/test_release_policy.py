@@ -46,6 +46,18 @@ class ReleasePolicyTests(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaises(policy.Refusal):
                 policy.parse_tag(tag)
 
+    def test_github_release_refuses_test_before_building_or_publishing(self):
+        self.assertEqual(policy.public_tag("v1.2.3.0"), "stable")
+        self.assertEqual(policy.public_tag("v1.2.3.4-beta.1"), "beta")
+        for tag in ["v1.2.3.4-test", "v1.2.3.4-test.1"]:
+            with self.subTest(tag=tag), self.assertRaisesRegex(policy.Refusal, "srvapp"):
+                policy.public_tag(tag)
+
+    def test_private_build_requires_a_complete_test_tag(self):
+        for tag in ["v1.2.3.0", "v1.2.3.0-test.1", "v1.2.3.4-beta.1", "v1.2.3.4-test"]:
+            with self.subTest(tag=tag), self.assertRaisesRegex(policy.Refusal, "test.N"):
+                policy.private_test_plan(Path("."), tag)
+
     def test_existing_suffixes_without_a_counter_remain_accepted(self):
         self.assertEqual(policy.parse_tag("v1.2.3.4-beta"), ("1.2.3.4", "beta"))
         self.assertEqual(policy.parse_tag("v1.2.3.4-test"), ("1.2.3.4", "test"))

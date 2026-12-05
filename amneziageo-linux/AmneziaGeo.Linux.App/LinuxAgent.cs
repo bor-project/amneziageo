@@ -466,6 +466,8 @@ internal sealed class LinuxAgent : IDisposable
             AllowPrerelease: UpdateChannels.Prerelease(_updater.Channel),
             UpdateChannel: _updater.Channel,
             ReleaseChannel: AgentBuild.ReleaseChannel,
+            TestUpdateAvailable: _updater.TestUpdateAvailable,
+            TestUpdateUrl: _updater.TestUpdateAvailable ? _updater.TestUpdateUrl : string.Empty,
             UpdateSources: updateSources,
             UpdateSource: updateSource,
             UpdateSourceError: _updater.Fault.Text,
@@ -2710,10 +2712,12 @@ internal sealed class LinuxAgent : IDisposable
                 break;
             case SettingKeys.UpdateChannel:
             case SettingKeys.UpdateSource:
+            case SettingKeys.TestUpdateUrl:
             case "allow-prerelease":
                 var taken = args[0] switch
                 {
                     SettingKeys.UpdateSource => await _updater.SetSourceAsync(args[1], ct).ConfigureAwait(false),
+                    SettingKeys.TestUpdateUrl => await _updater.SetTestUrlAsync(args[1], ct).ConfigureAwait(false),
                     SettingKeys.UpdateChannel => await _updater.SetChannelAsync(args[1], ct).ConfigureAwait(false),
                     _ => await _updater.SetChannelAsync(UpdateChannels.Of(IsOn(args[1])), ct).ConfigureAwait(false),
                 };

@@ -16,11 +16,11 @@ name: build & sign release
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-test*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag: vX.Y.Z.0, vX.Y.Z.W-beta.N or vX.Y.Z.W-test.N'
+        description: 'Release tag: vX.Y.Z.0 or vX.Y.Z.W-beta.N'
         required: true
         type: string
 
@@ -368,7 +368,7 @@ jobs:
 
   # Publishes the GitHub Release that the app's auto-update reads. update.json + the installers, packages
   # and the APKs, with the patches beside them, are attached as assets. A stable client polls
-  # https://github.com/<repo>/releases/latest/download/update.json; a beta or test client finds the newest
+  # https://github.com/<repo>/releases/latest/download/update.json; a beta client finds the newest
   # release its channel takes via the releases API. Either way the client builds its own installer name
   # (AmneziaGeo-<version>-<its build target>.exe) from the manifest version, so each arch/payload downloads
   # its own file; `setup` stays as a legacy fallback.
@@ -542,8 +542,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${RELEASE_TAG}"
-          # A suffixed tag (a beta v1.2.3.4-beta.1 or a test build v1.2.3.4-test.1) ships as a prerelease so it never
-          # becomes the stable "latest"; only beta and test builds discover it, via the GitHub releases API, each
-          # by the suffix of its channel. Plain tags mark --latest.
+          # Beta tags ship as prereleases. Plain tags mark --latest.
           if [[ "$TAG" == *-* ]]; then CHANNEL="--prerelease --latest=false"; else CHANNEL="--latest"; fi
           gh release create "$TAG" $CHANNEL --target "$SOURCE_COMMIT" --title "AmneziaGeo ${TAG#v}" --notes-file notes.md release/*

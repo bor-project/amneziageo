@@ -43,6 +43,8 @@ public static class SettingKeys
     /// </summary>
     public const string UpdateChannel = "update-channel";
 
+    public const string TestUpdateUrl = "test-update-url";
+
     /// <summary>
     /// The source the releases of the client are taken from, picked by hand: origin or the address of a server; empty
     /// while the servers decide.

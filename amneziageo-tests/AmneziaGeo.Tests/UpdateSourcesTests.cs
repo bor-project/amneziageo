@@ -223,15 +223,15 @@ public sealed class UpdateSourcesTests
     {
         using var http = new HttpClient(new Answers(new Dictionary<string, string>
         {
-            [Home + "test/update.json"] = """{"version":"1.11.0.905","channel":"test"}""",
+            [Home + "beta/update.json"] = """{"version":"1.11.0.905","channel":"beta"}""",
         }));
         var read = new List<string>();
 
-        var release = await UpdateSources.FetchAsync(http, new UpdateRoute(Home, Home, string.Empty, true, false, string.Empty), UpdateChannels.Test, read.Add, CancellationToken.None);
+        var release = await UpdateSources.FetchAsync(http, new UpdateRoute(Home, Home, string.Empty, true, false, string.Empty), UpdateChannels.Beta, read.Add, CancellationToken.None);
 
         Assert.Equal("1.11.0.905", release!.Manifest.Version);
-        Assert.Equal(new Uri(Home + "test/update.json"), release.BaseUrl);
-        Assert.Equal([Home + "test/update.json"], read);
+        Assert.Equal(new Uri(Home + "beta/update.json"), release.BaseUrl);
+        Assert.Equal([Home + "beta/update.json"], read);
         Assert.False(UpdateFeed.IsUpdate(release.Manifest.Version!, "1.11.0.906"));
     }
 
@@ -247,7 +247,7 @@ public sealed class UpdateSourcesTests
     }
 
     [Fact]
-    public async Task TheProject_ReadsTheBakedManifestOnTheStableChannelAndTheNewestReleaseOnTheTestOne()
+    public async Task TheProject_ReadsTheBakedManifestOnStableAndTheLatestBetaOnBeta()
     {
         const string picked = "https://example.test/v1.11.0.905-beta.1/update.json";
         using var http = new HttpClient(new Answers(new Dictionary<string, string>
@@ -260,11 +260,11 @@ public sealed class UpdateSourcesTests
         var route = new UpdateRoute(UpdateSources.OriginKey, Baked, string.Empty, false, true, string.Empty);
 
         var stable = await UpdateSources.FetchAsync(http, route, UpdateChannels.Stable, _ => { }, CancellationToken.None);
-        var test = await UpdateSources.FetchAsync(http, route, UpdateChannels.Test, _ => { }, CancellationToken.None);
+        var beta = await UpdateSources.FetchAsync(http, route, UpdateChannels.Beta, _ => { }, CancellationToken.None);
 
         Assert.Equal("1.11.0.904", stable!.Manifest.Version);
-        Assert.Equal("1.11.0.905", test!.Manifest.Version);
-        Assert.Equal(new Uri(picked), test.BaseUrl);
+        Assert.Equal("1.11.0.905", beta!.Manifest.Version);
+        Assert.Equal(new Uri(picked), beta.BaseUrl);
     }
 
     private static UpdateServer Server(string url, bool asks) => url == Home

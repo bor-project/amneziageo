@@ -68,7 +68,24 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// Update metadata URL baked into this build; empty hides the update section.
     /// </summary>
-    public string Url => AndroidBuild.UpdateUrl;
+    public string Url => Channel == UpdateChannels.Test ? TestUpdateFeed.Route(TestUpdateUrl).Url : AndroidBuild.UpdateUrl;
+
+    public string TestUpdateUrl { get; set; } = TestUpdateFeed.DefaultBaseUrl;
+
+    public bool TestUpdateAvailable { get; private set; }
+
+    public void RememberTestChannel()
+    {
+        using var preferences = Application.Context.GetSharedPreferences("updates", FileCreationMode.Private);
+        var keptTest = preferences?.GetBoolean(TestUpdateFeed.AvailableSetting, false) ?? false;
+        TestUpdateAvailable = UpdateChannels.TestAvailable(AndroidBuild.ReleaseChannel, PickedChannel, keptTest);
+        if (TestUpdateAvailable && !keptTest)
+        {
+            using var editor = preferences?.Edit();
+            editor?.PutBoolean(TestUpdateFeed.AvailableSetting, true);
+            editor?.Apply();
+        }
+    }
 
     /// <summary>
     /// Whether the check also offers prereleases.
@@ -121,6 +138,11 @@ internal sealed class AndroidUpdater : IDisposable
     /// </summary>
     public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key) Sources()
     {
+        if (Channel == UpdateChannels.Test)
+        {
+            return (null, UpdateChannels.Test);
+        }
+
         var servers = _servers();
         return Url.Length == 0
             ? (null, string.Empty)
@@ -399,7 +421,16 @@ internal sealed class AndroidUpdater : IDisposable
     // Reads the manifest and keeps the package published for this platform.
     private async Task<IpcAck> ResolveAsync(CancellationToken ct)
     {
-        if (await FetchAsync(ct).ConfigureAwait(false) is not { } release)
+        var (release, emptyTestCatalog) = await FetchAsync(ct).ConfigureAwait(false);
+        if (emptyTestCatalog)
+        {
+            ClearOffer();
+            _offeredVersion = string.Empty;
+            DropDownloads();
+            return new IpcAck(true, IpcMessage.Key("Agent_NoUpdates"));
+        }
+
+        if (release is null)
         {
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
         }
@@ -442,14 +473,17 @@ internal sealed class AndroidUpdater : IDisposable
     }
 
     // The release the picked source offers on the channel; what kept a server from one is kept for the window.
-    private async Task<UpdateRelease?> FetchAsync(CancellationToken ct)
+    private async Task<(UpdateRelease? Release, bool EmptyTestCatalog)> FetchAsync(CancellationToken ct)
     {
-        var route = UpdateSources.Pick(Url, Origin, Choice, _servers());
+        var channel = Channel;
+        var route = channel == UpdateChannels.Test
+            ? TestUpdateFeed.Route(TestUpdateUrl)
+            : UpdateSources.Pick(AndroidBuild.UpdateUrl, Origin, Choice, _servers());
         _route = route;
         var release = default(UpdateRelease);
         try
         {
-            release = await UpdateSources.FetchAsync(_http, route, Channel, url => _reading = url, ct).ConfigureAwait(false);
+            release = await UpdateSources.FetchAsync(_http, route, channel, url => _reading = url, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -458,13 +492,20 @@ internal sealed class AndroidUpdater : IDisposable
             throw;
         }
 
+        if (channel != Channel || (channel == UpdateChannels.Test && route.Url != TestUpdateFeed.Route(TestUpdateUrl).Url))
+        {
+            ForgetForeign(route with { Url = string.Empty });
+            return (null, false);
+        }
+
         NoteFault(route, release is not null, null);
-        if (release is null)
+        var emptyTestCatalog = release is null && channel == UpdateChannels.Test;
+        if (release is null && !emptyTestCatalog)
         {
             ForgetForeign(route);
         }
 
-        return release;
+        return (release, emptyTestCatalog);
     }
 
     // A check that found nothing keeps the offer only when it came from the same source on the same channel.
@@ -475,6 +516,11 @@ internal sealed class AndroidUpdater : IDisposable
             return;
         }
 
+        ClearOffer();
+    }
+
+    private void ClearOffer()
+    {
         Available = false;
         Version = string.Empty;
         Description = string.Empty;

@@ -75,8 +75,12 @@ public static class UpdateChannels
     /// </summary>
     /// <param name="kind">The kind of the build: stable, beta or test; empty for a build of no kind.</param>
     /// <param name="picked">The channel the device reads.</param>
-    public static IReadOnlyList<string> Offered(string kind, string picked) =>
-        kind is Stable or Beta && picked != Test ? [Stable, Beta] : All;
+    /// <param name="testAvailable">Whether the device keeps the test channel.</param>
+    public static IReadOnlyList<string> Offered(string kind, string picked, bool testAvailable = false) =>
+        kind is Stable or Beta && !TestAvailable(kind, picked, testAvailable) ? [Stable, Beta] : All;
+
+    public static bool TestAvailable(string kind, string picked, bool kept) =>
+        kept || kind == Test || picked == Test;
 
     /// <summary>
     /// The channel a release tag goes out on: a test suffix (v1.2.3.4-test.1) on the test channel, any other suffix or
@@ -196,12 +200,17 @@ public sealed record UpdateRoute(string Key, string Url, string Pin, bool Server
     /// <summary>
     /// The address of the manifest of a channel.
     /// </summary>
-    public string Manifest(string channel) => Server ? Url + channel + "/update.json" : Url;
+    public string Manifest(string channel) => Server && Key != UpdateChannels.Test ? Url + channel + "/update.json" : Url;
 
     /// <summary>
-    /// What the device records as its origin when it hands the setup of a version from here to the installer.
+    /// What the device records as its origin when it hands the setup to the installer; test keeps its regular origin.
     /// </summary>
-    public UpdateOrigin Handed(string version) => Server ? new UpdateOrigin(Url, Pin, version) : UpdateOrigin.Baked with { Version = version };
+    public UpdateOrigin? Handed(string version) => Key switch
+    {
+        UpdateChannels.Test => null,
+        _ when Server => new UpdateOrigin(Url, Pin, version),
+        _ => UpdateOrigin.Baked with { Version = version },
+    };
 }
 
 /// <summary>
@@ -476,8 +485,7 @@ public static class UpdateSources
     }
 
     /// <summary>
-    /// Reads the release a source offers on a channel: the manifest of the channel at a server; at the releases of the
-    /// project the newest release with the prereleases on a channel that takes them, the baked manifest otherwise.
+    /// Reads the test feed, the channel manifest at a server, or the releases of the project.
     /// </summary>
     /// <param name="http">The client of the releases of the project.</param>
     /// <param name="route">The source.</param>
@@ -489,6 +497,17 @@ public static class UpdateSources
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(route);
         ArgumentNullException.ThrowIfNull(reading);
+
+        if (channel == UpdateChannels.Test)
+        {
+            var index = route.Key == UpdateChannels.Test ? route.Url : TestUpdateFeed.Route().Url;
+            return await TestUpdateFeed.ReadAsync(index, reading, ct).ConfigureAwait(false);
+        }
+
+        if (route.Key == UpdateChannels.Test)
+        {
+            return null;
+        }
 
         if (route.Server)
         {
@@ -551,7 +570,7 @@ public static class UpdateSources
             return GoneKey;
         }
 
-        if (!route.Server || (found && error is null))
+        if (!route.Server || (error is null && (found || route.Key == UpdateChannels.Test)))
         {
             return string.Empty;
         }

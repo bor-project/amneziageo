@@ -1803,6 +1803,9 @@ Renamed on import: several names clashed with existing ones.</value>
   <data name="Agent_UpdateAllStarted" xml:space="preserve">
     <value>update started ({0})</value>
   </data>
+  <data name="Agent_NoUpdates" xml:space="preserve">
+    <value>No updates.</value>
+  </data>
   <data name="Agent_UpdateAvailable" xml:space="preserve">
     <value>Update to version {0} is available.</value>
   </data>

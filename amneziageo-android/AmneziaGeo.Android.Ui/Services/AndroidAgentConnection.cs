@@ -1828,6 +1828,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             AllowPrerelease: _updater.AllowPrerelease,
             UpdateChannel: _updater.Channel,
             ReleaseChannel: AndroidBuild.ReleaseChannel,
+            TestUpdateAvailable: _updater.TestUpdateAvailable,
+            TestUpdateUrl: _updater.TestUpdateAvailable ? _updater.TestUpdateUrl : string.Empty,
             UpdateSources: updateSources,
             UpdateSource: updateSource,
             UpdateSourceError: _updater.Fault.Text,
@@ -3790,6 +3792,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
             _loaded = true;
             Load();
+            _updater.RememberTestChannel();
             if (_updater.Settle())
             {
                 Save();
@@ -4167,6 +4170,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 _updater.PickedChannel = UpdateChannels.Of(channel.GetString(), string.Empty);
             }
 
+            if (document.RootElement.TryGetProperty("TestUpdateUrl", out var testUrl) && testUrl.ValueKind == JsonValueKind.String)
+            {
+                _updater.TestUpdateUrl = TestUpdateFeed.BaseUrl(testUrl.GetString()) ?? TestUpdateFeed.DefaultBaseUrl;
+            }
+
             if (document.RootElement.TryGetProperty("UpdateSource", out var source) && source.ValueKind == JsonValueKind.String)
             {
                 _updater.Choice = UpdateSources.Choice(source.GetString()) ?? string.Empty;
@@ -4357,6 +4365,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 builder.Append(",\"RouteTtl\":").Append(_routeTtl);
                 builder.Append(",\"SplitLimit\":").Append(_splitLimit);
                 builder.Append(",\"UpdateChannel\":").Append(JsonSerializer.Serialize(_updater.PickedChannel));
+                builder.Append(",\"TestUpdateUrl\":").Append(JsonSerializer.Serialize(_updater.TestUpdateUrl));
                 builder.Append(",\"UpdateSource\":").Append(JsonSerializer.Serialize(_updater.Choice));
                 builder.Append(",\"UpdateOrigin\":").Append(JsonSerializer.Serialize(_updater.Origin.Write()));
                 builder.Append(",\"UpdateHanded\":").Append(JsonSerializer.Serialize(_updater.Handed?.Write() ?? string.Empty));
@@ -5804,6 +5813,17 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 }
 
                 _updater.PickedChannel = channel;
+                _updater.RememberTestChannel();
+                Save();
+                RecheckUpdate();
+                return Ok();
+            case SettingKeys.TestUpdateUrl:
+                if (TestUpdateFeed.BaseUrl(args[1]) is not { } testUrl)
+                {
+                    return Fail();
+                }
+
+                _updater.TestUpdateUrl = testUrl;
                 Save();
                 RecheckUpdate();
                 return Ok();

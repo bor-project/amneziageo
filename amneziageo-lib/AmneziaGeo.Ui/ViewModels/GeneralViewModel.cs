@@ -373,7 +373,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
         // Seed the update setting without echoing an autosave push back to the agent.
         _suppressSettingPush = true;
-        OfferChannels(UpdateChannels.Offered(snapshot.ReleaseChannel, ChannelOf(snapshot)));
+        OfferChannels(UpdateChannels.Offered(snapshot.ReleaseChannel, ChannelOf(snapshot), snapshot.TestUpdateAvailable));
         SelectedChannelIndex = ChannelIndex(snapshot);
         _suppressSettingPush = false;
         NoticeChoice?.Apply(snapshot.TunnelNotice);
@@ -420,8 +420,11 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         else if (completedCheck)
         {
             UpdateCheckFailed = snapshot.UpdateCheckFailed;
+            var noUpdates = snapshot.UpdateChannel == UpdateChannels.Test && string.IsNullOrEmpty(snapshot.UpdateVersion)
+                ? "Agent_NoUpdates"
+                : "MainVm_UpToDate";
             UpdateStatus = Loc.Instance.Get(snapshot.UpdateCheckFailed ? "Agent_UpdateCheckFailed"
-                : !snapshot.UpdateAvailable ? "MainVm_UpToDate"
+                : !snapshot.UpdateAvailable ? noUpdates
                 : string.Equals(previousVersion, snapshot.UpdateVersion, StringComparison.Ordinal) ? "MainVm_UpdateUnchanged" : "MainVm_UpdateFound");
         }
 
@@ -667,6 +670,10 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         {
             case "Agent_UpToDate":
                 UpdateStatus = Loc.Instance.Get("MainVm_UpToDate");
+                StartUpToDateAutoHide(UpdateStatus);
+                break;
+            case "Agent_NoUpdates":
+                UpdateStatus = Loc.Instance.Get(key);
                 StartUpToDateAutoHide(UpdateStatus);
                 break;
             case "Agent_UpdateAvailable":

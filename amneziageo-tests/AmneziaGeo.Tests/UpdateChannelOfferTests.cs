@@ -23,6 +23,8 @@ public sealed class UpdateChannelOfferTests
         Assert.Equal(UpdateChannels.All, UpdateChannels.Offered(UpdateChannels.Test, UpdateChannels.Beta));
         Assert.Equal(UpdateChannels.All, UpdateChannels.Offered(string.Empty, UpdateChannels.Stable));
         Assert.Equal(UpdateChannels.All, UpdateChannels.Offered(UpdateChannels.Stable, UpdateChannels.Test));
+        Assert.Equal(UpdateChannels.All, UpdateChannels.Offered(UpdateChannels.Stable, UpdateChannels.Stable, testAvailable: true));
+        Assert.Equal(UpdateChannels.All, UpdateChannels.Offered(UpdateChannels.Beta, UpdateChannels.Beta, testAvailable: true));
     }
 
     [Fact]

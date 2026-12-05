@@ -64,6 +64,14 @@ internal sealed record AppSettings
     /// </summary>
     public string UpdateChannel { get; init; } = BakedChannel;
 
+    public bool TestUpdateAvailable { get; init; }
+
+    public string TestUpdateUrl { get; init; } = AmneziaGeo.Decl.TestUpdateFeed.DefaultBaseUrl;
+
+    public string EffectiveUpdateUrl => UpdateChannel == AmneziaGeo.Decl.UpdateChannels.Test
+        ? AmneziaGeo.Decl.TestUpdateFeed.Route(TestUpdateUrl).Url
+        : UpdateUrl;
+
     /// <summary>
     /// The source of the releases picked by hand: origin or the address of a server; empty while the servers decide.
     /// </summary>

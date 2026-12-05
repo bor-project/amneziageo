@@ -212,6 +212,82 @@ public sealed class UpdateRecheckTests
         state.EndCheck(false);
     }
 
+    [Fact]
+    public async Task TheFirstDownloadClickWaitsForABusyCheckAndFetchesTheOffer()
+    {
+        var (general, agent) = Window(false);
+        var busyCheck = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.TransferReply = _ => agent.Transfers == 1
+            ? busyCheck.Task
+            : Task.FromResult(new IpcAck(true, string.Empty));
+        var fetched = new List<string>();
+        general.Fetch = (offer, _, _, _) =>
+        {
+            fetched.Add(offer.Version);
+            return Task.FromResult("setup.exe");
+        };
+
+        var download = Task.CompletedTask;
+        general.SetPinnedDownloadRunner(() => download = general.RunBackgroundDownloadAsync());
+        general.DownloadUpdateCommand.Execute(null);
+
+        Assert.True(general.DownloadActive);
+        Assert.False(general.DownloadUpdateCommand.CanExecute(null));
+        busyCheck.SetResult(new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning")));
+        await download.ConfigureAwait(false);
+
+        Assert.Equal(["1.11.4.8"], fetched);
+        Assert.Equal(3, agent.Transfers);
+        Assert.True(general.UpdateDownloaded);
+    }
+
+    [Fact]
+    public async Task CancellingAQueuedDownloadPreventsTheRetryAndFetch()
+    {
+        var (general, agent) = Window(false);
+        var busyCheck = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.TransferReply = _ => busyCheck.Task;
+        var fetched = false;
+        general.Fetch = (_, _, _, _) =>
+        {
+            fetched = true;
+            return Task.FromResult("setup.exe");
+        };
+
+        var download = Task.CompletedTask;
+        general.SetPinnedDownloadRunner(() => download = general.RunBackgroundDownloadAsync());
+        general.DownloadUpdateCommand.Execute(null);
+
+        general.CancelDownloadCommand.Execute(null);
+        busyCheck.SetResult(new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning")));
+        await download.ConfigureAwait(false);
+
+        Assert.Equal(1, agent.Transfers);
+        Assert.False(fetched);
+        Assert.False(general.DownloadActive);
+        Assert.True(general.DownloadUpdateCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task AnOutdatedOfferCannotStartADownload()
+    {
+        var (general, agent) = Window(false);
+        agent.TransferReply = _ => Task.FromResult(new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged")));
+        var fetched = false;
+        general.Fetch = (_, _, _, _) =>
+        {
+            fetched = true;
+            return Task.FromResult("setup.exe");
+        };
+
+        await general.RunBackgroundDownloadAsync().ConfigureAwait(false);
+
+        Assert.Equal(1, agent.Transfers);
+        Assert.False(fetched);
+        Assert.False(general.DownloadActive);
+        Assert.Equal(Loc.Instance.Get("Agent_UpdateOfferChanged"), general.UpdateStatus);
+    }
+
     private static (GeneralViewModel General, Agent Agent) Window(bool downloaded)
     {
         var agent = new Agent();
@@ -254,6 +330,7 @@ public sealed class UpdateRecheckTests
 
         public int Checks { get; private set; }
         public int Transfers { get; private set; }
+        public Func<IpcCommand, Task<IpcAck>>? TransferReply { get; set; }
         public Func<Task<IpcAck>> Reply { get; set; } = () => Task.FromResult(new IpcAck(true, string.Empty));
 
         public void Start()
@@ -271,6 +348,10 @@ public sealed class UpdateRecheckTests
             if (command.Op is IpcContract.OpDownloadUpdate or IpcContract.OpApplyUpdate or IpcContract.OpReportUpdateDownload)
             {
                 Transfers++;
+                if (TransferReply is { } transferReply)
+                {
+                    return transferReply(command);
+                }
             }
 
             return Task.FromResult(new IpcAck(true, string.Empty));

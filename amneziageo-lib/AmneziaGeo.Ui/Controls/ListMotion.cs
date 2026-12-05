@@ -32,6 +32,8 @@ internal sealed class ListMotion
     private readonly Dictionary<object, Rect> _seats = [];
     private INotifyCollectionChanged? _rows;
     private bool _moved;
+    private bool _skipNextAnimation;
+    private bool _skipMoveAnimation;
 
     static ListMotion()
     {
@@ -53,6 +55,14 @@ internal sealed class ListMotion
     public static void SetEnabled(ItemsControl target, bool value) => target.SetValue(EnabledProperty, value);
 
     public static bool GetEnabled(ItemsControl target) => target.GetValue(EnabledProperty);
+
+    public static void SkipNextAnimation(ItemsControl list)
+    {
+        if (list.GetValue(StateProperty) is { } motion)
+        {
+            motion._skipNextAnimation = true;
+        }
+    }
 
     private static void OnEnabledChanged(ItemsControl list, AvaloniaPropertyChangedEventArgs e)
     {
@@ -129,6 +139,8 @@ internal sealed class ListMotion
         if (e.Action == NotifyCollectionChangedAction.Move)
         {
             _moved = true;
+            _skipMoveAnimation |= _skipNextAnimation;
+            _skipNextAnimation = false;
         }
         else
         {
@@ -139,15 +151,16 @@ internal sealed class ListMotion
     // Сверяет места с теми, что были до перестановки, и пускает разъехавшиеся элементы своим ходом.
     private void OnLaid(object? sender, EventArgs e)
     {
+        var moved = _moved;
+        var skipAnimation = _skipMoveAnimation;
+        _moved = false;
+        _skipMoveAnimation = false;
         if (!_list.IsEffectivelyVisible || _list.ItemsPanelRoot is not { } panel)
         {
-            _moved = false;
             _seats.Clear();
             return;
         }
 
-        var moved = _moved;
-        _moved = false;
         foreach (var child in panel.Children)
         {
             if (child.DataContext is not { } row)
@@ -155,7 +168,12 @@ internal sealed class ListMotion
                 continue;
             }
 
-            if (moved && _seats.TryGetValue(row, out var was))
+            if (skipAnimation && child.RenderTransform is not null)
+            {
+                child.Transitions = null;
+                child.RenderTransform = null;
+            }
+            else if (moved && !skipAnimation && _seats.TryGetValue(row, out var was))
             {
                 Slide(child, was, child.Bounds);
             }

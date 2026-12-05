@@ -23,7 +23,8 @@ internal sealed class ListReorder<TRow>
     private readonly Control _item;
     private readonly Button _face;
     private readonly Button _entry;
-    private readonly Control _footer;
+    private readonly Control _normalActions;
+    private readonly Control _footerDetails;
     private readonly Control _frame;
     private readonly ReorderBar _bar;
     private readonly Func<string> _title;
@@ -44,13 +45,15 @@ internal sealed class ListReorder<TRow>
     /// <summary>
     /// ctor
     /// </summary>
-    public ListReorder(Control item, Button face, Button entry, Control footer, Control frame, ReorderBar bar,
+    public ListReorder(Control item, Button face, Button entry, Control normalActions, Control footerDetails,
+        Control frame, ReorderBar bar,
         Func<string> title, Func<ActionSheetViewModel?> sheet, params Control[] actions)
     {
         _item = item;
         _face = face;
         _entry = entry;
-        _footer = footer;
+        _normalActions = normalActions;
+        _footerDetails = footerDetails;
         _frame = frame;
         _bar = bar;
         _title = title;
@@ -109,7 +112,10 @@ internal sealed class ListReorder<TRow>
     public void Refresh()
     {
         var ordering = Ordering;
-        _footer.IsVisible = !ordering;
+        _normalActions.IsVisible = !ordering;
+        _footerDetails.Opacity = ordering ? 0 : 1;
+        _footerDetails.IsEnabled = !ordering;
+        _footerDetails.IsHitTestVisible = !ordering;
         _frame.IsVisible = ordering;
         _face.Focusable = ordering || _faceFocusable;
         foreach (var action in _actions)
@@ -118,6 +124,11 @@ internal sealed class ListReorder<TRow>
         }
 
         var columns = Columns;
+        if (_bar.GetVisualParent() is Panel actionArea)
+        {
+            actionArea.MinWidth = ReorderBar.WidthFor(columns);
+        }
+
         _bar.Update(ordering, columns, delta => ordering && Session.CanMove(delta, columns));
     }
 
@@ -172,24 +183,33 @@ internal sealed class ListReorder<TRow>
 
     private void Start()
     {
-        if (!_item.IsEffectivelyVisible || !CanStart || List?.ItemsSource is not ObservableCollection<TRow> rows
+        if (!_item.IsEffectivelyVisible || !CanStart || List is not { } list || list.ItemsSource is not ObservableCollection<TRow> rows
             || _item.DataContext is not TRow row || Dropped is not { } drop)
         {
             return;
         }
 
         Session.Begin(rows, row, () => drop.Execute(null));
-        Land(List, row, focusEntry: false);
+        Land(list, row, focusEntry: false);
     }
 
     private void Move(int delta)
     {
-        var list = List;
-        var row = Session.Row;
-        if (Ordering && Session.Move(delta, Columns) >= 0)
+        var columns = Columns;
+        if (!Ordering || List is not { } list || Session.Row is not { } row || !Session.CanMove(delta, columns))
         {
-            Land(list, row, focusEntry: false);
+            return;
         }
+
+        var scroll = list.FindAncestorOfType<ScrollViewer>();
+        var anchorY = scroll is { ScrollBarMaximum.Y: > 0 } ? _bar.TranslatePoint(default, scroll)?.Y : null;
+        if (anchorY.HasValue)
+        {
+            ListMotion.SkipNextAnimation(list);
+        }
+
+        var index = Session.Move(delta, columns);
+        Land(list, row, focusEntry: false, anchorY, index);
     }
 
     private void Finish(bool cancel)
@@ -213,7 +233,7 @@ internal sealed class ListReorder<TRow>
         Land(list, row, focusEntry: true);
     }
 
-    private static void Land(ItemsControl? list, TRow? row, bool focusEntry)
+    private static void Land(ItemsControl? list, TRow? row, bool focusEntry, double? anchorY = null, int index = -1)
     {
         if (list is null || row is null)
         {
@@ -222,6 +242,16 @@ internal sealed class ListReorder<TRow>
 
         Dispatcher.UIThread.Post(() =>
         {
+            if (!focusEntry && !ReferenceEquals(Session.Row, row))
+            {
+                return;
+            }
+
+            if (index >= 0 && list.IsEffectivelyVisible && list.ContainerFromItem(row) is null)
+            {
+                list.ScrollIntoView(index);
+            }
+
             var card = Attached.FirstOrDefault(item => ReferenceEquals(item.List, list)
                 && ReferenceEquals(item._item.DataContext, row) && item._item.IsEffectivelyVisible)
                 ?? Attached.FirstOrDefault(item => ReferenceEquals(item._item.DataContext, row) && item._item.IsEffectivelyVisible);
@@ -234,6 +264,15 @@ internal sealed class ListReorder<TRow>
             {
                 var target = focusEntry && card._entry.Focusable ? card._entry : card._face;
                 target.Focus(NavigationMethod.Directional);
+            }
+
+            if (anchorY is { } y && ReferenceEquals(card.List, list)
+                && list.FindAncestorOfType<ScrollViewer>() is { } scroll
+                && card._bar.TranslatePoint(default, scroll) is { } anchor)
+            {
+                var offset = scroll.Offset;
+                scroll.Offset = new Vector(offset.X, Math.Clamp(offset.Y + anchor.Y - y, 0, scroll.ScrollBarMaximum.Y));
+                return;
             }
 
             if (card.List?.ContainerFromItem(row) is Control container
@@ -392,6 +431,6 @@ internal sealed class ListReorder<TRow>
             {
                 Watch(item?.List);
             }
-        }, DispatcherPriority.Loaded);
+        }, DispatcherPriority.Background);
     }
 }

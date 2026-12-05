@@ -10,29 +10,37 @@
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
   </UserControl.Styles>
-  <Border Classes="cardfoot">
-    <Panel>
-      <controls:TailWrapRow x:Name="ActionsPart" Spacing="6">
-        <StackPanel Orientation="Horizontal" Spacing="4">
-          <Button x:Name="LeftPart" Classes="methodpick" Content="←" MinWidth="32"
-                  ToolTip.Tip="{l:Tr Main_ReorderLeft}" AutomationProperties.Name="{l:Tr Main_ReorderLeft}" />
-          <Button x:Name="UpPart" Classes="methodpick" Content="↑" MinWidth="32"
-                  ToolTip.Tip="{l:Tr Main_ReorderUp}" AutomationProperties.Name="{l:Tr Main_ReorderUp}" />
-          <Button x:Name="DownPart" Classes="methodpick" Content="↓" MinWidth="32"
-                  ToolTip.Tip="{l:Tr Main_ReorderDown}" AutomationProperties.Name="{l:Tr Main_ReorderDown}" />
-          <Button x:Name="RightPart" Classes="methodpick" Content="→" MinWidth="32"
-                  ToolTip.Tip="{l:Tr Main_ReorderRight}" AutomationProperties.Name="{l:Tr Main_ReorderRight}" />
-        </StackPanel>
-        <StackPanel Orientation="Horizontal" Spacing="4">
-          <Button x:Name="CancelPart" Classes="methodpick" Content="{l:Tr Main_CancelButton}" />
-          <Button x:Name="DonePart" Classes="accent" Content="{l:Tr Main_ReorderDone}" />
-        </StackPanel>
-      </controls:TailWrapRow>
-      <StackPanel x:Name="RemotePart" IsVisible="False" Orientation="Horizontal" Spacing="6" MinHeight="29">
-        <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15"
-                  Foreground="{DynamicResource AgAccentBrush}" VerticalAlignment="Center" />
-        <TextBlock Text="{l:Tr Main_ReorderActive}" VerticalAlignment="Center" />
-      </StackPanel>
-    </Panel>
-  </Border>
+  <Panel>
+    <StackPanel x:Name="ActionsPart" Orientation="Horizontal" Spacing="{x:Static controls:ReorderBar.ButtonSpacing}">
+      <Button x:Name="LeftPart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_ReorderLeft}" AutomationProperties.Name="{l:Tr Main_ReorderLeft}">
+        <PathIcon Data="M14,4L6,12L14,20L15.5,18.5L9,12L15.5,5.5Z" Width="15" Height="15" />
+      </Button>
+      <Button x:Name="UpPart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_ReorderUp}" AutomationProperties.Name="{l:Tr Main_ReorderUp}">
+        <PathIcon Data="M4,14L12,6L20,14L18.5,15.5L12,9L5.5,15.5Z" Width="15" Height="15" />
+      </Button>
+      <Button x:Name="DownPart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_ReorderDown}" AutomationProperties.Name="{l:Tr Main_ReorderDown}">
+        <PathIcon Data="M4,10L12,18L20,10L18.5,8.5L12,15L5.5,8.5Z" Width="15" Height="15" />
+      </Button>
+      <Button x:Name="RightPart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_ReorderRight}" AutomationProperties.Name="{l:Tr Main_ReorderRight}">
+        <PathIcon Data="M10,4L18,12L10,20L8.5,18.5L15,12L8.5,5.5Z" Width="15" Height="15" />
+      </Button>
+      <Button x:Name="CancelPart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_CancelButton}" AutomationProperties.Name="{l:Tr Main_CancelButton}">
+        <PathIcon Data="{x:Static svc:Glyphs.Close}" Width="15" Height="15" />
+      </Button>
+      <Button x:Name="DonePart" Classes="methodpick cardgear"
+              ToolTip.Tip="{l:Tr Main_ReorderDone}" AutomationProperties.Name="{l:Tr Main_ReorderDone}">
+        <PathIcon Data="M3.3,12L5,10.3L9.3,14.6L19,5L20.7,6.7L9.3,18.1Z" Width="15" Height="15" />
+      </Button>
+    </StackPanel>
+    <Button x:Name="RemotePart" Classes="methodpick cardgear" IsVisible="False"
+            Focusable="False" IsHitTestVisible="False" AutomationProperties.Name="{l:Tr Main_ReorderActive}">
+      <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15"
+                Foreground="{DynamicResource AgAccentBrush}" />
+    </Button>
+  </Panel>
 </UserControl>

@@ -13,7 +13,7 @@
        по этим же контролам. -->
   <Button x:Name="FacePart" Classes="serverrow noclick">
     <Panel>
-      <Grid RowDefinitions="Auto,Auto,Auto">
+      <Grid RowDefinitions="Auto,Auto">
         <Grid Grid.Row="0" RowDefinitions="Auto,Auto" Margin="12,10">
           <!-- Имя списка с его режимом и применение: тумблер стоит на месте кнопки подключения карточки сервера,
                на строке имени. -->
@@ -74,24 +74,28 @@
         </Grid>
 
         <!-- Подвал карточки: метки режимов слева, настройки списка справа. -->
-        <Border x:Name="FooterPart" Grid.Row="1" Classes="cardfoot">
-          <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <Border Grid.Row="1" Classes="cardfoot">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
             <controls:CardTags x:Name="TagsPart" Grid.Column="0" Tags="{Binding Tags}" VerticalAlignment="Center" />
-            <!-- Шестерёнка встаёт под круг применения: поле повторяет его ширину. -->
-            <Button x:Name="MovePart" Grid.Column="1" Classes="methodpick cardgear"
-                    ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
-              <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
-            </Button>
-            <Panel Grid.Column="2" Width="42" VerticalAlignment="Top">
-              <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
-                      ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
-                      Command="{Binding $parent[controls:RoutingCard].OpenCommand}" CommandParameter="{Binding}">
-                <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
-              </Button>
+            <Panel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="8">
+                <!-- Шестерёнка встаёт под круг применения: поле повторяет его ширину. -->
+                <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear"
+                        ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
+                  <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
+                </Button>
+                <Panel Grid.Column="1" Width="42" VerticalAlignment="Top">
+                  <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
+                          ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
+                          Command="{Binding $parent[controls:RoutingCard].OpenCommand}" CommandParameter="{Binding}">
+                    <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
+                  </Button>
+                </Panel>
+              </Grid>
+              <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" IsVisible="False" />
             </Panel>
           </Grid>
         </Border>
-        <controls:ReorderBar x:Name="ReorderPart" Grid.Row="2" IsVisible="False" />
       </Grid>
 
       <!-- Светлая рамка у всякой карточки; поверх неё рамка выбранного в каталоге - цветом его подключения.

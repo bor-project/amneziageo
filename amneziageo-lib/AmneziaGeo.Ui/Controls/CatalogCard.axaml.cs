@@ -60,7 +60,7 @@ internal sealed partial class CatalogCard : UserControl
 
         // Тело карточки берёт фокус там, где по ней ходят клавишами: оно - вход в её контролы.
         FacePart.Focusable = UiPlatform.WalksFocus;
-        _reorder = new ListReorder<ConfigItemViewModel>(this, FacePart, MovePart, FooterPart, MoveFramePart, ReorderPart,
+        _reorder = new ListReorder<ConfigItemViewModel>(this, FacePart, MovePart, ActionsPart, DetailsPart, MoveFramePart, ReorderPart,
             () => (DataContext as ConfigItemViewModel)?.Name ?? string.Empty, () => Sheet, ConnectPart, RefreshPart);
         ApplyStopFocus();
 

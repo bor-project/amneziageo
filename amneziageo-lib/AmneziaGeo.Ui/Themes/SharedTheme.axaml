@@ -1,7 +1,8 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ti="using:Avalonia.Input.TextInput"
-        xmlns:svc="using:AmneziaGeo.Ui.Services">
+        xmlns:svc="using:AmneziaGeo.Ui.Services"
+        xmlns:controls="using:AmneziaGeo.Ui.Controls">
 
   <!-- Shared control styles. No hover effect app-wide; feedback is press opacity only. -->
     <FluentTheme />
@@ -313,7 +314,7 @@
 
     <!-- Шестерёнка карточки: один размер во всяком каталоге. -->
     <Style Selector="Button.cardgear">
-      <Setter Property="Width" Value="34" />
+      <Setter Property="Width" Value="{x:Static controls:ReorderBar.ButtonWidth}" />
       <Setter Property="Padding" Value="7" />
     </Style>
 

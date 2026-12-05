@@ -90,6 +90,24 @@ public sealed class UpdateRecheckTests
     }
 
     [Fact]
+    public async Task AnEmptyTestCatalogShowsNoUpdatesAndRemovesThePreviousOffer()
+    {
+        var (general, agent) = Window(true);
+        agent.Reply = () =>
+        {
+            general.Apply(Offer(string.Empty) with { UpdateChannel = "test", UpdateAvailable = false });
+            return Task.FromResult(new IpcAck(true, IpcMessage.Key("Agent_NoUpdates")));
+        };
+
+        await general.CheckUpdateCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.False(general.UpdateCheckFailed);
+        Assert.False(general.UpdateAvailable);
+        Assert.False(general.ApplyUpdateCommand.CanExecute(null));
+        Assert.Equal(Loc.Instance.Get("Agent_NoUpdates"), general.UpdateStatus);
+    }
+
+    [Fact]
     public async Task ATransportFailureLeavesTheNextCheckAvailable()
     {
         var (general, agent) = Window(true);

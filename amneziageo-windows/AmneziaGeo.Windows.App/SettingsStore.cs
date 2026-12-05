@@ -13,7 +13,15 @@ internal sealed class SettingsStore(IStateStore store)
     public async Task<AppSettings> LoadAsync(CancellationToken ct = default)
     {
         var defaults = new AppSettings();
-        var values = await store.GetSettingsAsync(ct);
+        var values = await store.GetSettingsAsync(ct).ConfigureAwait(false);
+        var channel = ReadChannel(values, defaults.UpdateChannel);
+        var keptTest = ReadBool(values, TestUpdateFeed.AvailableSetting, false);
+        var testAvailable = UpdateChannels.TestAvailable(AppSettings.ReleaseChannel, channel, keptTest);
+        if (testAvailable && !keptTest)
+        {
+            await store.SetSettingAsync(TestUpdateFeed.AvailableSetting, "true", ct).ConfigureAwait(false);
+        }
+
         return new AppSettings
         {
             RouteTtlSeconds = ReadInt(values, AppSettings.RouteTtlKey, defaults.RouteTtlSeconds),
@@ -35,7 +43,9 @@ internal sealed class SettingsStore(IStateStore store)
             ShowNotifications = ReadBool(values, "show-notifications", defaults.ShowNotifications),
             SubscriptionAutoRefresh = ReadBool(values, AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, defaults.SubscriptionAutoRefresh),
             SubscriptionRefreshIntervalHours = ReadInt(values, AmneziaGeo.Ipc.SettingKeys.SubscriptionRefreshInterval, defaults.SubscriptionRefreshIntervalHours),
-            UpdateChannel = ReadChannel(values, defaults.UpdateChannel),
+            UpdateChannel = channel,
+            TestUpdateAvailable = testAvailable,
+            TestUpdateUrl = TestUpdateFeed.BaseUrl(values.GetValueOrDefault(AmneziaGeo.Ipc.SettingKeys.TestUpdateUrl)) ?? defaults.TestUpdateUrl,
             UpdateSource = AmneziaGeo.Decl.UpdateSources.Choice(ReadText(values, AmneziaGeo.Ipc.SettingKeys.UpdateSource, string.Empty)) ?? string.Empty,
             UpdateOrigin = AmneziaGeo.Decl.UpdateOrigin.Read(ReadText(values, AmneziaGeo.Decl.UpdateSources.OriginSetting, string.Empty)) ?? defaults.UpdateOrigin,
             UpdateHanded = AmneziaGeo.Decl.UpdateOrigin.Read(ReadText(values, AmneziaGeo.Decl.UpdateSources.HandedSetting, string.Empty)),
@@ -130,7 +140,23 @@ internal sealed class SettingsStore(IStateStore store)
                 return false;
             }
 
-            await store.SetSettingAsync(key, channel, ct);
+            if (channel == UpdateChannels.Test)
+            {
+                await store.SetSettingAsync(TestUpdateFeed.AvailableSetting, "true", ct).ConfigureAwait(false);
+            }
+
+            await store.SetSettingAsync(key, channel, ct).ConfigureAwait(false);
+            return true;
+        }
+
+        if (key == AmneziaGeo.Ipc.SettingKeys.TestUpdateUrl)
+        {
+            if (TestUpdateFeed.BaseUrl(value) is not { } testUrl)
+            {
+                return false;
+            }
+
+            await store.SetSettingAsync(key, testUrl, ct).ConfigureAwait(false);
             return true;
         }
 
@@ -279,7 +305,8 @@ internal sealed class SettingsStore(IStateStore store)
         [AmneziaGeo.Decl.UpdateSources.OriginSetting, AmneziaGeo.Decl.UpdateSources.HandedSetting];
 
     // The channel and the source of the releases, each with a rule of its own.
-    private static readonly string[] UpdateKeys = [AmneziaGeo.Ipc.SettingKeys.UpdateChannel, AmneziaGeo.Ipc.SettingKeys.UpdateSource];
+    private static readonly string[] UpdateKeys =
+        [AmneziaGeo.Ipc.SettingKeys.UpdateChannel, AmneziaGeo.Ipc.SettingKeys.UpdateSource, AmneziaGeo.Ipc.SettingKeys.TestUpdateUrl];
 
     private static readonly string[] IntKeys =
         [AppSettings.RouteTtlKey, "connect-timeout-seconds", "dead-threshold-seconds", "geo-check-interval-hours", "geo-cache-validity-hours", "periodic-reconnect-interval-seconds", "balance-interval-seconds", "balance-strikes", "balance-margin-percent"];

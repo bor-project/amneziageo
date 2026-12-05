@@ -2978,7 +2978,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         // Another source or channel is read at once, so the window shows what it offers.
-        if (key is SettingKeys.UpdateSource or SettingKeys.UpdateChannel or "allow-prerelease")
+        if (key is SettingKeys.UpdateSource or SettingKeys.UpdateChannel or SettingKeys.TestUpdateUrl or "allow-prerelease")
         {
             logger.LogInformation("set setting {Key}", key);
             _detachedCheck.Start(() => CheckDetachedAsync(ct));
@@ -3097,7 +3097,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         var settings = await settingsStore.LoadAsync(ct);
-        if (string.IsNullOrWhiteSpace(settings.UpdateUrl))
+        if (string.IsNullOrWhiteSpace(settings.EffectiveUpdateUrl))
         {
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateUrlNotSet"));
         }
@@ -3124,7 +3124,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
         finally
         {
-            var faulted = result.Faulted || result.Info is null;
+            var faulted = result.Faulted || (result.Info is null && settings.UpdateChannel != UpdateChannels.Test);
             lock (_updateStateGate)
             {
                 updateState.EndCheck(faulted);
@@ -3145,7 +3145,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
 
         if (result.Info is null)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
+            return settings.UpdateChannel == UpdateChannels.Test
+                ? new IpcAck(true, IpcMessage.Key("Agent_NoUpdates"))
+                : new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
         }
 
         if (!result.Info.Available)
@@ -3181,7 +3183,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     private async Task<UpdateInfo?> FindUpdateAsync(AppSettings settings, BrokerScope scope, CancellationToken ct)
     {
         var origin = await SettledOriginAsync(settings, ct).ConfigureAwait(false);
-        var route = UpdateSources.Pick(settings.UpdateUrl, origin, settings.UpdateSource, await UpdateServersAsync(scope, ct).ConfigureAwait(false));
+        var route = settings.UpdateChannel == UpdateChannels.Test
+            ? TestUpdateFeed.Route(settings.TestUpdateUrl)
+            : UpdateSources.Pick(settings.UpdateUrl, origin, settings.UpdateSource, await UpdateServersAsync(scope, ct).ConfigureAwait(false));
         var info = default(UpdateInfo);
         try
         {
@@ -3598,10 +3602,12 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             sources.Add(new SourceEntry(source.Name, source.Kind, source.Url, updated, meta?.CategoryCount ?? 0, updating, updating ? percent : 0, updateAvailable, error, updating ? volume.Read : 0, updating ? volume.Total : 0));
         }
 
-        var update = updateState.Latest;
         var updateServers = UpdateSources.Servers(offered);
         var updateOrigin = UpdateSources.Settle(settings.UpdateOrigin, settings.UpdateHanded, Version()).Origin;
-        var updateRoute = UpdateSources.Pick(settings.UpdateUrl, updateOrigin, settings.UpdateSource, updateServers);
+        var updateRoute = settings.UpdateChannel == UpdateChannels.Test
+            ? TestUpdateFeed.Route(settings.TestUpdateUrl)
+            : UpdateSources.Pick(settings.UpdateUrl, updateOrigin, settings.UpdateSource, updateServers);
+        var update = updateState.Latest is { } held && held.CameFrom(updateRoute, settings.UpdateChannel) ? held : null;
         var updateFault = _updateFault;
         // A download only counts as ready when its version still matches the offered one, so a newer check
         // drops a setup downloaded for the previous version.
@@ -3610,7 +3616,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         var connectFailed = owned && control.ConnectFailed;
         var disconnectFailed = owned && control.DisconnectFailed;
         return Describe(new StatusSnapshot(Version(), boundTarget, await ConfigurationUpdates.DescribeAsync(store, configs, ct).ConfigureAwait(false), routingLists, owned && control.Running, boundStatus, owned && control.RestartRequired, selectedTarget, selectedRouting, sources,
-            settings.UpdateUrl,
+            settings.EffectiveUpdateUrl,
             update?.Available ?? false,
             update?.Version ?? string.Empty,
             update?.SetupUrl ?? string.Empty,
@@ -3683,12 +3689,16 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             FoundApps: foundApps,
             UpdateChannel: settings.UpdateChannel,
             ReleaseChannel: AppSettings.ReleaseChannel,
-            UpdateSources: settings.UpdateUrl.Length > 0 ? UpdateSources.Entries(settings.UpdateUrl, updateOrigin, updateServers) : null,
+            UpdateSources: settings.UpdateUrl.Length > 0 && settings.UpdateChannel != UpdateChannels.Test
+                ? UpdateSources.Entries(settings.UpdateUrl, updateOrigin, updateServers)
+                : null,
             UpdateSource: updateRoute.Key,
             UpdateSourceError: updateFault.Text,
             UpdateSourceErrorSince: updateFault.Since,
             UpdateSetupPin: update?.Route?.Pin ?? string.Empty,
-            TransportProxies: transportProxies), scope, states);
+            TransportProxies: transportProxies,
+            TestUpdateAvailable: settings.TestUpdateAvailable,
+            TestUpdateUrl: settings.TestUpdateAvailable ? settings.TestUpdateUrl : string.Empty), scope, states);
     }
 
     /// <summary>

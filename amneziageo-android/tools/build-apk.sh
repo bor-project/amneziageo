@@ -16,6 +16,7 @@ VERSION=""
 ABIS=""
 UPDATE_URL="https://github.com/bor-project/amneziageo/releases/latest/download/update.json"
 CHANNEL=""
+UNSIGNED=false
 
 usage() {
   cat <<EOF
@@ -30,9 +31,10 @@ usage: build-apk.sh [options]
   --update-url <url>  update metadata baked into the package (default: $UPDATE_URL)
   --channel <kind>    kind of the release: stable, beta or test; beta and test carry the console over adb
   --prerelease        the same as --channel beta
+  --unsigned          build a Release test APK for the release signer
   --help              this help
 
-Both configurations install as-is; Release is AOT-compiled and starts about twice as fast on a weak TV,
+Both configurations produce installable APKs by default; Release is AOT-compiled and starts about twice as fast on a weak TV,
 so it is the default. Signing takes the SDK debug key unless ANDROID_KEYSTORE names a keystore, in which
 case ANDROID_KEY_ALIAS, ANDROID_STORE_PASS and ANDROID_KEY_PASS have to be set as well.
 EOF
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --update-url) UPDATE_URL="$2"; shift 2 ;;
     --channel) CHANNEL="$2"; shift 2 ;;
     --prerelease) CHANNEL="beta"; shift ;;
+    --unsigned) UNSIGNED=true; shift ;;
     --help|-h) usage; exit 0 ;;
     *) echo "unknown argument '$1'" >&2; usage >&2; exit 2 ;;
   esac
@@ -61,12 +64,19 @@ case "$CHANNEL" in
   *) echo "invalid channel '$CHANNEL' (expected stable, beta or test)" >&2; exit 2 ;;
 esac
 
+if $UNSIGNED && { [ "$CONFIGURATION" != Release ] || [ "$CHANNEL" != test ]; }; then
+  echo '--unsigned requires --config Release and --channel test' >&2
+  exit 2
+fi
+
 if [ "$CONFIGURATION" = Release ] && [ -n "$CHANNEL" ]; then
   case "$ABIS" in
     android-arm64|android-arm) ;;
     *) echo 'public releases require one phone/tablet/TV ABI: android-arm64 or android-arm' >&2; exit 2 ;;
   esac
-  : "${ANDROID_KEYSTORE:?public releases require the release keystore}"
+  if ! $UNSIGNED; then
+    : "${ANDROID_KEYSTORE:?public releases require the release keystore}"
+  fi
 fi
 
 if [ -z "$VERSION" ]; then
@@ -94,11 +104,16 @@ fi
 echo "== apk version $VERSION (versionCode $CODE), configuration $CONFIGURATION =="
 mkdir -p "$DIST"
 
+target=SignAndroidPackage
+if $UNSIGNED; then
+  target=PackageForAndroid
+fi
+
 args=(
   "$UI"
   -c "$CONFIGURATION"
   -f net10.0-android
-  -t:SignAndroidPackage
+  "-t:$target"
   -p:AndroidPackageFormat=apk
   -p:EmbedAssembliesIntoApk=true
   "-p:ApplicationDisplayVersion=$VERSION"
@@ -112,7 +127,9 @@ if [ -n "$ABIS" ]; then
 fi
 
 # Release keystore from the environment; the passwords stay in variables, off the command line.
-if [ -n "${ANDROID_KEYSTORE:-}" ]; then
+if $UNSIGNED; then
+  args+=(-p:AndroidKeyStore=false)
+elif [ -n "${ANDROID_KEYSTORE:-}" ]; then
   echo "   signing with $ANDROID_KEYSTORE"
   args+=(
     -p:AndroidKeyStore=true
@@ -125,15 +142,23 @@ else
   echo '   signing with the SDK debug key - a build from another machine will not upgrade over it'
 fi
 
-echo '== build + sign APK =='
+if $UNSIGNED; then
+  echo '== build unsigned APK =='
+else
+  echo '== build + sign APK =='
+fi
 dotnet build "${args[@]}" -v minimal --nologo
 
 BIN="$ANDROID_DIR/AmneziaGeo.Android.Ui/bin/$CONFIGURATION/net10.0-android"
-apk="$(find "$BIN" -name '*-Signed.apk' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
-if [ -z "$apk" ]; then
-  apk="$(find "$BIN" -name '*.apk' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+if $UNSIGNED; then
+  apk="$BIN/org.amneziageo.android.apk"
+else
+  apk="$(find "$BIN" -name '*-Signed.apk' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+  if [ -z "$apk" ]; then
+    apk="$(find "$BIN" -name '*.apk' -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-)"
+  fi
 fi
-if [ -z "$apk" ]; then
+if [ ! -s "$apk" ]; then
   echo "APK not found under $BIN after build." >&2
   exit 1
 fi
@@ -143,6 +168,9 @@ case "$ABIS" in
   ''|*';'*) name="AmneziaGeo-$VERSION-android.apk" ;;
   *) name="AmneziaGeo-$VERSION-$ABIS.apk" ;;
 esac
+if $UNSIGNED; then
+  name="${name%.apk}-unsigned.apk"
+fi
 cp -f "$apk" "$DIST/$name"
 
 echo

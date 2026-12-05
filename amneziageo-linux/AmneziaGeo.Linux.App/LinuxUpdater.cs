@@ -64,7 +64,11 @@ internal sealed class LinuxUpdater : IDisposable
     /// <summary>
     /// Update metadata URL baked into this build; empty hides the update section.
     /// </summary>
-    public string Url => AgentBuild.UpdateUrl;
+    public string Url => Channel == UpdateChannels.Test ? TestUpdateFeed.Route(TestUpdateUrl).Url : AgentBuild.UpdateUrl;
+
+    public string TestUpdateUrl { get; private set; } = TestUpdateFeed.DefaultBaseUrl;
+
+    public bool TestUpdateAvailable { get; private set; }
 
     /// <summary>
     /// The channel the releases come in.
@@ -163,6 +167,13 @@ internal sealed class LinuxUpdater : IDisposable
     public async Task LoadAsync(IReadOnlyDictionary<string, string> settings, CancellationToken ct)
     {
         Channel = UpdateChannels.Of(settings.GetValueOrDefault(SettingKeys.UpdateChannel), Channel);
+        TestUpdateUrl = TestUpdateFeed.BaseUrl(settings.GetValueOrDefault(SettingKeys.TestUpdateUrl)) ?? TestUpdateFeed.DefaultBaseUrl;
+        TestUpdateAvailable = string.Equals(settings.GetValueOrDefault(TestUpdateFeed.AvailableSetting), "true", StringComparison.Ordinal);
+        if (UpdateChannels.TestAvailable(AgentBuild.ReleaseChannel, Channel, TestUpdateAvailable))
+        {
+            await RememberTestAsync(ct).ConfigureAwait(false);
+        }
+
         Choice = UpdateSources.Choice(settings.GetValueOrDefault(SettingKeys.UpdateSource)) ?? string.Empty;
         var kept = UpdateOrigin.Read(settings.GetValueOrDefault(UpdateSources.OriginSetting)) ?? UpdateOrigin.Baked;
         var handed = UpdateOrigin.Read(settings.GetValueOrDefault(UpdateSources.HandedSetting));
@@ -185,9 +196,35 @@ internal sealed class LinuxUpdater : IDisposable
             return false;
         }
 
-        Channel = channel;
+        if (channel == UpdateChannels.Test)
+        {
+            await RememberTestAsync(ct).ConfigureAwait(false);
+        }
+
         await _store.SetSettingAsync(SettingKeys.UpdateChannel, channel, ct).ConfigureAwait(false);
+        Channel = channel;
         return true;
+    }
+
+    public async Task<bool> SetTestUrlAsync(string value, CancellationToken ct)
+    {
+        if (TestUpdateFeed.BaseUrl(value) is not { } url)
+        {
+            return false;
+        }
+
+        await _store.SetSettingAsync(SettingKeys.TestUpdateUrl, url, ct).ConfigureAwait(false);
+        TestUpdateUrl = url;
+        return true;
+    }
+
+    private async Task RememberTestAsync(CancellationToken ct)
+    {
+        if (!TestUpdateAvailable)
+        {
+            await _store.SetSettingAsync(TestUpdateFeed.AvailableSetting, "true", ct).ConfigureAwait(false);
+            TestUpdateAvailable = true;
+        }
     }
 
     /// <summary>
@@ -210,6 +247,11 @@ internal sealed class LinuxUpdater : IDisposable
     /// </summary>
     public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key) Sources(IReadOnlyList<UpdateServer> servers)
     {
+        if (Channel == UpdateChannels.Test)
+        {
+            return (null, UpdateChannels.Test);
+        }
+
         return Url.Length == 0
             ? (null, string.Empty)
             : (UpdateSources.Entries(Url, Origin, servers), UpdateSources.Pick(Url, Origin, Choice, servers).Key);
@@ -447,7 +489,15 @@ internal sealed class LinuxUpdater : IDisposable
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateNotPackaged"));
         }
 
-        if (await FetchAsync(ct).ConfigureAwait(false) is not { } release)
+        var (release, emptyTestCatalog) = await FetchAsync(ct).ConfigureAwait(false);
+        if (emptyTestCatalog)
+        {
+            ClearOffer();
+            DropDownloads();
+            return new IpcAck(true, IpcMessage.Key("Agent_NoUpdates"));
+        }
+
+        if (release is null)
         {
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
         }
@@ -494,14 +544,17 @@ internal sealed class LinuxUpdater : IDisposable
     }
 
     // The release the picked source offers on the channel; what kept a server from one is kept for the window.
-    private async Task<UpdateRelease?> FetchAsync(CancellationToken ct)
+    private async Task<(UpdateRelease? Release, bool EmptyTestCatalog)> FetchAsync(CancellationToken ct)
     {
-        var route = UpdateSources.Pick(Url, Origin, Choice, await _servers(ct).ConfigureAwait(false));
+        var channel = Channel;
+        var route = channel == UpdateChannels.Test
+            ? TestUpdateFeed.Route(TestUpdateUrl)
+            : UpdateSources.Pick(AgentBuild.UpdateUrl, Origin, Choice, await _servers(ct).ConfigureAwait(false));
         _route = route;
         var release = default(UpdateRelease);
         try
         {
-            release = await UpdateSources.FetchAsync(_http, route, Channel, url => _reading = url, ct).ConfigureAwait(false);
+            release = await UpdateSources.FetchAsync(_http, route, channel, url => _reading = url, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -510,13 +563,20 @@ internal sealed class LinuxUpdater : IDisposable
             throw;
         }
 
+        if (channel != Channel || (channel == UpdateChannels.Test && route.Url != TestUpdateFeed.Route(TestUpdateUrl).Url))
+        {
+            ForgetForeign(route with { Url = string.Empty });
+            return (null, false);
+        }
+
         NoteFault(route, release is not null, null);
-        if (release is null)
+        var emptyTestCatalog = release is null && channel == UpdateChannels.Test;
+        if (release is null && !emptyTestCatalog)
         {
             ForgetForeign(route);
         }
 
-        return release;
+        return (release, emptyTestCatalog);
     }
 
     // A check that found nothing keeps the offer only when it came from the same source on the same channel.
@@ -527,6 +587,11 @@ internal sealed class LinuxUpdater : IDisposable
             return;
         }
 
+        ClearOffer();
+    }
+
+    private void ClearOffer()
+    {
         Available = false;
         Version = string.Empty;
         Description = string.Empty;

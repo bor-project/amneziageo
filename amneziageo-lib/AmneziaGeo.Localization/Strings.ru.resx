@@ -1803,6 +1803,9 @@
   <data name="Agent_UpdateAllStarted" xml:space="preserve">
     <value>обновление запущено ({0})</value>
   </data>
+  <data name="Agent_NoUpdates" xml:space="preserve">
+    <value>Обновлений нет</value>
+  </data>
   <data name="Agent_UpdateAvailable" xml:space="preserve">
     <value>Доступно обновление до версии {0}.</value>
   </data>

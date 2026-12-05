@@ -422,7 +422,7 @@ internal sealed class LinuxAgent : IDisposable
                 s.ProxyRuleCount, s.DirectRuleCount, s.BlockRuleCount, s.AllUdp, s.UseGlobalProxy, s.Source, s.HasUpdate, s.ReadOnly))
             .ToList();
         var limit = await ServerListsLimitAsync(ct).ConfigureAwait(false);
-        var (updateSources, updateSource) = _updater.Sources(await UpdateServersAsync(ct).ConfigureAwait(false));
+        var (updateSources, updateSource, updateFault) = _updater.Sources(await UpdateServersAsync(ct).ConfigureAwait(false));
 
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
@@ -449,14 +449,14 @@ internal sealed class LinuxAgent : IDisposable
             PeriodicReconnectIntervalSeconds: _reconnectIntervalSeconds,
             RouteTtlSeconds: _routeTtlSeconds,
             UpdateUrl: _updater.Url,
-            UpdateAvailable: _updater.Available,
+            UpdateAvailable: _updater.Available && _updater.OfferIsCurrent,
             UpdateVersion: _updater.Version,
             UpdateSetupUrl: _updater.SetupUrl,
             UpdateDescription: _updater.Description,
             UpdateSetupSha256: _updater.Sha256,
             UpdateSetupPath: _updater.SetupPath,
             UpdateDownloading: _updater.Downloading,
-            UpdateDownloaded: _updater.Downloaded,
+            UpdateDownloaded: _updater.Downloaded && _updater.OfferIsCurrent,
             UpdateDownloadPercent: _updater.Percent,
             UpdateDownloadFailed: _updater.Failed,
             UpdateCancelRequested: _updater.CancelRequested,
@@ -470,8 +470,8 @@ internal sealed class LinuxAgent : IDisposable
             TestUpdateUrl: _updater.TestUpdateAvailable ? _updater.TestUpdateUrl : string.Empty,
             UpdateSources: updateSources,
             UpdateSource: updateSource,
-            UpdateSourceError: _updater.Fault.Text,
-            UpdateSourceErrorSince: _updater.Fault.Since,
+            UpdateSourceError: updateFault.Text,
+            UpdateSourceErrorSince: updateFault.Since,
             ProxyEnabled: _proxyOptions.Enabled,
             ProxySocksPort: _proxyOptions.SocksPort,
             ProxyHttpPort: _proxyOptions.HttpPort,
@@ -2727,7 +2727,7 @@ internal sealed class LinuxAgent : IDisposable
                 }
 
                 // Another source or channel is read at once, so the window shows what it offers.
-                _ = Task.Run(() => _updater.CheckAsync(true, CancellationToken.None), CancellationToken.None);
+                _updater.Recheck();
                 break;
             default:
                 await _store.SetSettingAsync(args[0], args[1], ct).ConfigureAwait(false);
@@ -2741,11 +2741,11 @@ internal sealed class LinuxAgent : IDisposable
     // The servers of the configs that hand out the releases.
     private async Task<IReadOnlyList<UpdateServer>> UpdateServersAsync(CancellationToken ct)
     {
-        var offers = new List<(string, ServerOffer)>();
+        var offers = new List<(string Config, ServerOffer Offer, string? Text)>();
         foreach (var name in await _store.ListConfigNamesAsync(ct).ConfigureAwait(false))
         {
             var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
-            offers.Add((name, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false)));
+            offers.Add((name, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false), text));
         }
 
         return UpdateSources.Servers(offers);

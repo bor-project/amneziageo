@@ -480,6 +480,16 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Opens the update source settings.
+    /// </summary>
+    public void ShowUpdateSources()
+    {
+        SettingsSection = "connections";
+        SettingsDetailOpen = true;
+        Nav = "settings";
+    }
+
+    /// <summary>
     /// Reopens the view the app was left on before a self-update, from the CurrentView token it handed the
     /// installer. Home is the default, so only a settings token moves anywhere; an unknown section is ignored.
     /// </summary>

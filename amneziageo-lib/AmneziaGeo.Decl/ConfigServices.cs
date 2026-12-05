@@ -87,6 +87,8 @@ public static class ConfigServices
 
     internal static string ProxyList(string? text) => Comment(text, "AmneziaGeo Proxy List");
 
+    internal static string UpdateSourceList(string? text) => Comment(text, "AmneziaGeo Update Sources");
+
     public static string TlsName(string? text) => Comment(text, "AmneziaGeo Services TLS Name");
 
     public static string TlsPin(string? text) => Comment(text, "AmneziaGeo Services TLS Pin");

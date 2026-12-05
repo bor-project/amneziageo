@@ -646,7 +646,7 @@ internal partial class ConnectionsViewModel : ViewModelBase
     {
         for (var i = 0; i < _updateSources.Count; i++)
         {
-            if (string.Equals(_updateSources[i].Key, key, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_updateSources[i].Key, key, StringComparison.Ordinal))
             {
                 return i;
             }

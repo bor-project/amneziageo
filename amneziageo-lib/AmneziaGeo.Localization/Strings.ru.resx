@@ -106,8 +106,17 @@
   <data name="Connections_UpdateSourceDefault" xml:space="preserve">
     <value>По умолчанию</value>
   </data>
-  <data name="Main_UpdateFaultHide" xml:space="preserve">
-    <value>Скрыть</value>
+  <data name="Main_UpdateFaultAll" xml:space="preserve">
+    <value>Все источники...</value>
+  </data>
+  <data name="Main_UpdateFaultMute" xml:space="preserve">
+    <value>Больше не показывать</value>
+  </data>
+  <data name="Main_UpdateFaultTitle" xml:space="preserve">
+    <value>Ошибка источника обновлений</value>
+  </data>
+  <data name="Agent_UpdateSourcesUnavailable" xml:space="preserve">
+    <value>Все источники обновлений недоступны.</value>
   </data>
   <data name="Agent_UpdateSourceUnreachable" xml:space="preserve">
     <value>Сервер обновлений {0} не отвечает</value>

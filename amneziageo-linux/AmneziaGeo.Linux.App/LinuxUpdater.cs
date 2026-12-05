@@ -33,17 +33,16 @@ internal sealed class LinuxUpdater : IDisposable
     private UpdateRoute? _route;
     private UpdateOrigin? _handed;
 
-    // The source and the channel the release on offer came from.
-    private (string Url, string Channel) _offeredBy = (string.Empty, string.Empty);
+    private (string Choice, string Channel, string TestUpdateUrl)? _offeredBy;
     private readonly string _directory = Path.Combine(AgentPaths.Root, "updates");
     private readonly Lock _gate = new();
+    private readonly UpdateCheckQueue _checks = new();
 
     // Digest of every package this agent built from a patch, by its path.
     private readonly ConcurrentDictionary<string, string> _built = new(StringComparer.Ordinal);
 
     private IReadOnlyList<PendingAsset> _assets = [];
     private CancellationTokenSource? _download;
-    private string _downloadedVersion = string.Empty;
     private bool _disposed;
     private bool _applying;
     private bool _checking;
@@ -88,12 +87,17 @@ internal sealed class LinuxUpdater : IDisposable
     /// <summary>
     /// What kept the last check of a server from a release.
     /// </summary>
-    public UpdateFault Fault { get; private set; } = UpdateFault.None;
+    private UpdateFault Fault { get; set; } = UpdateFault.None;
 
     /// <summary>
     /// Whether the offered version differs from the installed one.
     /// </summary>
     public bool Available { get; private set; }
+
+    /// <summary>
+    /// Whether the offered release belongs to the selected source.
+    /// </summary>
+    public bool OfferIsCurrent => _offeredBy == (Choice, Channel, TestUpdateUrl);
 
     /// <summary>
     /// Version the release offers.
@@ -245,16 +249,23 @@ internal sealed class LinuxUpdater : IDisposable
     /// <summary>
     /// The sources the list shows and the key of the one a check reads; no list without a baked address.
     /// </summary>
-    public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key) Sources(IReadOnlyList<UpdateServer> servers)
+    public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key, UpdateFault Fault) Sources(IReadOnlyList<UpdateServer> servers)
     {
-        if (Channel == UpdateChannels.Test)
+        var channel = Channel;
+        if (channel == UpdateChannels.Test)
         {
-            return (null, UpdateChannels.Test);
+            var test = TestUpdateFeed.Route(TestUpdateUrl);
+            return (null, test.Key, Fault.For(test, channel));
         }
 
-        return Url.Length == 0
-            ? (null, string.Empty)
-            : (UpdateSources.Entries(Url, Origin, servers), UpdateSources.Pick(Url, Origin, Choice, servers).Key);
+        var url = AgentBuild.UpdateUrl;
+        if (url.Length == 0)
+        {
+            return (null, string.Empty, UpdateFault.None);
+        }
+
+        var route = UpdateSources.Pick(url, Origin, Choice, servers);
+        return (UpdateSources.Entries(url, Origin, servers), route.Key, Fault.For(route, channel));
     }
 
     /// <summary>
@@ -283,7 +294,20 @@ internal sealed class LinuxUpdater : IDisposable
     /// <summary>
     /// Checks the release manifest for a different version and resolves the packages to fetch.
     /// </summary>
-    public async Task<IpcAck> CheckAsync(bool silent, CancellationToken ct)
+    public async Task<IpcAck> CheckAsync(bool silent, CancellationToken ct) =>
+        await _checks.RunAsync(0, () => CheckCoreAsync(silent, ct), ct).ConfigureAwait(false)
+            ?? new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+
+    /// <summary>
+    /// Checks the selected source after the active check.
+    /// </summary>
+    public void Recheck()
+    {
+        var request = _checks.Request();
+        _ = Task.Run(() => _checks.RunAsync(request, () => CheckCoreAsync(true, CancellationToken.None), CancellationToken.None), CancellationToken.None);
+    }
+
+    private async Task<IpcAck> CheckCoreAsync(bool silent, CancellationToken ct)
     {
         if (Url.Length == 0)
         {
@@ -317,7 +341,7 @@ internal sealed class LinuxUpdater : IDisposable
             faulted = !ack.Ok;
             return ack;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log.Failure("update", "the release manifest could not be read", NetworkFailure.Address(_reading), ex);
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateServerUnavailable"));
@@ -356,7 +380,7 @@ internal sealed class LinuxUpdater : IDisposable
                 return new IpcAck(true, IpcMessage.Key("Agent_UpdateDownloadRunning"));
             }
 
-            if (!Available || _assets.Count == 0)
+            if (!Available || !OfferIsCurrent || _assets.Count == 0)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateNothingToDownload"));
             }
@@ -414,7 +438,7 @@ internal sealed class LinuxUpdater : IDisposable
                 return new IpcAck(true, IpcMessage.Key("Agent_UpdateInstallRunning"));
             }
 
-            if (!Downloaded || _assets.Count == 0)
+            if (!Downloaded || !OfferIsCurrent || _assets.Count == 0)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateNothingDownloaded"));
             }
@@ -480,29 +504,90 @@ internal sealed class LinuxUpdater : IDisposable
         return new IpcAck(true, IpcMessage.Key("Agent_UpdateInstallStarted", Version));
     }
 
-    // Reads the manifest and keeps the assets matching this architecture and the installed packages.
     private async Task<IpcAck> ResolveAsync(CancellationToken ct)
     {
+        var selection = (Choice, Channel, TestUpdateUrl);
         var installed = await InstalledPackagesAsync(ct).ConfigureAwait(false);
         if (installed.Count == 0)
         {
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateNotPackaged"));
         }
 
-        var (release, emptyTestCatalog) = await FetchAsync(ct).ConfigureAwait(false);
-        if (emptyTestCatalog)
+        var arch = await ArchitectureAsync(ct).ConfigureAwait(false);
+        var servers = selection.Channel == UpdateChannels.Test ? Array.Empty<UpdateServer>()
+            : await _servers(ct).ConfigureAwait(false);
+        var origin = Origin;
+        var routes = UpdateSources.Candidates(AgentBuild.UpdateUrl, origin, servers, selection.Channel, selection.TestUpdateUrl);
+        var attempt = await UpdateSources.CheckAvailableAsync(
+            routes, selection.Channel,
+            (route, token) => ReadReleaseAsync(route, selection.Channel, arch, installed, token),
+            offer => offer.Assets.Count > 0 ? offer.Release.Manifest.Version ?? string.Empty : string.Empty,
+            LogSourceFailure, ct).ConfigureAwait(false);
+        if (selection != (Choice, Channel, TestUpdateUrl))
+        {
+            return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
+        }
+
+        if (!attempt.Succeeded)
+        {
+            var selected = selection.Channel == UpdateChannels.Test
+                ? TestUpdateFeed.Route(selection.TestUpdateUrl)
+                : UpdateSources.Pick(AgentBuild.UpdateUrl, origin, selection.Choice, servers);
+            var text = routes.Count > 1
+                ? IpcMessage.Key("Agent_UpdateSourcesUnavailable")
+                : SourceFailureText(attempt.Route, attempt.Error);
+            Fault = UpdateSources.Next(Fault, text, DateTimeOffset.UtcNow, selected, selection.Channel);
+            if (!OfferIsCurrent || _route is null || !routes.Contains(_route))
+            {
+                ClearOffer();
+            }
+
+            return new IpcAck(false, text);
+        }
+
+        Fault = UpdateFault.None;
+        if (attempt.Offer is not { } found)
         {
             ClearOffer();
             DropDownloads();
             return new IpcAck(true, IpcMessage.Key("Agent_NoUpdates"));
         }
 
-        if (release is null)
+        var version = found.Release.Manifest.Version ?? string.Empty;
+        var assets = found.Assets;
+        var changed = _route != attempt.Route || !string.Equals(version, Version, StringComparison.Ordinal)
+            || !_assets.Select(asset => (asset.Name, asset.Sha256)).SequenceEqual(assets.Select(asset => (asset.Name, asset.Sha256)));
+        if ((Downloaded || _assets.Count > 0) && changed)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
+            DropDownloads();
         }
 
-        var arch = await ArchitectureAsync(ct).ConfigureAwait(false);
+        Version = version;
+        _route = attempt.Route;
+        _files = UpdateSources.Pinned(_route.Pin) ?? _http;
+        _offeredBy = selection;
+        Description = found.Release.Manifest.Description ?? string.Empty;
+        Available = UpdateFeed.IsUpdate(Version, AgentBuild.Version);
+        SetupUrl = assets[0].Url;
+        Sha256 = assets[0].Sha256;
+        _assets = assets;
+        _log.Info("update", $"{Version} published for {arch}: {string.Join(", ", assets.Select(a => a.Package))} (installed {AgentBuild.Version})");
+        return Available
+            ? new IpcAck(true, IpcMessage.Key("Agent_UpdateAvailable", Version))
+            : new IpcAck(true, IpcMessage.Key("Agent_UpToDate"));
+    }
+
+    private sealed record ResolvedRelease(UpdateRelease Release, IReadOnlyList<PendingAsset> Assets);
+
+    private async Task<ResolvedRelease?> ReadReleaseAsync(
+        UpdateRoute route, string channel, string arch, IReadOnlyList<string> installed, CancellationToken ct)
+    {
+        var release = await UpdateSources.FetchAsync(_http, route, channel, url => _reading = url, ct).ConfigureAwait(false);
+        if (release is null)
+        {
+            return null;
+        }
+
         var published = UpdateFeed.AssetsFor(release.Manifest, Platform, arch);
         var assets = new List<PendingAsset>();
         foreach (var package in installed)
@@ -510,7 +595,7 @@ internal sealed class LinuxUpdater : IDisposable
             var asset = published.FirstOrDefault(a => string.Equals(a.Variant, package, StringComparison.Ordinal));
             if (asset?.Name is not { Length: > 0 } name)
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateNoPackageForArch", package, arch));
+                return new ResolvedRelease(release, []);
             }
 
             assets.Add(new PendingAsset(
@@ -519,79 +604,16 @@ internal sealed class LinuxUpdater : IDisposable
                 new Uri(release.BaseUrl, name).ToString(),
                 asset.Sha256 ?? string.Empty,
                 Path.Combine(_directory, name),
-                UpdateSources.Fitting(asset, _route!)!));
+                UpdateSources.Fitting(asset, route)!));
         }
 
-        Version = release.Manifest.Version ?? string.Empty;
-        _files = UpdateSources.Pinned(_route!.Pin) ?? _http;
-        _offeredBy = (_route.Url, Channel);
-        Description = release.Manifest.Description ?? string.Empty;
-        Available = UpdateFeed.IsUpdate(Version, AgentBuild.Version);
-        SetupUrl = assets[0].Url;
-        Sha256 = assets[0].Sha256;
-
-        // A newly offered version invalidates what was downloaded for the previous one.
-        if (Downloaded && !string.Equals(Version, _downloadedVersion, StringComparison.Ordinal))
-        {
-            DropDownloads();
-        }
-
-        _assets = assets;
-        _log.Info("update", $"{Version} published for {arch}: {string.Join(", ", assets.Select(a => a.Package))} (installed {AgentBuild.Version})");
-        return Available
-            ? new IpcAck(true, IpcMessage.Key("Agent_UpdateAvailable", Version))
-            : new IpcAck(true, IpcMessage.Key("Agent_UpToDate"));
-    }
-
-    // The release the picked source offers on the channel; what kept a server from one is kept for the window.
-    private async Task<(UpdateRelease? Release, bool EmptyTestCatalog)> FetchAsync(CancellationToken ct)
-    {
-        var channel = Channel;
-        var route = channel == UpdateChannels.Test
-            ? TestUpdateFeed.Route(TestUpdateUrl)
-            : UpdateSources.Pick(AgentBuild.UpdateUrl, Origin, Choice, await _servers(ct).ConfigureAwait(false));
-        _route = route;
-        var release = default(UpdateRelease);
-        try
-        {
-            release = await UpdateSources.FetchAsync(_http, route, channel, url => _reading = url, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            NoteFault(route, false, ex);
-            ForgetForeign(route);
-            throw;
-        }
-
-        if (channel != Channel || (channel == UpdateChannels.Test && route.Url != TestUpdateFeed.Route(TestUpdateUrl).Url))
-        {
-            ForgetForeign(route with { Url = string.Empty });
-            return (null, false);
-        }
-
-        NoteFault(route, release is not null, null);
-        var emptyTestCatalog = release is null && channel == UpdateChannels.Test;
-        if (release is null && !emptyTestCatalog)
-        {
-            ForgetForeign(route);
-        }
-
-        return (release, emptyTestCatalog);
-    }
-
-    // A check that found nothing keeps the offer only when it came from the same source on the same channel.
-    private void ForgetForeign(UpdateRoute route)
-    {
-        if (Version.Length == 0 || (string.Equals(_offeredBy.Url, route.Url, StringComparison.OrdinalIgnoreCase) && _offeredBy.Channel == Channel))
-        {
-            return;
-        }
-
-        ClearOffer();
+        return new ResolvedRelease(release, assets);
     }
 
     private void ClearOffer()
     {
+        _offeredBy = null;
+        _route = null;
         Available = false;
         Version = string.Empty;
         Description = string.Empty;
@@ -600,12 +622,21 @@ internal sealed class LinuxUpdater : IDisposable
         _assets = [];
     }
 
-    // Keeps what kept the check of a server from a release; a new failure starts the mark of the window again.
-    private void NoteFault(UpdateRoute route, bool found, Exception? error)
+    private void LogSourceFailure(UpdateRoute route, Exception? error)
     {
-        var key = UpdateSources.FaultKey(route, found, error);
-        var text = key.Length == 0 ? string.Empty : IpcMessage.Key(key, key == UpdateSources.GoneKey ? route.Gone : route.Host);
-        Fault = UpdateSources.Next(Fault, text, DateTimeOffset.UtcNow);
+        if (error is null)
+        {
+            _log.Warn("update", $"the update source {route.Host}: {UpdateSources.FaultKey(route, false, null)}");
+            return;
+        }
+
+        _log.Failure("update", "the release manifest could not be read", NetworkFailure.Address(_reading), error);
+    }
+
+    private static string SourceFailureText(UpdateRoute route, Exception? error)
+    {
+        var key = UpdateSources.FaultKey(route, false, error);
+        return IpcMessage.Key(key, key == UpdateSources.GoneKey ? route.Gone : route.Host);
     }
 
     // Records where the installed packages came from and the source that handed the last ones to apt.
@@ -643,7 +674,6 @@ internal sealed class LinuxUpdater : IDisposable
 
             Downloaded = true;
             Percent = 100;
-            _downloadedVersion = version;
             SetupPath = assets[0].Path;
             _log.Info("update", $"downloaded {version}: {string.Join(", ", assets.Select(a => a.Name))}");
         }
@@ -858,7 +888,6 @@ internal sealed class LinuxUpdater : IDisposable
         Downloaded = false;
         Percent = 0;
         SetupPath = string.Empty;
-        _downloadedVersion = string.Empty;
         _built.Clear();
         Sweep([]);
     }

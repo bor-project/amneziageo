@@ -1791,7 +1791,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var proxy = VpnBridge.ReadProxyState();
         var reach = ProxyReach(_proxyOptions.Enabled);
         LogProxyOffer(proxy.Running, reach);
-        var (updateSources, updateSource) = _updater.Sources();
+        var (updateSources, updateSource, updateFault) = _updater.Sources();
 
         Latest = new StatusSnapshot(
             AgentVersion: AppVersion,
@@ -1821,7 +1821,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             SubscriptionAutoRefresh: _subscriptionAutoRefresh,
             SubscriptionRefreshIntervalHours: _subscriptionIntervalHours,
             UpdateUrl: _updater.Url,
-            UpdateAvailable: _updater.Available,
+            UpdateAvailable: _updater.Available && _updater.OfferIsCurrent,
             UpdateVersion: _updater.Version,
             UpdateSetupUrl: _updater.SetupUrl,
             UpdateDescription: _updater.Description,
@@ -1832,12 +1832,12 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             TestUpdateUrl: _updater.TestUpdateAvailable ? _updater.TestUpdateUrl : string.Empty,
             UpdateSources: updateSources,
             UpdateSource: updateSource,
-            UpdateSourceError: _updater.Fault.Text,
-            UpdateSourceErrorSince: _updater.Fault.Since,
+            UpdateSourceError: updateFault.Text,
+            UpdateSourceErrorSince: updateFault.Since,
             UpdateSetupSha256: _updater.Sha256,
             UpdateSetupPath: _updater.SetupPath,
             UpdateDownloading: _updater.Downloading,
-            UpdateDownloaded: _updater.Downloaded,
+            UpdateDownloaded: _updater.Downloaded && _updater.OfferIsCurrent,
             UpdateDownloadPercent: _updater.Percent,
             UpdateDownloadFailed: _updater.Failed,
             UpdateCancelRequested: _updater.CancelRequested,
@@ -3458,14 +3458,15 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private IReadOnlyList<UpdateServer> UpdateServers()
     {
         var offered = _offered;
-        return UpdateSources.Servers(OrderedNames().Where(offered.ContainsKey).Select(name => (name, offered[name])));
+        return UpdateSources.Servers(OrderedNames().Select(name =>
+            (name, offered.GetValueOrDefault(name, ServerOffer.None), _configs.GetValueOrDefault(name))));
     }
 
     // Reads another source or channel at once, so the window shows what it offers.
     private void RecheckUpdate()
     {
         PushSnapshot();
-        _ = Task.Run(() => _updater.CheckAsync(true, CancellationToken.None), CancellationToken.None);
+        _updater.Recheck();
     }
 
     // Reads what the servers of the configurations offer, as last kept.

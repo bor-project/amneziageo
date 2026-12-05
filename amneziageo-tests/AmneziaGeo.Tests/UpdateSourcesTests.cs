@@ -72,6 +72,105 @@ public sealed class UpdateSourcesTests
     }
 
     [Fact]
+    public void TheCycleStartsAtTheOriginAndFollowsTheConfiguredOrder()
+    {
+        var origin = new UpdateOrigin(Work, HomePin, "1.11.0.904");
+        var first = Server(Home, true);
+        var routes = UpdateSources.Candidates(Baked, origin, [first, Server(Work, false), first], UpdateChannels.Stable, "");
+
+        Assert.Equal([UpdateSources.OriginKey, Home], routes.Select(route => route.Key));
+        Assert.Equal(Work, routes[0].Url);
+        Assert.Equal(WorkPin, routes[0].Pin);
+        Assert.True(routes[0].Origin);
+        Assert.Equal(HomePin, routes[1].Pin);
+        Assert.False(routes[1].Origin);
+    }
+
+    [Fact]
+    public void TheTestChannelOnlyChecksItsOwnIndex()
+    {
+        const string testUrl = "https://updates.example.org/test/";
+        var routes = UpdateSources.Candidates(Baked, UpdateOrigin.Baked, [Server(Home, true)], UpdateChannels.Test, testUrl);
+
+        Assert.Equal(TestUpdateFeed.Route(testUrl), Assert.Single(routes));
+    }
+
+    [Theory]
+    [InlineData("1.11.4.2", "1.11.4.3", 2)]
+    [InlineData("1.11.4.3", "1.11.4.3", 1)]
+    [InlineData("1.11.4.3", "1.11.4.2", 1)]
+    public async Task TheNewestCompatibleVersionWinsInSourceOrder(string second, string third, int winner)
+    {
+        var routes = UpdateSources.Candidates(Baked, UpdateOrigin.Baked, [Server(Home, false), Server(Work, false)], UpdateChannels.Stable, "");
+        var visited = new List<string>();
+        var failures = new List<(UpdateRoute Route, Exception? Error)>();
+        var failure = new HttpRequestException("cannot connect");
+
+        var result = await UpdateSources.CheckAvailableAsync<string>(routes, UpdateChannels.Stable, (route, _) =>
+        {
+            visited.Add(route.Key);
+
+            return route.Origin ? Task.FromException<string?>(failure) : Task.FromResult<string?>(route.Key == Home ? second : third);
+        }, value => value, (route, error) => failures.Add((route, error)), CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal([UpdateSources.OriginKey, Home, Work], visited);
+        Assert.Equal((routes[0], failure), Assert.Single(failures));
+        Assert.Equal(new UpdateAttempt<string>(routes[winner], winner == 1 ? second : third, true, null), result);
+    }
+
+    [Theory]
+    [InlineData(UpdateChannels.Stable)]
+    [InlineData(UpdateChannels.Test)]
+    public async Task EmptyCataloguesAndIncompatibleManifestsAnswerTheCheck(string channel)
+    {
+        var routes = UpdateSources.Candidates(Baked, UpdateOrigin.Baked, [Server(Home, false)], channel, "");
+        var visited = new List<UpdateRoute>();
+
+        var result = await UpdateSources.CheckAvailableAsync<string>(routes, channel, (route, _) =>
+        {
+            visited.Add(route);
+            return Task.FromResult<string?>(route.Server && route.Key != UpdateChannels.Test ? "incompatible" : null);
+        }, _ => string.Empty, (_, _) => throw new InvalidOperationException("the source answered"), CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(routes, visited);
+        Assert.Equal(new UpdateAttempt<string>(routes[0], null, true, null), result);
+    }
+
+    [Fact]
+    public async Task TheExhaustedCycleReturnsTheFirstFailure()
+    {
+        var routes = UpdateSources.Candidates(Baked, UpdateOrigin.Baked, [Server(Home, false)], UpdateChannels.Stable, "");
+        var firstError = new HttpRequestException("cannot connect");
+        var failures = new List<(UpdateRoute Route, Exception? Error)>();
+
+        var result = await UpdateSources.CheckAvailableAsync<string>(
+            routes, UpdateChannels.Stable,
+            (route, _) => route.Origin ? Task.FromException<string?>(firstError) : Task.FromResult<string?>(null),
+            value => value, (route, error) => failures.Add((route, error)), CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal([(routes[0], firstError), (routes[1], null)], failures);
+        Assert.Equal(new UpdateAttempt<string>(routes[0], null, false, firstError), result);
+    }
+
+    [Fact]
+    public async Task CancellingACheckStopsTheCycleWithoutReportingFailure()
+    {
+        var routes = UpdateSources.Candidates(Baked, UpdateOrigin.Baked, [Server(Home, false)], UpdateChannels.Stable, "");
+        using var stopped = new CancellationTokenSource();
+        var visited = new List<UpdateRoute>();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => UpdateSources.CheckAvailableAsync<string>(
+            routes, UpdateChannels.Stable, (route, token) =>
+            {
+                visited.Add(route);
+                stopped.Cancel();
+                return Task.FromCanceled<string?>(token);
+            }, value => value, (_, _) => throw new InvalidOperationException("the check was cancelled"), stopped.Token)).ConfigureAwait(false);
+
+        Assert.Equal(routes[0], Assert.Single(visited));
+    }
+
+    [Fact]
     public void APickByHand_WinsOverTheServerThatAsks()
     {
         var servers = new[] { Server(Home, false), Server(Work, true) };
@@ -165,6 +264,25 @@ public sealed class UpdateSourcesTests
     }
 
     [Fact]
+    public async Task ASourceChangeRechecksWhenTheActiveCheckFinishes()
+    {
+        var queue = new UpdateCheckQueue();
+        var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = queue.RunAsync(0, () => pending.Task, CancellationToken.None);
+        var earlier = queue.RunAsync(queue.Request(), () => Task.FromResult("earlier source"), CancellationToken.None);
+        var chosen = queue.RunAsync(queue.Request(), () => Task.FromResult("selected source"), CancellationToken.None);
+
+        Assert.False(chosen.IsCompleted);
+        Assert.Null(await queue.RunAsync(0, () => Task.FromResult("another manual check"), CancellationToken.None).ConfigureAwait(false));
+
+        pending.SetResult("first source");
+
+        Assert.Equal("first source", await active.ConfigureAwait(false));
+        Assert.Null(await earlier.ConfigureAwait(false));
+        Assert.Equal("selected source", await chosen.ConfigureAwait(false));
+    }
+
+    [Fact]
     public void TheFault_SaysWhyAServerGaveNoRelease()
     {
         var server = new UpdateRoute(Home, Home, HomePin, true, false, string.Empty);
@@ -180,7 +298,9 @@ public sealed class UpdateSourcesTests
         Assert.Equal(UpdateSources.UnreachableKey, UpdateSources.FaultKey(server, false, new HttpRequestException(HttpRequestError.ConnectionError)));
         Assert.Equal(UpdateSources.UnreachableKey, UpdateSources.FaultKey(server, false, new TaskCanceledException()));
         Assert.Equal(string.Empty, UpdateSources.FaultKey(server, true, null));
-        Assert.Equal(string.Empty, UpdateSources.FaultKey(project, false, new HttpRequestException(HttpRequestError.ConnectionError)));
+        Assert.Equal(UpdateSources.UnreachableKey, UpdateSources.FaultKey(project, false, new HttpRequestException(HttpRequestError.ConnectionError)));
+        Assert.Equal(string.Empty, UpdateSources.FaultKey(project, false, null));
+        Assert.Equal(string.Empty, UpdateSources.FaultKey(TestUpdateFeed.Route(), false, null));
     }
 
     [Fact]

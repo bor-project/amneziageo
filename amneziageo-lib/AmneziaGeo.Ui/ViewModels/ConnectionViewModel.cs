@@ -507,7 +507,10 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public IBrush LinkChurnBrush => _orange;
 
-    // Whether the resolver this machine sends its lookups to stopped answering.
+    private string? _dnsFailureReason;
+    private string? _dnsConflictProcess;
+
+    // Whether the system probe failed to reach the name proxy.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowNamesUnrouted))]
     [NotifyPropertyChangedFor(nameof(ConnectStatusBrush))]
@@ -520,9 +523,17 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool ShowNamesUnrouted => ConnState == 2 && NamesUnrouted;
 
     /// <summary>
-    /// Warning that another program resolves site addresses.
+    /// Describes the DNS check failure.
     /// </summary>
-    public string NamesUnroutedText => Loc.Instance.Get("Main_NamesUnrouted");
+    public string NamesUnroutedText => _dnsFailureReason switch
+    {
+        "port-in-use" when !string.IsNullOrWhiteSpace(_dnsConflictProcess) =>
+            Loc.Instance.Get("Main_DnsPortInUseBy", _dnsConflictProcess),
+        "port-in-use" => Loc.Instance.Get("Main_DnsPortInUse"),
+        "proxy-no-response" => Loc.Instance.Get("Main_DnsProxyNoResponse"),
+        "system-resolver" => Loc.Instance.Get("Main_DnsSystemResolver"),
+        _ => Loc.Instance.Get("Main_NamesUnrouted"),
+    };
 
     /// <summary>
     /// Colour of the silent-resolver warning.
@@ -666,7 +677,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         ConnectFailed = false;
         DisconnectFailed = false;
         TakeoverPending = false;
-        NamesUnrouted = false;
+        ApplyDnsWarning(null);
     }
 
     /// <summary>
@@ -686,7 +697,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         BoundStatus = snapshot.BoundStatus;
         RetryAttempt = snapshot.RetryAttempt;
         RestartPending = snapshot.RestartRequired;
-        NamesUnrouted = snapshot.DnsUnreachable;
+        ApplyDnsWarning(snapshot);
         ApplyUpdateFault(snapshot);
         if (!ToggleInFlight && KnowsAsked(snapshot.Active))
         {
@@ -815,6 +826,20 @@ internal partial class ConnectionViewModel : ViewModelBase
             _prefs.LastConfig = current.Name;
             _prefs.Save();
         }
+    }
+
+    private void ApplyDnsWarning(StatusSnapshot? snapshot)
+    {
+        var reason = snapshot?.DnsFailureReason;
+        var process = snapshot?.DnsConflictProcess;
+        if (_dnsFailureReason != reason || _dnsConflictProcess != process)
+        {
+            _dnsFailureReason = reason;
+            _dnsConflictProcess = process;
+            OnPropertyChanged(nameof(NamesUnroutedText));
+        }
+
+        NamesUnrouted = snapshot?.DnsUnreachable == true;
     }
 
     // Re-raise everything the silent-server verdict feeds.

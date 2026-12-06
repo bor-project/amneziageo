@@ -998,7 +998,7 @@ internal sealed class TunnelRunner(
         {
             // Loopback :53 busy - fall back to direct resolvers.
             redirectServers = configDns.Count > 0 ? configDns : upstream;
-            logger.LogWarning("port 53 on this machine is taken by another program, so names cannot be handled here; the resolvers are used directly and rules by domain name will not apply - only rules by address will");
+            logger.LogWarning("the local IPv4 DNS listener is unavailable; the resolvers are used directly and rules by address remain active");
         }
 
         logger.LogDebug("{Name}: name handling {State}, domain tracking {Tracker} [{Elapsed} ms in]",
@@ -1486,6 +1486,7 @@ internal sealed class TunnelRunner(
             return proxy;
         }
 
+        session.SetDnsListener(proxy.Listener);
         if (proxy.BoundV4 is null)
         {
             return null;
@@ -1862,7 +1863,7 @@ internal sealed class TunnelRunner(
                         learning ??= StartLearning(name, learner, ct);
                         if (await DnsHealthProbe.AnswersAsync(proxyAddress, DnsProbeTimeoutMs, ct).ConfigureAwait(false))
                         {
-                            logger.LogWarning("{Name}: the system's lookups to the name proxy on {Address} stopped getting answers while it still answers this program, so another program filters them (a corporate VPN, for example); the adapters got their own resolvers back, and until the lookups get through again rules by domain follow the answers Windows reports", name, proxyAddress);
+                            logger.LogWarning("{Name}: the system's lookups to the name proxy on {Address} stopped getting answers while a local UDP query still succeeds; the adapters got their own resolvers back, and until the lookups get through again rules by domain follow the answers Windows reports", name, proxyAddress);
                         }
                         else
                         {
@@ -1874,7 +1875,7 @@ internal sealed class TunnelRunner(
                         learning ??= StartLearning(name, learner, ct);
                         if (await DnsHealthProbe.AnswersAsync(proxyAddress, DnsProbeTimeoutMs, ct).ConfigureAwait(false))
                         {
-                            logger.LogWarning("{Name}: the system's lookups to the name proxy on {Address} get no answer while it answers this program, so another program filters them (a corporate VPN, for example); the adapters keep their own resolvers and rules by domain follow the answers Windows reports", name, proxyAddress);
+                            logger.LogWarning("{Name}: the system's lookups to the name proxy on {Address} get no answer while a local UDP query still succeeds; the adapters keep their own resolvers and rules by domain follow the answers Windows reports", name, proxyAddress);
                         }
                         else
                         {
@@ -2151,6 +2152,12 @@ internal sealed class TunnelRunner(
         if (op == RuntimeSnapshotPipe.OpSessions)
         {
             return inspector.Sessions().ToPayload();
+        }
+
+        if (op == RuntimeSnapshotPipe.OpDnsListener)
+        {
+            return System.Text.Json.JsonSerializer.Serialize(session.DnsListener is { } listener
+                ? listener with { Encrypted = session.SystemNames.Length > 0 } : null);
         }
 
         if (op == RuntimeSnapshotPipe.OpRecent)

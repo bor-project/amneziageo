@@ -2373,7 +2373,19 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
     <value>tunnel packet loss: no data yet</value>
   </data>
   <data name="Main_NamesUnrouted" xml:space="preserve">
-    <value>another program resolves site addresses, sites may take longer to open</value>
+    <value>Could not verify AmneziaGeo DNS. See the log for details.</value>
+  </data>
+  <data name="Main_DnsPortInUse" xml:space="preserve">
+    <value>Local DNS port 53 is in use. See the log for details.</value>
+  </data>
+  <data name="Main_DnsPortInUseBy" xml:space="preserve">
+    <value>Local DNS port 53 is in use by {0}. See the log for details.</value>
+  </data>
+  <data name="Main_DnsProxyNoResponse" xml:space="preserve">
+    <value>The local DNS proxy did not answer the check. See the log for details.</value>
+  </data>
+  <data name="Main_DnsSystemResolver" xml:space="preserve">
+    <value>Windows could not resolve the test name through AmneziaGeo DNS. See the log for details.</value>
   </data>
   <data name="Main_CardActiveFlag" xml:space="preserve">
     <value>Selected</value>

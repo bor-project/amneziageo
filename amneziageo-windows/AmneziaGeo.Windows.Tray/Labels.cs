@@ -71,11 +71,26 @@ internal static class Labels
     public static string ConnectionLostInfo { get; private set; } = "Connection lost";
 
     /// <summary>
-    /// «Адреса сайтов определяет другая программа» / "Another program resolves site addresses": warning balloon body when
-    /// names on this machine are resolved past the tunnel's name proxy.
+    /// Describes the DNS check failure.
     /// </summary>
-    public static string NamesUnroutedInfo { get; private set; } =
-        "Another program resolves site addresses, sites may take longer to open";
+    public static string NamesUnroutedInfo(string? reason, string? process) =>
+        (IsRussian(ReadSavedLanguage()), reason) switch
+        {
+            (true, "port-in-use") when !string.IsNullOrWhiteSpace(process) =>
+                $"Локальный порт DNS 53 занят программой {process}. Подробности в журнале.",
+            (true, "port-in-use") => "Локальный порт DNS 53 занят. Подробности в журнале.",
+            (true, "proxy-no-response") => "Локальный DNS-прокси не ответил на проверку. Подробности в журнале.",
+            (true, "system-resolver") =>
+                "Windows не удалось разрешить тестовое имя через DNS AmneziaGeo. Подробности в журнале.",
+            (true, _) => "Не удалось проверить DNS AmneziaGeo. Подробности в журнале.",
+            (false, "port-in-use") when !string.IsNullOrWhiteSpace(process) =>
+                $"Local DNS port 53 is in use by {process}. See the log for details.",
+            (false, "port-in-use") => "Local DNS port 53 is in use. See the log for details.",
+            (false, "proxy-no-response") => "The local DNS proxy did not answer the check. See the log for details.",
+            (false, "system-resolver") =>
+                "Windows could not resolve the test name through AmneziaGeo DNS. See the log for details.",
+            _ => "Could not verify AmneziaGeo DNS. See the log for details.",
+        };
 
     /// <summary>
     /// «Отключение…» / "Disconnecting…": balloon body when the tunnel starts coming down (#12).
@@ -213,7 +228,6 @@ internal static class Labels
             ConnectedInfo = "Подключение установлено";
             ConnectFailedInfo = "Не удалось установить подключение";
             ConnectionLostInfo = "Соединение разорвано";
-            NamesUnroutedInfo = "Адреса сайтов определяет другая программа, сайты могут открываться дольше обычного";
             DisconnectingInfo = "Отключение…";
             DisconnectedInfo = "Отключено";
             DisconnectFailedInfo = "Не удалось завершить отключение";

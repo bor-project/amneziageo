@@ -1,3 +1,6 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -18,6 +21,10 @@ internal sealed class DnsHealthService(
     // Silent answers in a row before the verdict turns; one lost datagram is not a broken resolver.
     private const int Strikes = 2;
 
+    private const int ProbeTimeoutMs = 1800;
+
+    private AgentControl? _holder;
+    private string? _target;
     private int _misses;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -62,46 +69,119 @@ internal sealed class DnsHealthService(
     private async Task CheckOnceAsync(CancellationToken ct)
     {
         var holder = resolver.Current;
-        if (holder is null)
+        var target = holder?.RunningTarget;
+        if (!ReferenceEquals(holder, _holder) || !string.Equals(target, _target, StringComparison.Ordinal))
+        {
+            _holder = holder;
+            _target = target;
+            _misses = 0;
+            await ReportAsync(null, ct).ConfigureAwait(false);
+        }
+
+        if (holder is not { Connected: true } || string.IsNullOrEmpty(target))
         {
             _misses = 0;
-            await ReportAsync(false, ct).ConfigureAwait(false);
+            await ReportAsync(null, ct).ConfigureAwait(false);
             return;
         }
 
-        // Asked the way an application asks, in the agent itself: the resolver a machine uses is chosen per
-        // machine, so this answer is the one every program on it gets.
-        var served = await DnsHealthProbe.SystemAnswersAsync(ct).ConfigureAwait(false);
-        logger.LogDebug("resolver check: names resolve through the tunnel: {Served}, misses {Misses}", served, _misses);
-        if (served)
+        var system = await DnsHealthProbe.CheckSystemAsync(ct, logger).ConfigureAwait(false);
+        if (!Current(holder, target))
         {
-            if (control.DnsUnreachable)
+            return;
+        }
+
+        logger.LogDebug("Windows DNS check: {System}; consecutive failures: {Misses}", system, _misses);
+        if (system.Served)
+        {
+            if (control.DnsFailure is not null)
             {
                 logger.LogInformation("names are resolved through the tunnel again");
             }
 
             _misses = 0;
-            await ReportAsync(false, ct).ConfigureAwait(false);
+            await ReportAsync(null, ct).ConfigureAwait(false);
             return;
         }
 
-        _misses++;
-        if (_misses < Strikes)
+        if (++_misses < Strikes || control.DnsFailure is not null)
         {
             return;
         }
 
-        if (!control.DnsUnreachable)
+        var listener = await RuntimeSnapshotPipe.ReadDnsListenerAsync(target, logger, ct).ConfigureAwait(false);
+        var v4 = IPAddress.TryParse(listener?.Ipv4, out var ipv4) ? ipv4 : null;
+        var v6 = IPAddress.TryParse(listener?.Ipv6, out var ipv6) ? ipv6 : null;
+        var local4 = CheckLocalAsync(v4, ct);
+        var local6 = CheckLocalAsync(v6, ct);
+        var service = listener?.Encrypted == true ? Task.FromResult<DnsHealthResult?>(null) : CheckServiceAsync(v4, ct);
+        await Task.WhenAll(local4, local6, service).ConfigureAwait(false);
+        if (!Current(holder, target))
         {
-            logger.LogWarning("names on this machine are resolved by another program, not through {Tunnel}: rules by domain follow the answers Windows reports, so sites may take longer to open", holder.RunningTarget ?? holder.Target);
+            return;
         }
 
-        await ReportAsync(true, ct).ConfigureAwait(false);
+        var first = await local4.ConfigureAwait(false);
+        var second = await local6.ConfigureAwait(false);
+        var directed = await service.ConfigureAwait(false);
+        var failure = DnsFailure.From(listener, first?.Served == true || second?.Served == true || directed?.Served == true);
+        var (adapters, loopback) = AdapterDns();
+        logger.LogWarning("DNS check failed for {Tunnel}: reason {Reason}; Windows resolver {System}; local IPv4 {Ipv4} result {Local4}; local IPv6 {Ipv6} result {Local6}; directed Windows DNS Client {Service}; local DoH {Encrypted}; conflict owner {Owner}; active adapter DNS servers {Adapters}; observed UDP owners on configured loopback resolvers {Observed}",
+            target, failure.Reason, system, v4, first, v6, second, directed, listener?.Encrypted,
+            failure.Process ?? "(unidentified)", adapters, loopback);
+        await ReportAsync(failure, ct).ConfigureAwait(false);
     }
 
-    private async Task ReportAsync(bool unreachable, CancellationToken ct)
+    private bool Current(AgentControl holder, string target) =>
+        ReferenceEquals(resolver.Current, holder) && holder.Connected
+        && string.Equals(holder.RunningTarget, target, StringComparison.Ordinal);
+
+    private async Task<DnsHealthResult?> CheckLocalAsync(IPAddress? address, CancellationToken ct) =>
+        address is null ? null : await DnsHealthProbe.CheckLocalAsync(address, ProbeTimeoutMs, ct, logger).ConfigureAwait(false);
+
+    private async Task<DnsHealthResult?> CheckServiceAsync(IPAddress? address, CancellationToken ct) =>
+        address is null ? null : await DnsHealthProbe.CheckServiceAsync(address, ProbeTimeoutMs, ct, logger).ConfigureAwait(false);
+
+    private (string Adapters, string Loopback) AdapterDns()
     {
-        if (control.SetDnsUnreachable(unreachable))
+        try
+        {
+            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
+                .Take(16);
+            var adapters = new List<string>();
+            var loopback = new HashSet<IPAddress>();
+            foreach (var adapter in interfaces)
+            {
+                try
+                {
+                    var info = adapter.GetIPProperties();
+                    var servers = info.DnsAddresses.Take(8).ToArray();
+                    loopback.UnionWith(servers.Where(IPAddress.IsLoopback));
+                    adapters.Add($"{adapter.NetworkInterfaceType} #{info.GetIPv4Properties()?.Index}: [{string.Join(", ", servers.Select(server => server.ToString()))}]");
+                }
+                catch (NetworkInformationException ex)
+                {
+                    logger.LogDebug(ex, "DNS settings could not be read for an active adapter");
+                }
+            }
+
+            var owners = loopback.Take(8)
+                .SelectMany(address => DnsPortOwners.Find(new IPEndPoint(address, 53), ProtocolType.Udp, logger))
+                .Distinct().Take(8).Select(owner => owner.Diagnostic).ToArray();
+            return (adapters.Count == 0 ? "(none observed)" : string.Join("; ", adapters),
+                owners.Length == 0 ? "(none observed)" : string.Join(", ", owners));
+        }
+        catch (NetworkInformationException ex)
+        {
+            logger.LogDebug(ex, "active adapter DNS settings could not be read");
+            return ("(unavailable)", "(unavailable)");
+        }
+    }
+
+    private async Task ReportAsync(DnsFailure? failure, CancellationToken ct)
+    {
+        if (control.SetDnsFailure(failure))
         {
             await broker.BroadcastIfChangedAsync(ct).ConfigureAwait(false);
         }

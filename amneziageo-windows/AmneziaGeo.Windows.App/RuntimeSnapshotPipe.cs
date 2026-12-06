@@ -12,6 +12,7 @@ namespace AmneziaGeo.Windows.App;
 internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
+    public const string OpDnsListener = "dns-listener";
     private const int ConnectTimeoutMs = 1500;
     // More than one instance, so a caller never meets the gap between one connection closing and the next opening.
     private const int MaxInstances = 4;
@@ -197,6 +198,31 @@ internal static class RuntimeSnapshotPipe
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
         {
             logger.LogDebug(ex, "startup cancellation did not reach {Tunnel}", tunnel);
+        }
+    }
+
+    public static async Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ConnectTimeoutMs);
+        try
+        {
+            using var client = new NamedPipeClientStream(".", Name(tunnel), PipeDirection.InOut, PipeOptions.Asynchronous);
+            await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
+            await client.WriteAsync(Encoding.UTF8.GetBytes(OpDnsListener + "\n"), deadline.Token).ConfigureAwait(false);
+            await client.FlushAsync(deadline.Token).ConfigureAwait(false);
+            using var reader = new StreamReader(client, Encoding.UTF8);
+            var reply = await reader.ReadToEndAsync(deadline.Token).ConfigureAwait(false);
+            return System.Text.Json.JsonSerializer.Deserialize<DnsListenerStatus>(reply);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            logger.LogDebug(ex, "DNS listener state could not be read for {Tunnel}", tunnel);
+            return null;
         }
     }
 

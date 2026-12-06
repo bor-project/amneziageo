@@ -85,6 +85,38 @@ public sealed class TransportProxyCommandTests : IAsyncLifetime
         Assert.Equal(before, (await _store.GetTransportProxyStateAsync().ConfigureAwait(false)).Revision);
     }
 
+    [Fact]
+    public async Task ReorderingKeepsTheRunningFallbackUntilItIsUnchecked()
+    {
+        var key = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData("running-target"u8));
+        var config = $"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = {key}\nEndpoint = vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0";
+        await _store.SaveConfigAsync("a", config).ConfigureAwait(false);
+        var catalog = TransportProxyCatalog.For(_store);
+        var proxy = new OfferedProxy("draft", "Relay", "websocket", "proxy.example.net", 443, "relay",
+            new OfferedProxyTls("proxy.example.net", ""), new OfferedProxyAuth("bearer", "test-token"), DateTimeOffset.MinValue);
+        var first = await catalog.SaveLocalAsync(null, proxy).ConfigureAwait(false);
+        var second = await catalog.SaveLocalAsync(null, proxy).ConfigureAwait(false);
+        var plan = new ProxyFailoverPlan(true, true, [first, second], [], [first, second]);
+        await catalog.ConfigureFailoverAsync("a", plan).ConfigureAwait(false);
+        var resolved = await catalog.ResolveCandidateAsync("a", second).ConfigureAwait(false);
+        var actual = RunningTransportProxy.From(resolved, config);
+        var changed = new List<string>();
+
+        await SaveAsync(plan with { Order = [second, first] }).ConfigureAwait(false);
+        Assert.Empty(changed);
+
+        await SaveAsync(plan with { Disabled = [second] }).ConfigureAwait(false);
+        Assert.Equal(["a"], changed);
+
+        async Task SaveAsync(ProxyFailoverPlan updated)
+        {
+            var ack = await TransportProxyCommands.TryExecuteAsync(_store, new IpcCommand(IpcContract.OpProxyFailover,
+                ["a", JsonSerializer.Serialize(updated, IpcJson.Options)]), running: ["a"], changed: changed.Add,
+                actual: new Dictionary<string, RunningTransportProxy> { ["a"] = actual }).ConfigureAwait(false);
+            Assert.True(ack!.Ok);
+        }
+    }
+
     private async Task<IpcAck> Execute(string op, params string[] args) =>
         (await TransportProxyCommands.TryExecuteAsync(_store, new IpcCommand(op, args)).ConfigureAwait(false))!;
 }

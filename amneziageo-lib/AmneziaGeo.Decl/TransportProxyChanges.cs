@@ -12,31 +12,33 @@ public sealed class TransportProxyChanges
     private readonly IStateStore _store;
     private readonly IReadOnlyDictionary<string, string> _before;
     private readonly IReadOnlyDictionary<string, RunningTransportProxy>? _actual;
+    private readonly bool _compareSelection;
 
     /// <summary>
     /// ctor
     /// </summary>
     private TransportProxyChanges(IStateStore store, IReadOnlyDictionary<string, string> before,
-        IReadOnlyDictionary<string, RunningTransportProxy>? actual)
+        IReadOnlyDictionary<string, RunningTransportProxy>? actual, bool compareSelection)
     {
         _store = store;
         _before = before;
         _actual = actual;
+        _compareSelection = compareSelection;
     }
 
     /// <summary>
     /// Captures the selected connection parameters.
     /// </summary>
     public static async Task<TransportProxyChanges> CaptureAsync(IStateStore store, IReadOnlyCollection<string> configs,
-        CancellationToken ct = default, IReadOnlyDictionary<string, RunningTransportProxy>? actual = null)
+        CancellationToken ct = default, IReadOnlyDictionary<string, RunningTransportProxy>? actual = null, bool compareSelection = false)
     {
         var before = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var config in configs.Distinct(StringComparer.Ordinal))
         {
-            before[config] = await StampAsync(store, config, ct, actual?.GetValueOrDefault(config)).ConfigureAwait(false);
+            before[config] = await StampAsync(store, config, ct, actual?.GetValueOrDefault(config), compareSelection).ConfigureAwait(false);
         }
 
-        return new TransportProxyChanges(store, before, actual);
+        return new TransportProxyChanges(store, before, actual, compareSelection);
     }
 
     /// <summary>
@@ -47,7 +49,7 @@ public sealed class TransportProxyChanges
         var changed = new List<string>();
         foreach (var pair in _before)
         {
-            if (pair.Value != await StampAsync(_store, pair.Key, ct, _actual?.GetValueOrDefault(pair.Key)).ConfigureAwait(false))
+            if (pair.Value != await StampAsync(_store, pair.Key, ct, _actual?.GetValueOrDefault(pair.Key), _compareSelection).ConfigureAwait(false))
             {
                 changed.Add(pair.Key);
             }
@@ -61,12 +63,21 @@ public sealed class TransportProxyChanges
     /// </summary>
     public static bool SameDefinition(OfferedProxy first, OfferedProxy second) => Definition(first) == Definition(second);
 
-    private static async Task<string> StampAsync(IStateStore store, string config, CancellationToken ct, RunningTransportProxy? actual)
+    private static async Task<string> StampAsync(IStateStore store, string config, CancellationToken ct,
+        RunningTransportProxy? actual, bool compareSelection)
     {
         var catalog = TransportProxyCatalog.For(store);
         var selection = default(TransportProxySelection);
         try
         {
+            if (compareSelection && actual is not null)
+            {
+                var plan = await catalog.FailoverPlanAsync(config, ct).ConfigureAwait(false);
+                var enabled = plan.Order.Where(reference => !plan.Disabled.Contains(reference));
+                var matches = actual.Reference is { } running ? enabled.Contains(running) : !enabled.Any();
+                return matches ? "accepted" : "excluded";
+            }
+
             selection = actual is null ? await catalog.SelectionAsync(config, ct).ConfigureAwait(false)
                 : new TransportProxySelection(config, actual.Reference);
             var resolved = actual is null ? await catalog.ResolveAsync(config, ct).ConfigureAwait(false)

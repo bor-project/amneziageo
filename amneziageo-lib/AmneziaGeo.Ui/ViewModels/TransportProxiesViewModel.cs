@@ -325,9 +325,14 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                 : null;
             _unavailableProxies = summaries.Where(one => one.Reference != used?.Reference && context.AllowsProxy(one)
                 && _scopedProbes.TryGetValue(one.Reference, out var probe) && !TransportProxyWords.Verified(probe.Result)).ToArray();
-            summaries = summaries.Where(one => one.Reference == used?.Reference || IsVerifiedFor(one, context))
-                .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context) : one).ToArray();
-            if (used is null && _usedProxyReference is { } missing)
+            var selected = context.EnabledProxyReferences.ToHashSet();
+            summaries = summaries.Where(one => one.Reference == used?.Reference || selected.Contains(one.Reference) || IsVerifiedFor(one, context))
+                .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context)
+                    : selected.Contains(one.Reference) && !IsVerifiedFor(one, context) ? one with { Fault = string.Empty } : one).ToArray();
+            var presentReferences = summaries.Select(one => one.Reference).ToHashSet();
+            summaries = [.. summaries, .. selected.Except(presentReferences).Select(one =>
+                MissingProxy(one, one == used?.Reference ? context.RunningProxy?.Front : null))];
+            if (used is null && _usedProxyReference is { } missing && !selected.Contains(missing))
             {
                 summaries = [.. summaries, MissingProxy(missing, context.RunningProxy?.Front)];
             }
@@ -338,6 +343,14 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             var positions = _prefs.ProxyCardOrder.Select((reference, index) => (reference, index))
                 .ToDictionary(item => item.reference, item => item.index);
             summaries = summaries.OrderBy(summary => positions.GetValueOrDefault(summary.Reference, int.MaxValue)).ToArray();
+        }
+
+        if (_configContext is { ProxyListOrder.Count: > 0 } orderedContext)
+        {
+            var byReference = summaries.ToDictionary(summary => summary.Reference);
+            var ordered = new Queue<TransportProxySummary>(orderedContext.ProxyListOrder.Where(byReference.ContainsKey).Select(reference => byReference[reference]));
+            var orderedReferences = ordered.Select(summary => summary.Reference).ToHashSet();
+            summaries = summaries.Select(summary => orderedReferences.Contains(summary.Reference) ? ordered.Dequeue() : summary).ToArray();
         }
 
         var present = summaries.Select(one => one.Reference).ToHashSet();
@@ -413,9 +426,20 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void ApplyOrder()
+    private async Task ApplyOrder()
     {
         var visible = Items.Select(item => item.Reference).ToArray();
+        if (_configContext is { } context)
+        {
+            await context.SetProxyListOrderAsync(Items.Where(row => row.IsSelected || IsVerifiedFor(row.Summary, context))
+                .Select(row => row.Reference).ToArray());
+            if (_configContext == context)
+            {
+                ApplyRows(_catalogue.Select(WithScopedProbe).ToArray());
+            }
+            return;
+        }
+
         var included = visible.ToHashSet();
         var ordered = new Queue<ProxyReference>(visible);
         _prefs.ProxyCardOrder = _prefs.ProxyCardOrder.Concat(visible).Distinct()
@@ -708,13 +732,14 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         {
             CatalogueError = _configContext?.StatusMessage ?? string.Empty;
         }
-        if (e.PropertyName is nameof(ConfigTransportViewModel.SelectedProxyChoice) or nameof(ConfigTransportViewModel.SelectedProxyEnabled))
-        {
-            RefreshSelection();
-        }
-        if (e.PropertyName == nameof(ConfigTransportViewModel.UsedProxyReference) && _usedProxyReference != _configContext?.UsedProxyReference)
+        if (e.PropertyName == nameof(ConfigTransportViewModel.ProxyListOrder)
+            || e.PropertyName == nameof(ConfigTransportViewModel.UsedProxyReference) && _usedProxyReference != _configContext?.UsedProxyReference)
         {
             ApplyRows(_catalogue.Select(WithScopedProbe).ToArray());
+        }
+        else if (e.PropertyName is nameof(ConfigTransportViewModel.SelectedProxyChoice) or nameof(ConfigTransportViewModel.EnabledProxyReferences))
+        {
+            RefreshSelection();
         }
         if (_configContext is { } context && _targetIdentity != context.ProxyTargetIdentity)
         {
@@ -725,19 +750,13 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         }
     }
 
-    private void SelectProxy(TransportProxyItemViewModel item, bool enabled)
+    private void SelectProxy(TransportProxyItemViewModel item, bool enabled) => _ = SetProxySelectedAsync(item, enabled);
+
+    internal async Task SetProxySelectedAsync(TransportProxyItemViewModel item, bool enabled)
     {
-        if (_configContext is { } context && Items.Contains(item))
+        if (_configContext is { } context && Items.Contains(item) && (!enabled || IsVerifiedFor(item.Summary, context)))
         {
-            if (!enabled && context.SelectedProxyChoice?.Reference == item.Reference)
-            {
-                context.SelectFromPicker(item.Summary, false);
-            }
-            else if (enabled && IsVerifiedFor(item.Summary, context))
-            {
-                context.SelectFromPicker(item.Summary, true);
-                context.ApplySelectedProxyCheck(item.Summary, _scopedProbes[item.Reference].Result);
-            }
+            await context.SetProxyListSelectionAsync(item.Reference, enabled, Items.Select(row => row.Reference).ToArray());
         }
 
         RefreshSelection();
@@ -747,7 +766,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     {
         foreach (var row in Items)
         {
-            row.ApplySelection(_configContext?.SelectedProxyChoice?.Reference, true,
+            row.ApplySelection(_configContext?.IsProxySelected(row.Reference) == true,
                 _configContext is { } context && IsVerifiedFor(row.Summary, context));
         }
     }

@@ -78,7 +78,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     private readonly SqliteStateStore _store;
     private IReadOnlyList<TransportProxySummary> _transportProxies = [];
-    private IReadOnlyDictionary<string, TransportProxySelection> _transportSelections = new Dictionary<string, TransportProxySelection>();
+    private IReadOnlyDictionary<string, (TransportProxySelection Selection, ProxyFailoverPlan Plan)> _transportSelections =
+        new Dictionary<string, (TransportProxySelection, ProxyFailoverPlan)>();
     private readonly SemaphoreSlim _transportRefreshGate = new(1, 1);
     private readonly GeoConfigurator _geo;
     private readonly GeoFileUpdater _geoUpdater;
@@ -457,7 +458,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             await RefreshTransportProxiesAsync().ConfigureAwait(false);
             if (proxyAck.Ok && command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2)
             {
-                if (_boundTarget == command.Args[0] && VpnBridge.ReadRequest() is { ProxyCandidates: null })
+                if (_boundTarget == command.Args[0] && VpnBridge.ReadRequest() is { ProxyCandidates: null }
+                    && await TransportProxyCatalog.For(_store).FailoverAsync(command.Args[0]).ConfigureAwait(false) is not null)
                 {
                     RequireRestart();
                 }
@@ -1536,7 +1538,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 if (_boundStatus != ConnectionStatus.Connected)
                 {
                     FindAppsLater();
-                    if (!string.IsNullOrEmpty(session) && _transportSelections.GetValueOrDefault(session)?.Automatic == true)
+                    if (!string.IsNullOrEmpty(session) && _transportSelections.GetValueOrDefault(session).Selection?.Automatic == true)
                     {
                         _offers.Warm([(session, _configs.GetValueOrDefault(session))], OfferChangedAsync);
                     }
@@ -2014,6 +2016,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private ConfigEntry Entry(string name, string config)
     {
         var transport = _transports.GetValueOrDefault(name);
+        var (proxySelection, proxyPlan) = _transportSelections.GetValueOrDefault(name);
         var bound = _active && string.Equals(_boundTarget, name, StringComparison.Ordinal);
         var handshake = bound && _handshakeUnix > 0
             ? HandshakeAge.Step(Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _handshakeUnix))
@@ -2065,11 +2068,12 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             ServerOurs: offer?.Ours == true,
             SubscriptionFault: offered?.Fault ?? string.Empty,
             SubscriptionDetail: offered?.Detail ?? string.Empty,
-            TransportProxy: _transportSelections.GetValueOrDefault(name)?.Reference,
-            TransportProxyChosen: _transportSelections.GetValueOrDefault(name)?.UserChosen ?? false,
+            TransportProxy: proxySelection?.Reference,
+            TransportProxyChosen: proxySelection?.UserChosen ?? false,
             RunningTransport: bound ? VpnBridge.ReadRunningTransport(name) : null,
-            TransportProxyEnabled: _transportSelections.GetValueOrDefault(name)?.Enabled ?? true,
-            TransportProxyAutomatic: _transportSelections.GetValueOrDefault(name)?.Automatic ?? false,
+            TransportProxyEnabled: proxySelection?.Enabled ?? true,
+            TransportProxyAutomatic: proxySelection?.Automatic ?? false,
+            TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }
 
@@ -3485,8 +3489,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private async Task RefreshTransportProxiesAsync()
     {
         _transportProxies = await TransportProxyCatalog.For(_store).ListAsync().ConfigureAwait(false);
-        _transportSelections = (await _store.GetTransportProxyStateAsync().ConfigureAwait(false)).Selections
-            .ToDictionary(one => one.Config, StringComparer.Ordinal);
+        var proxyState = await _store.GetTransportProxyStateAsync().ConfigureAwait(false);
+        _transportSelections = proxyState.Selections.ToDictionary(one => one.Config,
+            one => (one, TransportProxyCatalog.ReadFailoverPlan(proxyState, one, _configs.GetValueOrDefault(one.Config))), StringComparer.Ordinal);
     }
 
     // Every configuration with its text, for their servers to be asked what they offer.

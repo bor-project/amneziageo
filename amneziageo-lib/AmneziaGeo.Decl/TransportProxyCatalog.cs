@@ -348,12 +348,17 @@ public sealed class TransportProxyCatalog
         await ChangeAsync(state =>
         {
             var held = state.Selections.Single(one => one.Config == config);
-            var published = AutomaticReferences(state, config, endpoint).ToHashSet();
+            var published = AutomaticReferences(state, config, endpoint?.Target).ToArray();
             var known = (held.Manual ?? []).Concat(published).ToHashSet();
+            if (!held.Automatic && held.Reference is { } prior)
+            {
+                known.Add(prior);
+            }
+
             var candidates = Candidates(state, context).ToArray();
             foreach (var reference in plan.Manual.Distinct().Where(reference => !known.Contains(reference)))
             {
-                var record = Choose(candidates.Where(one => one.Record.Reference == reference), config)?.Record
+                var record = Choose(candidates.Where(one => one.Record.Reference == reference && one.Error.Length == 0), config)?.Record
                     ?? throw new TransportProxyFault("proxy-missing");
                 Check(record.Proxy, record.Legacy);
                 CheckRuntime(record);
@@ -363,58 +368,119 @@ public sealed class TransportProxyCatalog
                 }
             }
 
-            var manual = plan.Manual.ToHashSet();
-            var order = plan.Order.Where(reference => manual.Contains(reference) || published.Contains(reference)).Distinct().ToArray();
-            var disabled = (held.Disabled ?? []).Where(reference => !order.Contains(reference)).Concat(plan.Disabled).Distinct().ToArray();
+            var manual = plan.Manual.Distinct().Where(reference => !published.Contains(reference)).ToArray();
+            var order = OrderedReferences(plan.Order, manual, published);
+            var disabled = (held.Disabled ?? []).Where(reference => !order.Contains(reference))
+                .Concat(plan.Disabled).Concat(plan.Enabled ? [] : order).Distinct().ToArray();
+            var primary = order.FirstOrDefault(reference => !disabled.Contains(reference));
+            if (primary is null && plan.Enabled && held.Automatic && held.Reference is { } last
+                && plan.Order.Contains(last) && !disabled.Contains(last))
+            {
+                primary = last;
+            }
+
             var selection = held with
             {
-                Reference = plan.Automatic ? order.FirstOrDefault(reference => !disabled.Contains(reference)) : held.Reference,
-                Automatic = plan.Automatic, Enabled = plan.Enabled, UserChosen = true,
-                Order = order, Disabled = disabled, Manual = [.. plan.Manual.Distinct()],
+                Reference = primary, Automatic = true, Enabled = primary is not null, UserChosen = true,
+                Order = order, Disabled = disabled, Manual = manual,
             };
             return (state with { Selections = [.. state.Selections.Select(one => one.Config == config ? selection : one)] }, true);
         }, ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Returns the ordered candidates for an automatic connection.
+    /// Returns the ordered candidates for a connection.
     /// </summary>
     public async Task<IReadOnlyList<ProxyReference>?> FailoverAsync(string config, CancellationToken ct = default)
     {
-        var selected = await SelectionAsync(config, ct).ConfigureAwait(false);
-        if (!selected.Enabled || !selected.Automatic)
-        {
-            return null;
-        }
-
-        return await OrderedAsync(config, selected, ct).ConfigureAwait(false);
+        var selection = await SelectionAsync(config, ct).ConfigureAwait(false);
+        return await ActiveFailoverAsync(selection, ct).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Returns the saved failover settings of a configuration.
+    /// Returns the saved proxy choices of a configuration.
     /// </summary>
     public async Task<ProxyFailoverPlan> FailoverPlanAsync(string config, CancellationToken ct = default)
     {
         var selection = await SelectionAsync(config, ct).ConfigureAwait(false);
-        var order = await OrderedAsync(config, selection, ct, includeDisabled: true).ConfigureAwait(false);
-        return new ProxyFailoverPlan(selection.Automatic, selection.Enabled, order, selection.Disabled ?? [], selection.Manual ?? []);
+        return await ReadFailoverPlanAsync(selection, ct).ConfigureAwait(false);
     }
 
-    private async Task<IReadOnlyList<ProxyReference>> OrderedAsync(string config, TransportProxySelection selection,
-        CancellationToken ct = default, bool includeDisabled = false)
+    /// <summary>
+    /// Projects the proxy choices of a configuration.
+    /// </summary>
+    public static ProxyFailoverPlan ReadFailoverPlan(TransportProxyState state, TransportProxySelection selection, string? text) =>
+        ReadFailoverPlan(state, selection, ConfigServices.Target(text));
+
+    private async Task<ProxyFailoverPlan> ReadFailoverPlanAsync(TransportProxySelection selection, CancellationToken ct, bool includeDormant = true)
     {
         var context = await ContextAsync(ct).ConfigureAwait(false);
         var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
-        var published = AutomaticReferences(state, config, context.GetValueOrDefault(config)).ToArray();
-        var manual = (selection.Manual ?? []).ToHashSet();
-        var disabled = (selection.Disabled ?? []).ToHashSet();
-        return [.. (selection.Order ?? []).Where(reference => manual.Contains(reference) || published.Contains(reference))
-            .Concat(published).Distinct().Where(reference => includeDisabled || !disabled.Contains(reference))];
+        return ReadFailoverPlan(state, selection, context.GetValueOrDefault(selection.Config)?.Target, includeDormant);
     }
 
-    private static IEnumerable<ProxyReference> AutomaticReferences(TransportProxyState state, string config, Context? endpoint) =>
+    private static ProxyFailoverPlan ReadFailoverPlan(TransportProxyState state, TransportProxySelection selection, ServiceTarget? target,
+        bool includeDormant = true)
+    {
+        var published = AutomaticReferences(state, selection.Config, target).ToArray();
+        var manual = selection.Manual ?? [];
+        var order = OrderedReferences(selection.Order, manual, published);
+        var disabled = selection.Disabled ?? [];
+        if (selection.Automatic)
+        {
+            if (includeDormant && selection.Enabled && selection.Reference is { } previous && !disabled.Contains(previous)
+                && order.All(disabled.Contains))
+            {
+                order = [previous, .. order];
+            }
+
+            return new ProxyFailoverPlan(true, selection.Enabled, order,
+                selection.Enabled ? disabled : [.. disabled.Concat(order).Distinct()], manual);
+        }
+
+        if (selection.Reference is { } reference)
+        {
+            if (!order.Contains(reference))
+            {
+                order = [reference, .. order];
+            }
+
+            if (!published.Contains(reference) && !manual.Contains(reference))
+            {
+                manual = [.. manual, reference];
+            }
+        }
+
+        var active = selection.Enabled ? selection.Reference : null;
+        return new ProxyFailoverPlan(false, active is not null, order,
+            [.. disabled.Concat(order).Where(reference => reference != active).Distinct()], manual);
+    }
+
+    private async Task<IReadOnlyList<ProxyReference>?> ActiveFailoverAsync(TransportProxySelection selection, CancellationToken ct)
+    {
+        if (!selection.Enabled || !selection.Automatic)
+        {
+            return null;
+        }
+
+        var plan = await ReadFailoverPlanAsync(selection, ct, includeDormant: false).ConfigureAwait(false);
+        var disabled = plan.Disabled.ToHashSet();
+        var active = plan.Order.Where(reference => !disabled.Contains(reference)).ToArray();
+        var expected = selection.Reference is { } primary && !disabled.Contains(primary)
+            || selection.Order?.Any(reference => !disabled.Contains(reference)) == true;
+        return active.Length > 0 || expected ? active : null;
+    }
+
+    private static ProxyReference[] OrderedReferences(IReadOnlyList<ProxyReference>? order,
+        IReadOnlyList<ProxyReference> manual, IReadOnlyList<ProxyReference> published)
+    {
+        var permitted = manual.Concat(published).ToHashSet();
+        return [.. (order ?? []).Where(permitted.Contains).Concat(published).Distinct()];
+    }
+
+    private static IEnumerable<ProxyReference> AutomaticReferences(TransportProxyState state, string config, ServiceTarget? target) =>
         state.Publications.Where(one => one.Publisher == config && one.Slot == "catalog" && one.Automatic
-            && one.Mark == endpoint?.Target?.Mark() && one.Error.Length == 0).SelectMany(one => one.Records).Select(one => one.Reference);
+            && one.Mark == target?.Mark() && one.Error.Length == 0).SelectMany(one => one.Records).Select(one => one.Reference);
 
     /// <summary>
     /// Resolves the selected proxy for the original UDP endpoint.
@@ -430,7 +496,12 @@ public sealed class TransportProxyCatalog
         var context = await ContextAsync(ct).ConfigureAwait(false);
         if (selection.Automatic)
         {
-            var ordered = await OrderedAsync(config, selection, ct).ConfigureAwait(false);
+            var ordered = await ActiveFailoverAsync(selection, ct).ConfigureAwait(false);
+            if (ordered is null)
+            {
+                return null;
+            }
+
             var fault = default(TransportProxyFault);
             foreach (var proxy in ordered)
             {
@@ -700,8 +771,8 @@ public sealed class TransportProxyCatalog
             next = Retire(next with
             {
                 Locals = [.. next.Locals.Where(one => !references.Contains(one.Reference))],
-                Selections = [.. next.Selections.Select(one => one.Reference is not null && references.Contains(one.Reference)
-                    ? one with { Reference = reference } : one)],
+                Selections = [.. next.Selections.Select(one => RemapSelection(one,
+                    prior => references.Contains(prior) ? reference : prior))],
             }, upgraded);
         }
 
@@ -795,8 +866,11 @@ public sealed class TransportProxyCatalog
             var unsigned = ProxySourceIdentity.Unsigned(advertised, target.ServerKey);
             if (previous is not null && previous.Source == unsigned && previous.Issuer == target.ServerKey && previous.Mark == target.Mark())
             {
-                next = next with { Selections = [.. next.Selections.Select(one => one.Reference?.Source == unsigned
-                    ? one with { Reference = one.Reference with { Source = source } } : one)] };
+                next = next with
+                {
+                    Selections = [.. next.Selections.Select(one => RemapSelection(one,
+                        reference => reference.Source == unsigned ? reference with { Source = source } : reference))],
+                };
             }
         }
         else
@@ -820,6 +894,20 @@ public sealed class TransportProxyCatalog
         return Replace(next, new TransportProxyPublication(publisher, target.Mark(), target.ServerKey, source,
             [.. catalog.Items.Select(item => new CatalogTransportProxy(new ProxyReference(source, item.Id), KeepProof(item)))],
             target.Host, Automatic: signed && (catalog.Automatic ?? previous?.Automatic ?? false), BootstrapStamp: bootstrapStamp ?? previous?.BootstrapStamp ?? ""));
+    }
+
+    private static TransportProxySelection RemapSelection(TransportProxySelection selection, Func<ProxyReference, ProxyReference> map)
+    {
+        IReadOnlyList<ProxyReference>? Remap(IReadOnlyList<ProxyReference>? references) =>
+            references is null ? null : [.. references.Select(map).Distinct()];
+
+        return selection with
+        {
+            Reference = selection.Reference is { } reference ? map(reference) : null,
+            Order = Remap(selection.Order),
+            Disabled = Remap(selection.Disabled),
+            Manual = Remap(selection.Manual),
+        };
     }
 
     private static TransportProxyState Error(TransportProxyState state, TransportProxyPublication? previous, string publisher, ServiceTarget target, string error) =>
@@ -862,7 +950,7 @@ public sealed class TransportProxyCatalog
 
         if (state.Publications.Any(one => one.Publisher == config && one.Mark == endpoint.Target.Mark() && one.Automatic))
         {
-            var primary = AutomaticReferences(state, config, endpoint).FirstOrDefault();
+            var primary = AutomaticReferences(state, config, endpoint.Target).FirstOrDefault();
             return primary is null ? state : state with
             {
                 Selections = [.. state.Selections.Select(one => one.Config == config

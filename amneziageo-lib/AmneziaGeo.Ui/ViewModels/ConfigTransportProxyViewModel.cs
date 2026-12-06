@@ -30,10 +30,11 @@ internal sealed partial class ConfigTransportViewModel
         ? new ProxyDestination(host, ConfigServices.EndpointPort("[Peer]\nEndpoint = " + _endpoint)) : null);
     public string ProxyTargetIdentity => $"{ConfigName}|{_draftProxyTarget?.Host}:{_draftProxyTarget?.Port}|{_draftProxyServerKey}|{_endpoint}";
     public string SelectedProxyProvider => SelectedSummary is { } summary ? TransportProxyPresentation.Source(summary.Local, summary.Sources) : string.Empty;
-    public string SelectedProxyAddress => _savedProxyAutomatic ? Loc.Instance.Get("Proxies_FailoverAuto")
+    public string SelectedProxyAddress => EnabledProxyReferences.Count > 1
+        ? Loc.Instance.Get("Proxies_SelectedCount", EnabledProxyReferences.Count)
         : ShowSelectedProxy && SelectedSummary is { } summary
-        ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
-        : HasSelectedProxy ? string.Empty : Loc.Instance.Get("Proxies_NotSelected");
+            ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
+            : EnabledProxyReferences.Count == 0 ? Loc.Instance.Get("Proxies_NotSelected") : string.Empty;
     public string SelectedProxyProtocol => SelectedSummary is { } summary ? TransportProxyPresentation.Transport(summary.Transport, summary.Http?.Method) : string.Empty;
     public bool SelectedProxyCdn => SelectedSummary?.Cdn == true;
     public bool CanEnableSelectedProxy => _savedProxyAutomatic || HasSelectedProxy && (_selectedProxyEnabled
@@ -41,7 +42,8 @@ internal sealed partial class ConfigTransportViewModel
         && (!_checkSelectedProxy || ShowSelectedProxy));
     public bool SelectedProxyEnabled
     {
-        get => _savedProxyAutomatic ? _savedAutomaticEnabled : HasSelectedProxy && _selectedProxyEnabled;
+        get => _proxyPlan is not null ? EnabledProxyReferences.Count > 0
+            : _savedProxyAutomatic ? _savedAutomaticEnabled : HasSelectedProxy && _selectedProxyEnabled;
         set
         {
             if (_choosingProxy || !HasSelectedProxy || value && !CanEnableSelectedProxy || _selectedProxyEnabled == value)
@@ -58,34 +60,7 @@ internal sealed partial class ConfigTransportViewModel
     }
 
     [RelayCommand]
-    private async Task ChooseProxyAsync()
-    {
-        if (_savedProxyAutomatic)
-        {
-            await OpenProxyFailoverAsync();
-        }
-        else
-        {
-            ProxyListRequested?.Invoke(this);
-        }
-    }
-
-    [RelayCommand]
-    private async Task ToggleSelectedProxyAsync()
-    {
-        if (_savedProxyAutomatic)
-        {
-            if (await ReadProxyFailoverAsync() is { Automatic: true } plan
-                && await ReadProxyFailoverAsync(plan with { Enabled = !plan.Enabled }) is { } saved)
-            {
-                LoadProxyFailover(saved);
-            }
-
-            return;
-        }
-
-        SelectedProxyEnabled = !SelectedProxyEnabled;
-    }
+    private void ChooseProxy() => ProxyListRequested?.Invoke(this);
 
     public bool AllowsProxy(TransportProxySummary summary) => ProxyCompatible(summary);
 
@@ -155,11 +130,12 @@ internal sealed partial class ConfigTransportViewModel
     public bool CanViewSelectedProxy => SelectedSummary is { Missing: false };
     public bool ShowRunningProxy => _proxyIsRunning;
     public RunningTransportProxy? RunningProxy => _proxyIsRunning ? _runningProxy : null;
-    public ProxyReference? UsedProxyReference => RunningProxy?.Reference ?? (SelectedProxyEnabled ? SelectedProxyChoice?.Reference : null);
+    public ProxyReference? UsedProxyReference => RunningProxy?.Reference ?? EnabledProxyReferences.FirstOrDefault();
     public bool RunningProxyIsHttpGet => _runningProxy?.Front is { Transport: "http", Http: { Version: 2, Method: "GET" } };
     public string RunningProxyDetails => TransportProxyPresentation.Running(_proxySummaries, _runningProxy);
     public bool CanViewRunningProxy => _proxyIsRunning && TransportProxyPresentation.FindRunning(_proxySummaries, _runningProxy?.Reference) is { Missing: false };
-    private TransportProxySummary? SelectedSummary => TransportProxyPresentation.FindExact(_proxySummaries, SelectedProxyChoice?.Reference);
+    private TransportProxySummary? SelectedSummary => TransportProxyPresentation.FindExact(_proxySummaries,
+        _proxyPlan is null ? SelectedProxyChoice?.Reference : EnabledProxyReferences.FirstOrDefault());
 
     public void ApplyRunningProxy(RunningTransportProxy? running, bool isRunning)
     {
@@ -196,7 +172,7 @@ internal sealed partial class ConfigTransportViewModel
             nameof(CanViewSelectedProxy), nameof(SelectedProxyIsHttpGet), nameof(ShowRunningProxy), nameof(RunningProxyDetails),
             nameof(RunningProxyIsHttpGet), nameof(CanViewRunningProxy), nameof(SelectedProxyProvider), nameof(SelectedProxyAddress),
             nameof(SelectedProxyProtocol), nameof(SelectedProxyCdn), nameof(SelectedProxyEnabled), nameof(CanEnableSelectedProxy),
-            nameof(UsedProxyReference) })
+            nameof(UsedProxyReference), nameof(EnabledProxyReferences) })
         {
             OnPropertyChanged(name);
         }

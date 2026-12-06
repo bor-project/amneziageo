@@ -412,9 +412,12 @@ internal sealed class LinuxAgent : IDisposable
         var configs = new List<ConfigEntry>();
         var members = await SubscriptionMembersAsync(ct).ConfigureAwait(false);
         var stale = await SubscriptionBinding.StaleAsync(_store, ct).ConfigureAwait(false);
-        foreach (var name in await _store.ListConfigNamesAsync(ct).ConfigureAwait(false))
+        var names = await _store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+        var transportProxies = await TransportProxyCatalog.For(_store).ListAsync(ct).ConfigureAwait(false);
+        var proxyState = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        foreach (var name in names)
         {
-            configs.Add(await BuildConfigEntryAsync(name, members.GetValueOrDefault(name), stale, ct).ConfigureAwait(false));
+            configs.Add(await BuildConfigEntryAsync(name, members.GetValueOrDefault(name), stale, proxyState, ct).ConfigureAwait(false));
         }
 
         var routingLists = (await _store.ListRoutingListSummariesAsync(ct).ConfigureAwait(false))
@@ -499,7 +502,7 @@ internal sealed class LinuxAgent : IDisposable
             ServerListsOf: limit?.Config ?? string.Empty,
             ServerLists: limit?.Lists,
             FoundApps: await AppFinds.ReadAsync(_store, ct).ConfigureAwait(false),
-            TransportProxies: await TransportProxyCatalog.For(_store).ListAsync(ct).ConfigureAwait(false));
+            TransportProxies: transportProxies);
     }
 
     // One proxy setting on top of the ones in force.
@@ -3746,6 +3749,7 @@ internal sealed class LinuxAgent : IDisposable
         string name,
         SubscriptionMember? member,
         IReadOnlySet<string> stale,
+        TransportProxyState proxyState,
         CancellationToken ct)
     {
         var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
@@ -3760,7 +3764,8 @@ internal sealed class LinuxAgent : IDisposable
         var handshake = bound ? _handshakeAge : -1;
         var reading = bound ? _link : LinkReading.Empty;
         var shown = bound ? (_loss?.Now ?? LinkNow.Unknown) : LinkNow.Unknown;
-        var proxy = await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false);
+        var proxy = proxyState.Selections.SingleOrDefault(one => one.Config == name)
+            ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
         return new ConfigEntry(
             name,
             WgConfigEditor.GetEndpoint(text) ?? string.Empty,
@@ -3813,6 +3818,7 @@ internal sealed class LinuxAgent : IDisposable
             proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
+            TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));
     }
 

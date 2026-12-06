@@ -3044,14 +3044,7 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Notice_StoppedChannel" xml:space="preserve">
     <value>Tunnel stopped</value>
   </data>
-  <data name="Proxies_Failover" xml:space="preserve"><value>Fallback proxies</value></data>
-  <data name="Proxies_FailoverAuto" xml:space="preserve"><value>Automatic selection</value></data>
-  <data name="Proxies_FailoverEnableAll" xml:space="preserve"><value>Enable all proxies</value></data>
-  <data name="Proxies_FailoverUp" xml:space="preserve"><value>Move proxy up</value></data>
-  <data name="Proxies_FailoverDown" xml:space="preserve"><value>Move proxy down</value></data>
-  <data name="Proxies_FailoverRemove" xml:space="preserve"><value>Remove proxy</value></data>
-  <data name="Proxies_FailoverAdd" xml:space="preserve"><value>Add</value></data>
-  <data name="Proxies_FailoverSave" xml:space="preserve"><value>Apply</value></data>
+  <data name="Proxies_SelectedCount" xml:space="preserve"><value>Selected proxies: {0}</value></data>
   <data name="Proxies_Title" xml:space="preserve"><value>Proxies</value></data>
   <data name="Proxies_RailSubtitle" xml:space="preserve"><value>VPN transport</value></data>
   <data name="Proxies_Local" xml:space="preserve"><value>Local</value></data>

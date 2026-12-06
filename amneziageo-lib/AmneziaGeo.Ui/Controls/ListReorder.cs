@@ -32,6 +32,7 @@ internal sealed class ListReorder<TRow>
     private readonly Control[] _actions;
     private readonly bool _faceFocusable;
     private readonly DispatcherTimer _hold = new() { Interval = TimeSpan.FromMilliseconds(550) };
+    private ItemsControl? _entryList;
     private TopLevel? _pressRoot;
     private IPointer? _pointer;
     private Point _origin;
@@ -99,15 +100,38 @@ internal sealed class ListReorder<TRow>
     public void Attach()
     {
         Attached.Add(this);
+        _entryList = List;
+        if (_entryList is { } list)
+        {
+            list.PropertyChanged += OnListPropertyChanged;
+        }
+
+        UpdateEntryVisibility();
         Refresh();
     }
 
     public void Detach()
     {
         ClearPress();
+        if (_entryList is { } list)
+        {
+            list.PropertyChanged -= OnListPropertyChanged;
+            _entryList = null;
+        }
+
         Attached.Remove(this);
         CheckVisibility();
     }
+
+    private void OnListPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == ItemsControl.ItemCountProperty)
+        {
+            UpdateEntryVisibility();
+        }
+    }
+
+    private void UpdateEntryVisibility() => _entry.IsVisible = _entryList is { ItemCount: > 1 };
 
     public void Refresh()
     {

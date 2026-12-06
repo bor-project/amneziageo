@@ -73,7 +73,7 @@ public sealed class TransportProxyChanges
             if (compareSelection && actual is not null)
             {
                 var plan = await catalog.FailoverPlanAsync(config, ct).ConfigureAwait(false);
-                var enabled = plan.Order.Where(reference => !plan.Disabled.Contains(reference));
+                var enabled = plan.Enabled ? plan.Order.Where(reference => !plan.Disabled.Contains(reference)) : [];
                 var matches = actual.Reference is { } running ? enabled.Contains(running) : !enabled.Any();
                 return matches ? "accepted" : "excluded";
             }

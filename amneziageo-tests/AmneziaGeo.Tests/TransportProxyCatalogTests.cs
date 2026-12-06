@@ -177,7 +177,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnUninitializedLegacySwitchTakesThePublishedFront()
+    public async Task AnUninitializedLegacySwitchSelectsThePublishedFrontWithoutUsingIt()
     {
         var target = await ConfigAsync("direct", Key("server")).ConfigureAwait(false);
         await _store.SetConfigTransportAsync(new ConfigTransport("direct", false)).ConfigureAwait(false);
@@ -185,9 +185,12 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
 
         var choice = await _catalog.SelectionAsync("direct").ConfigureAwait(false);
         Assert.NotNull(choice.Reference);
-        Assert.True(choice.Enabled);
+        Assert.False(choice.Enabled);
         Assert.False(choice.UserChosen);
-        Assert.NotNull(await _catalog.ResolveAsync("direct").ConfigureAwait(false));
+        Assert.Null(await _catalog.ResolveAsync("direct").ConfigureAwait(false));
+        var plan = await _catalog.FailoverPlanAsync("direct").ConfigureAwait(false);
+        Assert.Equal(choice.Reference, Assert.Single(plan.Order));
+        Assert.Empty(plan.Disabled);
         Assert.Single(await _catalog.ListAsync().ConfigureAwait(false));
     }
 
@@ -710,7 +713,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AnUnchosenConfigurationTakesItsOwnPublishedProxy()
+    public async Task AnUnchosenConfigurationSelectsItsOwnPublishedProxyWithoutUsingIt()
     {
         var target = await ConfigAsync("fresh", Key("server")).ConfigureAwait(false);
         var initial = await _catalog.SelectionAsync("fresh").ConfigureAwait(false);
@@ -719,8 +722,12 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         await _catalog.SynchronizeAsync("fresh", target, Offer(new OfferedProxyCatalog(1, Source, [Proxy("own")])), 51820).ConfigureAwait(false);
         var selected = await _catalog.SelectionAsync("fresh").ConfigureAwait(false);
         Assert.Equal("own", selected.Reference!.Id);
-        Assert.True(selected.Enabled);
+        Assert.False(selected.Enabled);
         Assert.False(selected.UserChosen);
+        Assert.Null(await _catalog.ResolveAsync("fresh").ConfigureAwait(false));
+        var plan = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+        Assert.Equal(selected.Reference, Assert.Single(plan.Order));
+        Assert.Empty(plan.Disabled);
     }
 
     [Fact]
@@ -737,11 +744,21 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         await _store.SaveConfigAsync("fresh", $"# AmneziaGeo Proxy List = {payload}\n{config}").ConfigureAwait(false);
         var first = SignedReference("z-first");
         var second = SignedReference("a-second");
-        var ordered = await _catalog.FailoverAsync("fresh").ConfigureAwait(false);
-        Assert.Equal([first, second], ordered);
+        var initial = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+        Assert.Equal([first, second], initial.Order);
+        Assert.Empty(initial.Disabled);
+        Assert.False(initial.Enabled);
+        Assert.Null(await _catalog.FailoverAsync("fresh").ConfigureAwait(false));
+        Assert.Null(await _catalog.ResolveAsync("fresh").ConfigureAwait(false));
+
+        await _catalog.ConfigureFailoverAsync("fresh", initial with { Enabled = true }).ConfigureAwait(false);
+        Assert.Equal([first, second], await _catalog.FailoverAsync("fresh").ConfigureAwait(false));
         Assert.Equal(first, (await _catalog.ResolveAsync("fresh").ConfigureAwait(false))!.Record.Reference);
 
-        await _catalog.ConfigureFailoverAsync("fresh", new ProxyFailoverPlan(true, true, [second, first], [first], [])).ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("fresh", initial with
+        {
+            Enabled = true, Order = [second, first], Disabled = [first],
+        }).ConfigureAwait(false);
         var newProxy = SignedReference("b-new");
         var refresh = offered with { Items = [Proxy("b-new"), Proxy("z-first"), Proxy("a-second")] };
         var hello = new ServerOffer("1", "phone", new Dictionary<string, JsonElement>
@@ -761,7 +778,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnOldSingleProxyChoiceProjectsOnlyItsEffectiveSelection(bool enabled)
+    public async Task AnOldSingleProxyChoiceProjectsItsSelectionRegardlessOfUsage(bool enabled)
     {
         await ConfigAsync("old", Key("server")).ConfigureAwait(false);
         var first = await _catalog.SaveLocalAsync(null, Proxy("first"), ownerConfig: "old").ConfigureAwait(false);
@@ -773,8 +790,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         var plan = await _catalog.FailoverPlanAsync("old").ConfigureAwait(false);
 
         Assert.Equal([first, second], plan.Order);
-        var disabled = enabled ? new[] { first } : [second, first];
-        Assert.Equal(disabled, plan.Disabled);
+        Assert.Equal(first, Assert.Single(plan.Disabled));
         Assert.Equal(enabled, plan.Enabled);
         Assert.Null(await _catalog.FailoverAsync("old").ConfigureAwait(false));
         Assert.Equal(enabled ? second : null, (await _catalog.ResolveAsync("old").ConfigureAwait(false))?.Record.Reference);
@@ -795,10 +811,17 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
 
         await _catalog.ConfigureFailoverAsync("office", old with
         {
-            Order = [second, first], Manual = [first, second],
+            Enabled = false, Order = [second, first], Manual = [first, second],
         }).ConfigureAwait(false);
         var reopened = new TransportProxyCatalog(_store);
+        var paused = await reopened.FailoverPlanAsync("office").ConfigureAwait(false);
+        Assert.Equal([second, first], paused.Order);
+        Assert.Empty(paused.Disabled);
+        Assert.False(paused.Enabled);
+        Assert.Null(await reopened.FailoverAsync("office").ConfigureAwait(false));
+        Assert.Null(await reopened.ResolveAsync("office").ConfigureAwait(false));
 
+        await reopened.ConfigureFailoverAsync("office", paused with { Enabled = true }).ConfigureAwait(false);
         Assert.Equal([second, first], await reopened.FailoverAsync("office").ConfigureAwait(false));
         Assert.Equal(second, (await reopened.ResolveAsync("office").ConfigureAwait(false))?.Record.Reference);
 
@@ -815,7 +838,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LegacyGlobalDisableProjectsAllPreviouslyCheckedCandidatesAsOff()
+    public async Task PausedSavedPlanRetainsItsCheckedCandidates()
     {
         await ConfigAsync("office", Key("server")).ConfigureAwait(false);
         var first = await _catalog.SaveLocalAsync(null, Proxy("first"), ownerConfig: "office").ConfigureAwait(false);
@@ -833,7 +856,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         var plan = await _catalog.FailoverPlanAsync("office").ConfigureAwait(false);
         Assert.False(plan.Enabled);
         Assert.Equal([first, second], plan.Order);
-        Assert.Equal([second, first], plan.Disabled);
+        Assert.Equal(second, Assert.Single(plan.Disabled));
         Assert.Null(await _catalog.ResolveAsync("office").ConfigureAwait(false));
     }
 
@@ -847,6 +870,8 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         var embedded = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(offered, Web));
         await _store.SaveConfigAsync("fresh", $"# AmneziaGeo Proxy List = {embedded}\n{config}").ConfigureAwait(false);
         var published = SignedReference("published");
+        var initial = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("fresh", initial with { Enabled = true }).ConfigureAwait(false);
         Assert.Equal(published, Assert.Single((await _catalog.FailoverAsync("fresh").ConfigureAwait(false))!));
         var stale = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
 
@@ -879,7 +904,10 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         var published = SignedReference("published");
         var offer = SignedCatalog(key, Source, target.ServerKey, [Proxy("published")]) with { Version = 2, Automatic = true };
         await _store.SaveConfigAsync("fresh", WithList(offer)).ConfigureAwait(false);
-        Assert.Equal([published], await _catalog.FailoverAsync("fresh").ConfigureAwait(false));
+        var initial = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+        Assert.False(initial.Enabled);
+        Assert.Equal(published, Assert.Single(initial.Order));
+        Assert.Empty(initial.Disabled);
         var manual = await _catalog.SaveLocalAsync(null, Proxy("manual"), ownerConfig: "fresh").ConfigureAwait(false);
         await _catalog.ConfigureFailoverAsync("fresh", new ProxyFailoverPlan(true, true, [published, manual], [], [manual])).ConfigureAwait(false);
 
@@ -892,14 +920,16 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
             $"# AmneziaGeo Proxy List = {Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(catalog, Web))}\n{config}";
     }
 
-    [Fact]
-    public async Task APortableBundleRetainsTheManualCandidatesAndTheirOrder()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APortableBundleRetainsTheManualCandidatesTheirOrderAndUsage(bool enabled)
     {
         var issuer = Key("server");
         await ConfigAsync("office", issuer).ConfigureAwait(false);
         var first = await _catalog.SaveLocalAsync(null, Proxy("first", "test-token-one"), ownerConfig: "office").ConfigureAwait(false);
         var second = await _catalog.SaveLocalAsync(null, Proxy("second", "test-token-two"), ownerConfig: "office").ConfigureAwait(false);
-        await _catalog.ConfigureFailoverAsync("office", new ProxyFailoverPlan(true, true,
+        await _catalog.ConfigureFailoverAsync("office", new ProxyFailoverPlan(true, enabled,
             [second, first], [first], [first, second])).ConfigureAwait(false);
         var exported = await TransportProxyPortability.ExportAsync(_store, "office").ConfigureAwait(false);
 
@@ -909,6 +939,12 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         Assert.True(restored.Automatic);
         Assert.Equal(2, restored.Order.Count);
         Assert.Equal(restored.Order[1], Assert.Single(restored.Disabled));
+        Assert.Equal(enabled, restored.Enabled);
+        if (!enabled)
+        {
+            Assert.Null(await _catalog.ResolveAsync("restored").ConfigureAwait(false));
+            await _catalog.ConfigureFailoverAsync("restored", restored with { Enabled = true }).ConfigureAwait(false);
+        }
         Assert.Equal(restored.Order[0], Assert.Single((await _catalog.FailoverAsync("restored").ConfigureAwait(false))!));
         Assert.Equal("test-token-two", (await _catalog.ResolveAsync("restored").ConfigureAwait(false))!.Record.Proxy.Auth.Credential);
     }
@@ -963,7 +999,7 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         await _catalog.SynchronizeAsync("old", target, offer, 51820).ConfigureAwait(false);
         var selected = await new TransportProxyCatalog(_store).SelectionAsync("old").ConfigureAwait(false);
         Assert.Equal("provider", selected.Reference!.Id);
-        Assert.True(selected.Enabled);
+        Assert.False(selected.Enabled);
         Assert.False(selected.UserChosen);
     }
 

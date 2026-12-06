@@ -17,7 +17,7 @@ public static class TransportProxyCommands
         IReadOnlyDictionary<string, RunningTransportProxy>? actual = null,
         Func<ResolvedTransportProxy, CancellationToken, Task<TransportProxyProbeResult>>? probeTarget = null)
     {
-        var planEdit = command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2;
+        var planEdit = command.Op == IpcContract.OpProxyFailover && command.Args.Count is 2 or 3;
         var affected = planEdit ? (running ?? []).Where(config => config == command.Args[0]).ToArray() : running ?? [];
         var before = changed is not null && (planEdit
             || command.Op is IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy or IpcContract.OpSelectTransportProxy)
@@ -73,10 +73,14 @@ public static class TransportProxyCommands
                 case IpcContract.OpProxyFailover when args.Count == 1:
                     return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
 
-                case IpcContract.OpProxyFailover when args.Count == 2:
+                case IpcContract.OpProxyFailover when args.Count == 2 && args[1] is "on" or "off":
+                    await catalog.SetUsageAsync(args[0], args[1] == "on", ct).ConfigureAwait(false);
+                    return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
+
+                case IpcContract.OpProxyFailover when args.Count == 2 || args.Count == 3 && args[2] == "selection":
                     var plan = JsonSerializer.Deserialize<ProxyFailoverPlan>(args[1], IpcJson.Options)
                         ?? throw new TransportProxyFault("bad-proxy-command");
-                    await catalog.ConfigureFailoverAsync(args[0], plan, ct).ConfigureAwait(false);
+                    await catalog.ConfigureFailoverAsync(args[0], plan, ct, selectionOnly: args.Count == 3).ConfigureAwait(false);
                     return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
 
                 case IpcContract.OpSelectTransportProxy when args.Count == 2 || args.Count == 3 && args[2] is "on" or "off":

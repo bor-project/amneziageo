@@ -17,7 +17,18 @@
   <!-- Настройки транспорта конфигурации. -->
   <StackPanel Spacing="14">
     <StackPanel Spacing="8">
-      <TextBlock Text="{l:Tr Proxies_Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="34">
+        <TextBlock Text="{l:Tr Proxies_Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Classes="cardpick" ClickMode="Press" Command="{Binding ToggleSelectedProxyCommand}"
+                IsEnabled="{Binding CanEnableSelectedProxy}" VerticalAlignment="Center"
+                AutomationProperties.Name="{l:Tr Proxies_Use}">
+          <Panel Width="42">
+            <Border Classes="cardswitch" Classes.on="{Binding SelectedProxyEnabled}" HorizontalAlignment="Center" VerticalAlignment="Center">
+              <Ellipse />
+            </Border>
+          </Panel>
+        </Button>
+      </Grid>
       <Grid RowDefinitions="Auto,Auto" HorizontalAlignment="Stretch">
         <StackPanel Spacing="7" Margin="0,4,0,10">
           <TextBlock Text="{Binding SelectedProxyAddress}" FontSize="13" TextWrapping="Wrap"

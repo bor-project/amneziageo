@@ -456,7 +456,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                     ? new Dictionary<string, RunningTransportProxy>(StringComparer.Ordinal) { [actualTargetName] = actualTransport } : null).ConfigureAwait(false))!;
 
             await RefreshTransportProxiesAsync().ConfigureAwait(false);
-            if (proxyAck.Ok && command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2)
+            if (proxyAck.Ok && command.Op == IpcContract.OpProxyFailover && command.Args.Count is 2 or 3)
             {
                 if (_boundTarget == command.Args[0] && VpnBridge.ReadRequest() is { ProxyCandidates: null }
                     && await TransportProxyCatalog.For(_store).FailoverAsync(command.Args[0]).ConfigureAwait(false) is not null)

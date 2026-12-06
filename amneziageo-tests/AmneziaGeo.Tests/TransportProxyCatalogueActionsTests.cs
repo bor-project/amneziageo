@@ -529,7 +529,7 @@ public sealed class TransportProxyCatalogueActionsTests
             return command.Op switch
             {
                 IpcContract.OpListTransportProxies => Task.FromResult(Reply(Summaries)),
-                IpcContract.OpProxyFailover when command.Args.Count == 2 => Task.FromResult(new IpcAck(true, command.Args[1])),
+                IpcContract.OpProxyFailover when command.Args.Count is 2 or 3 => Task.FromResult(new IpcAck(true, command.Args[1])),
                 IpcContract.OpAskServers => RefreshReply ?? Task.FromResult(Reply(Summaries)),
                 IpcContract.OpProbeTransportProxy => Probe(command),
                 _ => Task.FromResult(new IpcAck(true, "")),

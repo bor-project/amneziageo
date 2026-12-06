@@ -204,28 +204,42 @@ internal sealed class DnsProxy
             return;
         }
 
+        var occupied = new List<DnsPortOwner?>();
         foreach (var candidate in V4Candidates)
         {
-            if (Bind(candidate))
+            var binding = Bind(candidate);
+            if (binding.Bound)
             {
                 BoundV4 = candidate;
                 break;
+            }
+
+            if (binding.InUse)
+            {
+                occupied.Add(binding.Owner);
             }
         }
 
         if (BoundV4 is null)
         {
-            _logger.LogWarning("DNS could not be taken over on port 53 of {Addresses}; names are resolved by the system instead, so rules by domain will not apply", string.Join(", ", V4Candidates.Select(candidate => candidate.ToString())));
+            _logger.LogWarning("DNS could not be bound on {Addresses}; {Occupied} of {Total} IPv4 addresses reported a conflict",
+                string.Join(", ", V4Candidates.Select(candidate => new IPEndPoint(candidate, 53))), occupied.Count, V4Candidates.Length);
         }
         else if (!BoundV4.Equals(V4Candidates[0]))
         {
-            _logger.LogInformation("{Taken}:53 is taken, so DNS is handled on {Address}:53", V4Candidates[0], BoundV4);
+            _logger.LogInformation("DNS is handled on {Address}:53 after the first bind failed", BoundV4);
         }
 
-        if (Bind(IPAddress.IPv6Loopback))
+        if (Bind(IPAddress.IPv6Loopback).Bound)
         {
             BoundV6 = IPAddress.IPv6Loopback;
         }
+
+        var portInUse = occupied.Count == V4Candidates.Length;
+        var owner = portInUse && occupied[0] is { } first && occupied.All(other => other?.ProcessId == first.ProcessId)
+            ? first : null;
+        Listener = new DnsListenerStatus(BoundV4?.ToString(), BoundV6?.ToString(), portInUse,
+            owner is null ? null : owner.Name ?? $"PID {owner.ProcessId}");
 
         _logger.LogInformation("DNS is now handled here: {Domains} domain rule(s); tunnel resolver {TunnelUp} (backup {TunnelUp2}), direct resolver {LocalUp}, LAN resolver {LanUp} (pool {LanPool}), {LocalDomains} local suffix(es); listening on {V4} and {V6}, IPv6 answers suppressed: {StripV6}",
             _domains.Count, _tunnelUpstream, _tunnelUpstreamSecondary is null ? "(none)" : _tunnelUpstreamSecondary, _localUpstream, _lanUpstream is null ? "(none)" : _lanUpstream, string.Join(",", _lanPool), _localDomains.Count, BoundV4, BoundV6, _stripV6);
@@ -250,6 +264,8 @@ internal sealed class DnsProxy
     /// The IPv6 loopback address the proxy bound, or null.
     /// </summary>
     public IPAddress? BoundV6 { get; }
+
+    internal DnsListenerStatus Listener { get; } = new(null, null, false, null);
 
     // An answer and the Environment.TickCount64 it expires at.
     private sealed record CacheEntry(byte[] Response, long Expiry);
@@ -897,19 +913,29 @@ internal sealed class DnsProxy
         }
     }
 
-    private bool Bind(IPAddress address)
+    private (bool Bound, bool InUse, DnsPortOwner? Owner) Bind(IPAddress address)
     {
+        var endpoint = new IPEndPoint(address, 53);
+        var server = default(UdpClient);
         try
         {
-            var server = new UdpClient(new IPEndPoint(address, 53));
+            server = new UdpClient(endpoint);
             server.Client.IOControl(SioUdpConnReset, new byte[4], null);
             _servers.Add(server);
-            return true;
+            return (true, false, null);
         }
         catch (SocketException ex)
         {
-            _logger.LogDebug(ex, "{Address}:53 could not be bound", address);
-            return false;
+            var owners = server is null && ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied
+                ? DnsPortOwners.Find(endpoint, ProtocolType.Udp, _logger)
+                : [];
+            var inUse = server is null && (ex.SocketErrorCode == SocketError.AddressAlreadyInUse || owners.Count > 0);
+            server?.Dispose();
+            _logger.LogInformation(ex, "local DNS UDP bind or setup failed on {Endpoint}: {SocketError}; matching sockets: {Owners}",
+                endpoint, ex.SocketErrorCode, owners.Count == 0 ? "(none observed)" : string.Join(", ", owners.Select(candidate => candidate.Diagnostic)));
+            var owner = owners.FirstOrDefault();
+            return (false, inUse, owner is { ProcessId: > 0 } && owner.ProcessId != Environment.ProcessId
+                && owners.All(candidate => candidate.ProcessId == owner.ProcessId) ? owner : null);
         }
     }
 

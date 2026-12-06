@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
@@ -36,37 +37,46 @@ internal static partial class DnsHealthProbe
     /// it also catches the case no socket test can see: the proxy serving perfectly while the system prefers
     /// another adapter's resolvers and never sends it a thing.
     /// </summary>
-    public static async Task<bool> SystemAnswersAsync(CancellationToken ct)
+    public static async Task<bool> SystemAnswersAsync(CancellationToken ct) =>
+        (await CheckSystemAsync(ct).ConfigureAwait(false)).Served;
+
+    internal static async Task<DnsHealthResult> CheckSystemAsync(CancellationToken ct, ILogger? logger = null)
     {
         try
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt.CancelAfter(SystemTimeoutMs);
             var answers = await Dns.GetHostAddressesAsync(DnsProxy.HealthName, AddressFamily.InterNetwork, attempt.Token).ConfigureAwait(false);
-            foreach (var answer in answers)
-            {
-                if (answer.Equals(_health))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return new(answers.Contains(_health) ? DnsHealthOutcome.OwnAnswer : DnsHealthOutcome.UnexpectedAnswer);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception)
+        catch (OperationCanceledException ex)
         {
-            return false;
+            logger?.LogDebug(ex, "the system resolver check timed out");
+            return new(DnsHealthOutcome.Timeout);
+        }
+        catch (SocketException ex)
+        {
+            logger?.LogDebug(ex, "the system resolver check failed");
+            return new(DnsHealthOutcome.SocketError, (int)ex.SocketErrorCode);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug(ex, "the system resolver check could not run");
+            return new(DnsHealthOutcome.Unavailable);
         }
     }
 
     /// <summary>
     /// Whether this resolver answers the health name as our proxy does.
     /// </summary>
-    public static async Task<bool> AnswersAsync(IPAddress resolver, int timeoutMs, CancellationToken ct)
+    public static async Task<bool> AnswersAsync(IPAddress resolver, int timeoutMs, CancellationToken ct) =>
+        (await CheckLocalAsync(resolver, timeoutMs, ct).ConfigureAwait(false)).Served;
+
+    internal static async Task<DnsHealthResult> CheckLocalAsync(IPAddress resolver, int timeoutMs, CancellationToken ct, ILogger? logger = null)
     {
         var id = (ushort)Random.Shared.Next(1, ushort.MaxValue);
         try
@@ -77,15 +87,26 @@ internal static partial class DnsHealthProbe
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempt.CancelAfter(timeoutMs);
             var answer = await client.ReceiveAsync(attempt.Token).ConfigureAwait(false);
-            return IsOurs(answer.Buffer, id);
+            return ReadAnswer(answer.Buffer, id);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception)
+        catch (OperationCanceledException ex)
         {
-            return false;
+            logger?.LogDebug(ex, "the local DNS proxy check timed out");
+            return new(DnsHealthOutcome.Timeout);
+        }
+        catch (SocketException ex)
+        {
+            logger?.LogDebug(ex, "the local DNS proxy check failed");
+            return new(DnsHealthOutcome.SocketError, (int)ex.SocketErrorCode);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug(ex, "the local DNS proxy check could not run");
+            return new(DnsHealthOutcome.Unavailable);
         }
     }
 
@@ -93,11 +114,14 @@ internal static partial class DnsHealthProbe
     /// Whether this resolver answers the health name as our proxy does when the system's DNS client service sends
     /// the query.
     /// </summary>
-    public static async Task<bool> ServiceAnswersAsync(IPAddress resolver, int timeoutMs, CancellationToken ct)
+    public static async Task<bool> ServiceAnswersAsync(IPAddress resolver, int timeoutMs, CancellationToken ct) =>
+        (await CheckServiceAsync(resolver, timeoutMs, ct).ConfigureAwait(false)).Served;
+
+    internal static async Task<DnsHealthResult> CheckServiceAsync(IPAddress resolver, int timeoutMs, CancellationToken ct, ILogger? logger = null)
     {
         try
         {
-            return await Task.Run(() => QueryThroughService(resolver))
+            return await Task.Run(() => QueryThroughService(resolver), ct)
                 .WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), ct)
                 .ConfigureAwait(false);
         }
@@ -105,14 +129,20 @@ internal static partial class DnsHealthProbe
         {
             throw;
         }
-        catch (Exception)
+        catch (TimeoutException ex)
         {
-            return false;
+            logger?.LogDebug(ex, "the directed DNS client check timed out");
+            return new(DnsHealthOutcome.Timeout);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogDebug(ex, "the directed DNS client check could not run");
+            return new(DnsHealthOutcome.Unavailable);
         }
     }
 
     // Asks the resolver for the health name through the DNS client service.
-    private static bool QueryThroughService(IPAddress resolver)
+    private static DnsHealthResult QueryThroughService(IPAddress resolver)
     {
         var servers = ServerList(resolver);
         var name = Marshal.StringToHGlobalUni(DnsProxy.HealthName);
@@ -130,7 +160,15 @@ internal static partial class DnsHealthProbe
             var status = DnsQueryEx(ref request, ref result, IntPtr.Zero);
             try
             {
-                return status == 0 && HasHealthRecord(result.QueryRecords);
+                if (status == 0 && HasHealthRecord(result.QueryRecords))
+                {
+                    return new(DnsHealthOutcome.OwnAnswer);
+                }
+
+                var queryStatus = status != 0 ? status : result.QueryStatus;
+                return queryStatus != 0
+                    ? new(DnsHealthOutcome.DnsQueryStatus, queryStatus)
+                    : new(DnsHealthOutcome.UnexpectedAnswer);
             }
             finally
             {
@@ -207,28 +245,30 @@ internal static partial class DnsHealthProbe
     /// <summary>
     /// Whether an answer carries this probe's id and the address only our proxy returns for the health name.
     /// </summary>
-    public static bool IsOurs(byte[] answer, ushort id)
+    public static bool IsOurs(byte[] answer, ushort id) => ReadAnswer(answer, id).Served;
+
+    internal static DnsHealthResult ReadAnswer(ReadOnlySpan<byte> answer, ushort id)
     {
-        if (answer.Length < 12 + _marker.Length || answer[0] != (byte)(id >> 8) || answer[1] != (byte)id)
+        if (answer.Length < 12)
         {
-            return false;
+            return new(DnsHealthOutcome.InvalidResponse);
         }
 
-        // NOERROR with at least one record; the marker sits in the last record's rdata.
-        if ((answer[3] & 0x0F) != 0 || (answer[6] << 8 | answer[7]) == 0)
+        if (answer[0] != (byte)(id >> 8) || answer[1] != (byte)id)
         {
-            return false;
+            return new(DnsHealthOutcome.UnexpectedTransaction);
         }
 
-        for (var i = 0; i < _marker.Length; i++)
+        var rcode = answer[3] & 0x0F;
+        if (rcode != 0)
         {
-            if (answer[answer.Length - _marker.Length + i] != _marker[i])
-            {
-                return false;
-            }
+            return new(DnsHealthOutcome.DnsResponseCode, rcode);
         }
 
-        return true;
+        return new(answer.Length >= 12 + _marker.Length && (answer[6] << 8 | answer[7]) != 0
+            && answer[^_marker.Length..].SequenceEqual(_marker)
+            ? DnsHealthOutcome.OwnAnswer
+            : DnsHealthOutcome.UnexpectedAnswer);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -259,4 +299,25 @@ internal static partial class DnsHealthProbe
 
     [LibraryImport("dnsapi.dll")]
     private static partial void DnsFree(IntPtr data, int freeType);
+}
+
+internal enum DnsHealthOutcome
+{
+    Unavailable,
+    OwnAnswer,
+    Timeout,
+    UnexpectedAnswer,
+    UnexpectedTransaction,
+    InvalidResponse,
+    DnsResponseCode,
+    DnsQueryStatus,
+    SocketError,
+}
+
+internal readonly record struct DnsHealthResult(DnsHealthOutcome Outcome, int? Code = null)
+{
+    internal bool Served => Outcome == DnsHealthOutcome.OwnAnswer;
+
+    public override string ToString() =>
+        Code is { } code ? FormattableString.Invariant($"{Outcome} ({code})") : Outcome.ToString();
 }

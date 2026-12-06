@@ -13,6 +13,7 @@ internal sealed class LiveSession
     private volatile RoutingCache? _cache;
     private volatile DomainTracker? _tracker;
     private volatile DnsProxy? _proxy;
+    private volatile DnsListenerStatus? _dnsListener;
     private volatile string _mode = string.Empty;
     private volatile string _systemNames = string.Empty;
     private volatile string _listName = string.Empty;
@@ -33,6 +34,8 @@ internal sealed class LiveSession
     /// Name proxy of the session in flight.
     /// </summary>
     public DnsProxy? Proxy => _proxy;
+
+    public DnsListenerStatus? DnsListener => _dnsListener;
 
     /// <summary>
     /// How the session routes: by the list, everything through the tunnel, or by the configuration alone.
@@ -109,6 +112,8 @@ internal sealed class LiveSession
         _proxy = proxy;
     }
 
+    public void SetDnsListener(DnsListenerStatus listener) => _dnsListener = listener;
+
     /// <summary>
     /// Publishes what the system reaches the name proxy by.
     /// </summary>
@@ -125,6 +130,7 @@ internal sealed class LiveSession
         _cache = null;
         _tracker = null;
         _proxy = null;
+        _dnsListener = null;
         _mode = string.Empty;
         _systemNames = string.Empty;
         _listName = string.Empty;

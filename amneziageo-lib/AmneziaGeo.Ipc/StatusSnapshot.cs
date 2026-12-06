@@ -245,4 +245,6 @@ public sealed record StatusSnapshot(
     string UpdateSetupPin = "",
     IReadOnlyList<AmneziaGeo.Decl.TransportProxySummary>? TransportProxies = null,
     bool TestUpdateAvailable = false,
-    string TestUpdateUrl = "");
+    string TestUpdateUrl = "",
+    string? DnsFailureReason = null,
+    string? DnsConflictProcess = null);

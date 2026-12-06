@@ -2373,7 +2373,19 @@
     <value>потери в туннеле: пока нет данных</value>
   </data>
   <data name="Main_NamesUnrouted" xml:space="preserve">
-    <value>адреса сайтов определяет другая программа, сайты могут открываться дольше обычного</value>
+    <value>Не удалось проверить DNS AmneziaGeo. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsPortInUse" xml:space="preserve">
+    <value>Локальный порт DNS 53 занят. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsPortInUseBy" xml:space="preserve">
+    <value>Локальный порт DNS 53 занят программой {0}. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsProxyNoResponse" xml:space="preserve">
+    <value>Локальный DNS-прокси не ответил на проверку. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsSystemResolver" xml:space="preserve">
+    <value>Windows не удалось разрешить тестовое имя через DNS AmneziaGeo. Подробности в журнале.</value>
   </data>
   <data name="Main_CardActiveFlag" xml:space="preserve">
     <value>Выбран</value>

@@ -29,7 +29,7 @@ internal sealed class AgentControl
     private volatile LinkReading _link = LinkReading.Empty;
     private volatile LinkLossProbe? _probe;
     private volatile bool _awaitingRetry;
-    private volatile bool _dnsUnreachable;
+    private volatile DnsFailure? _dnsFailure;
     private volatile bool _wakePending;
     private CancellationTokenSource _change = new();
     private CancellationTokenSource _wake = new();
@@ -51,6 +51,10 @@ internal sealed class AgentControl
     public void SetConnected(bool value)
     {
         _connected = value;
+        if (!value)
+        {
+            _dnsFailure = null;
+        }
     }
 
     /// <summary>
@@ -112,19 +116,14 @@ internal sealed class AgentControl
     }
 
     /// <summary>
-    /// Whether the resolver this machine sends its lookups to stopped answering while a tunnel is up.
+    /// Failure of the DNS check.
     /// </summary>
-    public bool DnsUnreachable => _dnsUnreachable;
+    public DnsFailure? DnsFailure => _dnsFailure;
 
     /// <summary>
-    /// Records the resolver verdict and reports whether it moved.
+    /// Records the DNS failure.
     /// </summary>
-    public bool SetDnsUnreachable(bool unreachable)
-    {
-        var moved = _dnsUnreachable != unreachable;
-        _dnsUnreachable = unreachable;
-        return moved;
-    }
+    public bool SetDnsFailure(DnsFailure? failure) => Interlocked.Exchange(ref _dnsFailure, failure) != failure;
 
     /// <summary>
     /// A connected tunnel must be reconnected to apply a changed setting.
@@ -252,7 +251,7 @@ internal sealed class AgentControl
     public void SetRunning(bool value)
     {
         _running = value;
-        _connected = false;
+        SetConnected(false);
         _connectFailed = false;
         _connectFailReason = ConnectFailureReason.Unknown;
         _connectFailDetail = null;

@@ -123,10 +123,11 @@ internal static class AgentLink
     public static volatile int GeoUpdatedTick;
 
     /// <summary>
-    /// Whether names on this machine are resolved past the tunnel's name proxy; its rising edge fires the tray warning
-    /// balloon.
+    /// Carries the reason shown in the DNS warning.
     /// </summary>
-    public static volatile bool DnsUnreachable;
+    public sealed record DnsWarning(string? Reason, string? Process);
+
+    public static volatile DnsWarning? NamesUnrouted;
 
     /// <summary>
     /// Starts the connection loop; <paramref name="onState"/> receives 0 (disconnected) / 1 (transitioning) /
@@ -317,12 +318,12 @@ internal static class AgentLink
 
                         // Silent-resolver edge: the verdict holds while the conflict holds, so only its rise
                         // warns. The prev flag is static, so a reconnect over a standing verdict stays quiet.
-                        if (DnsUnreachable && !_prevDnsUnreachable)
+                        if (NamesUnrouted is not null && !_prevDnsUnreachable)
                         {
                             _onNamesUnrouted?.Invoke();
                         }
 
-                        _prevDnsUnreachable = DnsUnreachable;
+                        _prevDnsUnreachable = NamesUnrouted is not null;
                     }
                     else if (line.Length > 0 && line.Contains(OwnedByOtherKey, StringComparison.Ordinal))
                     {
@@ -339,7 +340,7 @@ internal static class AgentLink
             ClientLog.Detach();
             _writer = null;
             HasActiveConfig = false;
-            DnsUnreachable = false;
+            NamesUnrouted = null;
             DownloadInProgress = false;
             DownloadPercent = 0;
             CheckInProgress = false;
@@ -374,6 +375,8 @@ internal static class AgentLink
         var updateVer = default(string);
         var updateUrl = default(string);
         var namesUnrouted = false;
+        var dnsFailureReason = default(string);
+        var dnsConflictProcess = default(string);
 
         var reader = new Utf8JsonReader(_utf8.GetBytes(json));
         var prop = default(string);
@@ -460,6 +463,14 @@ internal static class AgentLink
             {
                 namesUnrouted = reader.TokenType == JsonTokenType.True;
             }
+            else if (prop == "dnsFailureReason" && reader.TokenType == JsonTokenType.String)
+            {
+                dnsFailureReason = reader.GetString();
+            }
+            else if (prop == "dnsConflictProcess" && reader.TokenType == JsonTokenType.String)
+            {
+                dnsConflictProcess = reader.GetString();
+            }
         }
 
         if (!haveStatus)
@@ -481,7 +492,7 @@ internal static class AgentLink
         CheckInProgress = updateChecking;
         CheckFailed = updateCheckFailed;
         GeoUpdatedTick = geoUpdatedTick;
-        DnsUnreachable = namesUnrouted;
+        NamesUnrouted = namesUnrouted ? new DnsWarning(dnsFailureReason, dnsConflictProcess) : null;
         UpdateVersion = updateVer ?? string.Empty;
         HasUpdateUrl = !string.IsNullOrWhiteSpace(updateUrl);
         HasActiveConfig = !string.IsNullOrEmpty(selected) || !string.IsNullOrEmpty(bound);

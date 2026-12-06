@@ -17,10 +17,12 @@ public static class TransportProxyCommands
         IReadOnlyDictionary<string, RunningTransportProxy>? actual = null,
         Func<ResolvedTransportProxy, CancellationToken, Task<TransportProxyProbeResult>>? probeTarget = null)
     {
-        var before = command.Op is IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy or IpcContract.OpSelectTransportProxy
-            && changed is not null
-            ? await TransportProxyChanges.CaptureAsync(store, running ?? [], ct,
-                command.Op == IpcContract.OpSelectTransportProxy ? null : actual).ConfigureAwait(false)
+        var planEdit = command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2;
+        var affected = planEdit ? (running ?? []).Where(config => config == command.Args[0]).ToArray() : running ?? [];
+        var before = changed is not null && (planEdit
+            || command.Op is IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy or IpcContract.OpSelectTransportProxy)
+            ? await TransportProxyChanges.CaptureAsync(store, affected, ct,
+                command.Op == IpcContract.OpSelectTransportProxy ? null : actual, compareSelection: planEdit).ConfigureAwait(false)
             : null;
         var ack = await ExecuteAsync(store, command, ct, probe, probeTarget).ConfigureAwait(false);
         if (ack is { Ok: true } && before is not null)

@@ -782,6 +782,118 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         Assert.Null(await reopened.ResolveAsync("fresh").ConfigureAwait(false));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOldSingleProxyChoiceProjectsOnlyItsEffectiveSelection(bool enabled)
+    {
+        await ConfigAsync("old", Key("server")).ConfigureAwait(false);
+        var first = await _catalog.SaveLocalAsync(null, Proxy("first"), ownerConfig: "old").ConfigureAwait(false);
+        var second = await _catalog.SaveLocalAsync(null, Proxy("second"), ownerConfig: "old").ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("old", new ProxyFailoverPlan(true, true,
+            [first, second], [second], [first, second])).ConfigureAwait(false);
+        await _catalog.SelectAsync("old", second, enabled: enabled).ConfigureAwait(false);
+
+        var plan = await _catalog.FailoverPlanAsync("old").ConfigureAwait(false);
+
+        Assert.Equal([first, second], plan.Order);
+        var disabled = enabled ? new[] { first } : [second, first];
+        Assert.Equal(disabled, plan.Disabled);
+        Assert.Equal(enabled, plan.Enabled);
+        Assert.Null(await _catalog.FailoverAsync("old").ConfigureAwait(false));
+        Assert.Equal(enabled ? second : null, (await _catalog.ResolveAsync("old").ConfigureAwait(false))?.Record.Reference);
+    }
+
+    [Fact]
+    public async Task EditingTheProxyListUsesItsCheckedOrderAndReturnsToDirectWhenCleared()
+    {
+        await ConfigAsync("office", Key("server")).ConfigureAwait(false);
+        var first = await _catalog.SaveLocalAsync(null, Proxy("first"), ownerConfig: "office").ConfigureAwait(false);
+        var second = await _catalog.SaveLocalAsync(null, Proxy("second"), ownerConfig: "office").ConfigureAwait(false);
+        await _catalog.SelectAsync("office", first).ConfigureAwait(false);
+
+        var old = await _catalog.FailoverPlanAsync("office").ConfigureAwait(false);
+        Assert.Equal(first, Assert.Single(old.Order));
+        Assert.Equal(first, Assert.Single(old.Manual));
+        Assert.Empty(old.Disabled);
+
+        await _catalog.ConfigureFailoverAsync("office", old with
+        {
+            Order = [second, first], Manual = [first, second],
+        }).ConfigureAwait(false);
+        var reopened = new TransportProxyCatalog(_store);
+
+        Assert.Equal([second, first], await reopened.FailoverAsync("office").ConfigureAwait(false));
+        Assert.Equal(second, (await reopened.ResolveAsync("office").ConfigureAwait(false))?.Record.Reference);
+
+        await _catalog.RemoveLocalAsync(second).ConfigureAwait(false);
+        Assert.Equal([second, first], await reopened.FailoverAsync("office").ConfigureAwait(false));
+        Assert.Equal(first, (await reopened.ResolveAsync("office").ConfigureAwait(false))?.Record.Reference);
+
+        var saved = await reopened.FailoverPlanAsync("office").ConfigureAwait(false);
+        await reopened.ConfigureFailoverAsync("office", saved with { Disabled = [first, second] }).ConfigureAwait(false);
+
+        Assert.Null(await reopened.FailoverAsync("office").ConfigureAwait(false));
+        Assert.Null(await reopened.ResolveAsync("office").ConfigureAwait(false));
+        Assert.False((await reopened.FailoverPlanAsync("office").ConfigureAwait(false)).Enabled);
+    }
+
+    [Fact]
+    public async Task LegacyGlobalDisableProjectsAllPreviouslyCheckedCandidatesAsOff()
+    {
+        await ConfigAsync("office", Key("server")).ConfigureAwait(false);
+        var first = await _catalog.SaveLocalAsync(null, Proxy("first"), ownerConfig: "office").ConfigureAwait(false);
+        var second = await _catalog.SaveLocalAsync(null, Proxy("second"), ownerConfig: "office").ConfigureAwait(false);
+        await _catalog.ConfigureFailoverAsync("office", new ProxyFailoverPlan(true, true,
+            [first, second], [second], [first, second])).ConfigureAwait(false);
+
+        var original = await _store.GetTransportProxyStateAsync().ConfigureAwait(false);
+        Assert.True(await _store.TrySaveTransportProxyStateAsync(original with
+        {
+            Revision = original.Revision + 1,
+            Selections = [Assert.Single(original.Selections) with { Enabled = false }],
+        }, original.Revision).ConfigureAwait(false));
+
+        var plan = await _catalog.FailoverPlanAsync("office").ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Equal([first, second], plan.Order);
+        Assert.Equal([second, first], plan.Disabled);
+        Assert.Null(await _catalog.ResolveAsync("office").ConfigureAwait(false));
+    }
+
+    [Fact]
+    public async Task AWithdrawnSelectionDoesNotSilentlyEnableDirect()
+    {
+        var target = await ConfigAsync("fresh", Key("server")).ConfigureAwait(false);
+        var config = (await _store.GetConfigTextAsync("fresh").ConfigureAwait(false))!;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var offered = SignedCatalog(key, Source, target.ServerKey, [Proxy("published")]) with { Version = 2, Automatic = true };
+        var embedded = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(offered, Web));
+        await _store.SaveConfigAsync("fresh", $"# AmneziaGeo Proxy List = {embedded}\n{config}").ConfigureAwait(false);
+        var published = SignedReference("published");
+        Assert.Equal(published, Assert.Single((await _catalog.FailoverAsync("fresh").ConfigureAwait(false))!));
+        var stale = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+
+        await _store.SaveConfigAsync("fresh", config).ConfigureAwait(false);
+
+        var rejected = await Assert.ThrowsAsync<TransportProxyFault>(() =>
+            _catalog.ConfigureFailoverAsync("fresh", stale with { Manual = [published] })).ConfigureAwait(false);
+        Assert.Equal("proxy-missing", rejected.Code);
+        await _catalog.ConfigureFailoverAsync("fresh", stale).ConfigureAwait(false);
+
+        Assert.Empty((await _catalog.FailoverAsync("fresh").ConfigureAwait(false))!);
+        var error = await Assert.ThrowsAsync<TransportProxyFault>(() => _catalog.ResolveAsync("fresh")).ConfigureAwait(false);
+        Assert.Equal("proxy-missing", error.Code);
+
+        var saved = await _catalog.FailoverPlanAsync("fresh").ConfigureAwait(false);
+        Assert.Equal(published, Assert.Single(saved.Order));
+        Assert.Empty(saved.Disabled);
+        await _catalog.ConfigureFailoverAsync("fresh", saved with { Disabled = [published] }).ConfigureAwait(false);
+
+        Assert.Null(await _catalog.FailoverAsync("fresh").ConfigureAwait(false));
+        Assert.Null(await _catalog.ResolveAsync("fresh").ConfigureAwait(false));
+    }
+
     [Fact]
     public async Task ASubscriptionResetWithdrawsPublishedCandidatesAndKeepsTheManualQueue()
     {

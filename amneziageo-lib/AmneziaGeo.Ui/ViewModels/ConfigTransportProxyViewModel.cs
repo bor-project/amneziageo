@@ -30,22 +30,32 @@ internal sealed partial class ConfigTransportViewModel
         ? new ProxyDestination(host, ConfigServices.EndpointPort("[Peer]\nEndpoint = " + _endpoint)) : null);
     public string ProxyTargetIdentity => $"{ConfigName}|{_draftProxyTarget?.Host}:{_draftProxyTarget?.Port}|{_draftProxyServerKey}|{_endpoint}";
     public string SelectedProxyProvider => SelectedSummary is { } summary ? TransportProxyPresentation.Source(summary.Local, summary.Sources) : string.Empty;
-    public string SelectedProxyAddress => EnabledProxyReferences.Count > 1
-        ? Loc.Instance.Get("Proxies_SelectedCount", EnabledProxyReferences.Count)
+    public string SelectedProxyAddress => SelectedProxyReferences.Count > 1
+        ? Loc.Instance.Get("Proxies_SelectedCount", SelectedProxyReferences.Count)
         : ShowSelectedProxy && SelectedSummary is { } summary
             ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
-            : EnabledProxyReferences.Count == 0 ? Loc.Instance.Get("Proxies_NotSelected") : string.Empty;
+            : SelectedProxyReferences.Count == 0 ? Loc.Instance.Get("Proxies_NotSelected") : string.Empty;
     public string SelectedProxyProtocol => SelectedSummary is { } summary ? TransportProxyPresentation.Transport(summary.Transport, summary.Http?.Method) : string.Empty;
     public bool SelectedProxyCdn => SelectedSummary?.Cdn == true;
-    public bool CanEnableSelectedProxy => _savedProxyAutomatic || HasSelectedProxy && (_selectedProxyEnabled
-        || SelectedSummary is { Missing: false } summary && ProxyCompatible(summary)
-        && (!_checkSelectedProxy || ShowSelectedProxy));
+    public bool CanEnableSelectedProxy => _proxyPlan is not null ? SelectedProxyReferences.Count > 0
+        : _savedProxyAutomatic || HasSelectedProxy && (_selectedProxyEnabled
+            || SelectedSummary is { Missing: false } summary && ProxyCompatible(summary)
+            && (!_checkSelectedProxy || ShowSelectedProxy));
     public bool SelectedProxyEnabled
     {
-        get => _proxyPlan is not null ? EnabledProxyReferences.Count > 0
+        get => _proxyPlan is { } plan ? plan.Enabled && SelectedProxyReferences.Count > 0
             : _savedProxyAutomatic ? _savedAutomaticEnabled : HasSelectedProxy && _selectedProxyEnabled;
         set
         {
+            if (_proxyPlan is not null)
+            {
+                if (!_choosingProxy && CanEnableSelectedProxy && SelectedProxyEnabled != value)
+                {
+                    _ = SetProxyUsageAsync(value);
+                }
+                return;
+            }
+
             if (_choosingProxy || !HasSelectedProxy || value && !CanEnableSelectedProxy || _selectedProxyEnabled == value)
             {
                 return;
@@ -61,6 +71,13 @@ internal sealed partial class ConfigTransportViewModel
 
     [RelayCommand]
     private void ChooseProxy() => ProxyListRequested?.Invoke(this);
+
+    [RelayCommand]
+    private async Task ToggleSelectedProxyAsync()
+    {
+        SelectedProxyEnabled = !SelectedProxyEnabled;
+        await SaveProxySelectionAsync();
+    }
 
     public bool AllowsProxy(TransportProxySummary summary) => ProxyCompatible(summary);
 
@@ -130,12 +147,13 @@ internal sealed partial class ConfigTransportViewModel
     public bool CanViewSelectedProxy => SelectedSummary is { Missing: false };
     public bool ShowRunningProxy => _proxyIsRunning;
     public RunningTransportProxy? RunningProxy => _proxyIsRunning ? _runningProxy : null;
-    public ProxyReference? UsedProxyReference => RunningProxy?.Reference ?? EnabledProxyReferences.FirstOrDefault();
+    public ProxyReference? UsedProxyReference => RunningProxy?.Reference
+        ?? (SelectedProxyEnabled ? SelectedProxyReferences.FirstOrDefault() : null);
     public bool RunningProxyIsHttpGet => _runningProxy?.Front is { Transport: "http", Http: { Version: 2, Method: "GET" } };
     public string RunningProxyDetails => TransportProxyPresentation.Running(_proxySummaries, _runningProxy);
     public bool CanViewRunningProxy => _proxyIsRunning && TransportProxyPresentation.FindRunning(_proxySummaries, _runningProxy?.Reference) is { Missing: false };
     private TransportProxySummary? SelectedSummary => TransportProxyPresentation.FindExact(_proxySummaries,
-        _proxyPlan is null ? SelectedProxyChoice?.Reference : EnabledProxyReferences.FirstOrDefault());
+        _proxyPlan is null ? SelectedProxyChoice?.Reference : SelectedProxyReferences.FirstOrDefault());
 
     public void ApplyRunningProxy(RunningTransportProxy? running, bool isRunning)
     {
@@ -172,7 +190,7 @@ internal sealed partial class ConfigTransportViewModel
             nameof(CanViewSelectedProxy), nameof(SelectedProxyIsHttpGet), nameof(ShowRunningProxy), nameof(RunningProxyDetails),
             nameof(RunningProxyIsHttpGet), nameof(CanViewRunningProxy), nameof(SelectedProxyProvider), nameof(SelectedProxyAddress),
             nameof(SelectedProxyProtocol), nameof(SelectedProxyCdn), nameof(SelectedProxyEnabled), nameof(CanEnableSelectedProxy),
-            nameof(UsedProxyReference), nameof(EnabledProxyReferences) })
+            nameof(UsedProxyReference), nameof(SelectedProxyReferences) })
         {
             OnPropertyChanged(name);
         }
@@ -379,6 +397,11 @@ internal sealed partial class ConfigTransportViewModel
 
     public Task SaveProxySelectionAsync()
     {
+        if (_proxyPlan is not null && !ProxySelectionDirty)
+        {
+            return _proxyPlanSave;
+        }
+
         if (!_applying && ConfigName.Length > 0 && !_savingProxy)
         {
             _proxySave = WriteProxySelectionAsync();
@@ -395,7 +418,7 @@ internal sealed partial class ConfigTransportViewModel
             while (ProxySelectionDirty)
             {
                 var reference = SelectedProxyChoice?.Reference;
-                var enabled = SelectedProxyEnabled;
+                var enabled = _selectedProxyEnabled;
                 var chosen = _proxyChosen;
                 var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpSelectTransportProxy,
                     [ConfigName, JsonSerializer.Serialize(reference, IpcJson.Options), enabled ? "on" : "off"]));

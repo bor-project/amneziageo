@@ -325,7 +325,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
                 : null;
             _unavailableProxies = summaries.Where(one => one.Reference != used?.Reference && context.AllowsProxy(one)
                 && _scopedProbes.TryGetValue(one.Reference, out var probe) && !TransportProxyWords.Verified(probe.Result)).ToArray();
-            var selected = context.EnabledProxyReferences.ToHashSet();
+            var selected = context.SelectedProxyReferences.ToHashSet();
             summaries = summaries.Where(one => one.Reference == used?.Reference || selected.Contains(one.Reference) || IsVerifiedFor(one, context))
                 .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context)
                     : selected.Contains(one.Reference) && !IsVerifiedFor(one, context) ? one with { Fault = string.Empty } : one).ToArray();
@@ -737,7 +737,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         {
             ApplyRows(_catalogue.Select(WithScopedProbe).ToArray());
         }
-        else if (e.PropertyName is nameof(ConfigTransportViewModel.SelectedProxyChoice) or nameof(ConfigTransportViewModel.EnabledProxyReferences))
+        else if (e.PropertyName is nameof(ConfigTransportViewModel.SelectedProxyChoice) or nameof(ConfigTransportViewModel.SelectedProxyReferences))
         {
             RefreshSelection();
         }

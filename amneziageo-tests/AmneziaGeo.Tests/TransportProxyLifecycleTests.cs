@@ -60,7 +60,7 @@ public sealed class TransportProxyLifecycleTests : IAsyncLifetime
         Assert.Single(await catalog.ListAsync().ConfigureAwait(false));
         var selection = await catalog.SelectionAsync("publisher").ConfigureAwait(false);
         Assert.NotNull(selection.Reference);
-        Assert.True(selection.Enabled);
+        Assert.False(selection.Enabled);
         Assert.False(selection.UserChosen);
         Assert.True((await ServerOfferStore.ReadAsync(_store, "publisher", text).ConfigureAwait(false)).Settles(offer));
     }

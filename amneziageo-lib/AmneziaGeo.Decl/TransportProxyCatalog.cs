@@ -335,7 +335,7 @@ public sealed class TransportProxyCatalog
     /// <summary>
     /// Saves the ordered proxy candidates of a configuration.
     /// </summary>
-    public async Task ConfigureFailoverAsync(string config, ProxyFailoverPlan plan, CancellationToken ct = default)
+    public async Task ConfigureFailoverAsync(string config, ProxyFailoverPlan plan, CancellationToken ct = default, bool selectionOnly = false)
     {
         if (plan.Order.Count > 256 || plan.Disabled.Count > 256 || plan.Manual.Count > 256)
         {
@@ -355,6 +355,7 @@ public sealed class TransportProxyCatalog
                 known.Add(prior);
             }
 
+            var enabled = selectionOnly ? ReadFailoverPlan(state, held, endpoint?.Target).Enabled : plan.Enabled;
             var candidates = Candidates(state, context).ToArray();
             foreach (var reference in plan.Manual.Distinct().Where(reference => !known.Contains(reference)))
             {
@@ -371,9 +372,9 @@ public sealed class TransportProxyCatalog
             var manual = plan.Manual.Distinct().Where(reference => !published.Contains(reference)).ToArray();
             var order = OrderedReferences(plan.Order, manual, published);
             var disabled = (held.Disabled ?? []).Where(reference => !order.Contains(reference))
-                .Concat(plan.Disabled).Concat(plan.Enabled ? [] : order).Distinct().ToArray();
+                .Concat(plan.Disabled).Distinct().ToArray();
             var primary = order.FirstOrDefault(reference => !disabled.Contains(reference));
-            if (primary is null && plan.Enabled && held.Automatic && held.Reference is { } last
+            if (primary is null && held.Automatic && held.Reference is { } last
                 && plan.Order.Contains(last) && !disabled.Contains(last))
             {
                 primary = last;
@@ -381,9 +382,27 @@ public sealed class TransportProxyCatalog
 
             var selection = held with
             {
-                Reference = primary, Automatic = true, Enabled = primary is not null, UserChosen = true,
+                Reference = primary, Automatic = true, Enabled = enabled && primary is not null, UserChosen = true,
                 Order = order, Disabled = disabled, Manual = manual,
             };
+            return (state with { Selections = [.. state.Selections.Select(one => one.Config == config ? selection : one)] }, true);
+        }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sets whether a configuration uses its selected proxies.
+    /// </summary>
+    public async Task SetUsageAsync(string config, bool enabled, CancellationToken ct = default)
+    {
+        await EnsureSelectionAsync(config, ct).ConfigureAwait(false);
+        var contexts = await ContextAsync(ct).ConfigureAwait(false);
+        var target = contexts.GetValueOrDefault(config)?.Target;
+        await ChangeAsync(state =>
+        {
+            var held = state.Selections.Single(one => one.Config == config);
+            var plan = ReadFailoverPlan(state, held, target);
+            var selected = plan.Order.Any(reference => !plan.Disabled.Contains(reference));
+            var selection = held with { Enabled = enabled && selected, UserChosen = held.UserChosen || selected };
             return (state with { Selections = [.. state.Selections.Select(one => one.Config == config ? selection : one)] }, true);
         }, ct).ConfigureAwait(false);
     }
@@ -428,14 +447,13 @@ public sealed class TransportProxyCatalog
         var disabled = selection.Disabled ?? [];
         if (selection.Automatic)
         {
-            if (includeDormant && selection.Enabled && selection.Reference is { } previous && !disabled.Contains(previous)
+            if (includeDormant && selection.Reference is { } previous && !disabled.Contains(previous)
                 && order.All(disabled.Contains))
             {
                 order = [previous, .. order];
             }
 
-            return new ProxyFailoverPlan(true, selection.Enabled, order,
-                selection.Enabled ? disabled : [.. disabled.Concat(order).Distinct()], manual);
+            return new ProxyFailoverPlan(true, selection.Enabled && order.Any(reference => !disabled.Contains(reference)), order, disabled, manual);
         }
 
         if (selection.Reference is { } reference)
@@ -451,9 +469,8 @@ public sealed class TransportProxyCatalog
             }
         }
 
-        var active = selection.Enabled ? selection.Reference : null;
-        return new ProxyFailoverPlan(false, active is not null, order,
-            [.. disabled.Concat(order).Where(reference => reference != active).Distinct()], manual);
+        return new ProxyFailoverPlan(false, selection.Enabled && selection.Reference is not null, order,
+            [.. disabled.Concat(order).Where(reference => reference != selection.Reference).Distinct()], manual);
     }
 
     private async Task<IReadOnlyList<ProxyReference>?> ActiveFailoverAsync(TransportProxySelection selection, CancellationToken ct)
@@ -954,7 +971,7 @@ public sealed class TransportProxyCatalog
             return primary is null ? state : state with
             {
                 Selections = [.. state.Selections.Select(one => one.Config == config
-                    ? one with { Automatic = true, Enabled = true, Reference = primary } : one)],
+                    ? one with { Automatic = true, Enabled = false, Reference = primary } : one)],
             };
         }
 
@@ -966,7 +983,7 @@ public sealed class TransportProxyCatalog
             .OrderBy(one => one.Legacy).ThenBy(one => one.Reference.Id, StringComparer.Ordinal).FirstOrDefault();
         return candidate is null ? state : state with
         {
-            Selections = [.. state.Selections.Select(one => one.Config == config ? one with { Reference = candidate.Reference, Enabled = true } : one)],
+            Selections = [.. state.Selections.Select(one => one.Config == config ? one with { Reference = candidate.Reference, Enabled = false } : one)],
         };
     }
 

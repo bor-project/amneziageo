@@ -117,6 +117,75 @@ public sealed class TransportProxyCommandTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task SelectionAndUsageCommandsKeepTheirOwnStateAndRestartOnlyWhenNeeded()
+    {
+        var key = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData("running-target"u8));
+        var config = $"[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = {key}\nEndpoint = vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0";
+        await _store.SaveConfigAsync("a", config).ConfigureAwait(false);
+        var catalog = TransportProxyCatalog.For(_store);
+        var proxy = new OfferedProxy("draft", "Relay", "websocket", "proxy.example.net", 443, "relay",
+            new OfferedProxyTls("proxy.example.net", ""), new OfferedProxyAuth("bearer", "test-token"), DateTimeOffset.MinValue);
+        var first = await catalog.SaveLocalAsync(null, proxy).ConfigureAwait(false);
+        var second = await catalog.SaveLocalAsync(null, proxy).ConfigureAwait(false);
+        var direct = RunningTransportProxy.From(null, config);
+        var fallback = RunningTransportProxy.From(await catalog.ResolveCandidateAsync("a", second).ConfigureAwait(false), config);
+        var changed = new List<string>();
+
+        var plan = await SaveAsync(direct, "on").ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Empty(plan.Order);
+
+        var staleEnabled = new ProxyFailoverPlan(true, true, [first, second], [], [first, second]);
+        plan = await EditAsync(direct, staleEnabled).ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Equal([first, second], plan.Order);
+        Assert.Empty(plan.Disabled);
+        Assert.Empty(changed);
+        Assert.Null(await catalog.FailoverAsync("a").ConfigureAwait(false));
+
+        plan = await SaveAsync(direct, "on").ConfigureAwait(false);
+        Assert.True(plan.Enabled);
+        Assert.Equal([first, second], await catalog.FailoverAsync("a").ConfigureAwait(false));
+        Assert.Equal(["a"], changed);
+
+        changed.Clear();
+        var staleDisabled = plan with { Enabled = false, Order = [second, first] };
+        plan = await EditAsync(fallback, staleDisabled).ConfigureAwait(false);
+        Assert.True(plan.Enabled);
+        Assert.Equal([second, first], await catalog.FailoverAsync("a").ConfigureAwait(false));
+        Assert.Empty(changed);
+
+        plan = await SaveAsync(fallback, "off").ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Equal([second, first], plan.Order);
+        Assert.Empty(plan.Disabled);
+        Assert.Null(await catalog.ResolveAsync("a").ConfigureAwait(false));
+        Assert.Equal(["a"], changed);
+
+        plan = await SaveAsync(direct, "on").ConfigureAwait(false);
+        Assert.True(plan.Enabled);
+        plan = await EditAsync(fallback, plan with { Disabled = [first, second] }).ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Null(await catalog.FailoverAsync("a").ConfigureAwait(false));
+
+        plan = await EditAsync(direct, plan with { Enabled = true, Disabled = [second] }).ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Equal(second, Assert.Single(plan.Disabled));
+        Assert.Null(await catalog.ResolveAsync("a").ConfigureAwait(false));
+
+        Task<ProxyFailoverPlan> EditAsync(RunningTransportProxy running, ProxyFailoverPlan updated) =>
+            SaveAsync(running, JsonSerializer.Serialize(updated, IpcJson.Options), "selection");
+
+        async Task<ProxyFailoverPlan> SaveAsync(RunningTransportProxy running, params string[] args)
+        {
+            var ack = await TransportProxyCommands.TryExecuteAsync(_store, new IpcCommand(IpcContract.OpProxyFailover, ["a", .. args]),
+                running: ["a"], changed: changed.Add, actual: new Dictionary<string, RunningTransportProxy> { ["a"] = running }).ConfigureAwait(false);
+            Assert.True(ack!.Ok, ack.Message);
+            return Assert.IsType<ProxyFailoverPlan>(JsonSerializer.Deserialize<ProxyFailoverPlan>(ack.Message, IpcJson.Options));
+        }
+    }
+
     private async Task<IpcAck> Execute(string op, params string[] args) =>
         (await TransportProxyCommands.TryExecuteAsync(_store, new IpcCommand(op, args)).ConfigureAwait(false))!;
 }

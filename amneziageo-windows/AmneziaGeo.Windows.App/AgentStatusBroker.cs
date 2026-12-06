@@ -264,7 +264,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                         MarkRestartRequired(config);
                     }
                 }, actual: command.Op is IpcContract.OpSaveTransportProxy or IpcContract.OpRemoveTransportProxy
-                    || command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2
+                    || command.Op == IpcContract.OpProxyFailover && command.Args.Count is 2 or 3
                     ? await RunningTransportProxiesAsync(ct).ConfigureAwait(false) : null).ConfigureAwait(false) is { } proxyAck)
             {
                 return proxyAck;

@@ -1186,14 +1186,28 @@ internal partial class ConfigViewModel : ViewModelBase
         }
     }
 
-    // Плашка режима на карточке: тот же set-websocket, что и в настройках конфигурации.
-    private async Task<bool> SaveProxyAsync(ConfigItemViewModel item)
+    private async Task<bool> SaveProxyAsync(ConfigItemViewModel item, bool enabled)
     {
-        var ack = await Ask(new IpcCommand(IpcContract.OpSelectTransportProxy,
-            [item.Name, System.Text.Json.JsonSerializer.Serialize(item.SelectedProxyReference, IpcJson.Options), item.ProxyEnabled ? "on" : "off"]));
+        var usage = enabled ? "on" : "off";
+        var usesPlan = item.HasProxyPlan;
+        var command = usesPlan
+            ? new IpcCommand(IpcContract.OpProxyFailover, [item.Name, usage])
+            : new IpcCommand(IpcContract.OpSelectTransportProxy,
+                [item.Name, System.Text.Json.JsonSerializer.Serialize(item.SelectedProxyReference, IpcJson.Options), usage]);
+        var ack = await Ask(command);
         if (ack?.Ok != true)
         {
             return false;
+        }
+
+        if (usesPlan)
+        {
+            if (TransportProxyWords.Read<ProxyFailoverPlan>(ack) is not { } plan)
+            {
+                return false;
+            }
+
+            item.ApplyProxyUsage(plan);
         }
 
         await _host.Home.ReconnectLiveAsync(item);

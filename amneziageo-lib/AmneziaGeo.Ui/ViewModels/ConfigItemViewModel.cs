@@ -293,7 +293,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     {
         var built = new List<CardTag>(2)
         {
-            new(Loc.Instance.Get("Proxies_Title"), ProxyEnabled, CanToggleProxy ? ToggleProxyCommand : null),
+            new(Loc.Instance.Get("Proxies_Title"), ProxyEnabled, ToggleProxyCommand),
         };
 
         if (ConfigTransportViewModel.RouterVisible && OperatingSystem.IsAndroid())

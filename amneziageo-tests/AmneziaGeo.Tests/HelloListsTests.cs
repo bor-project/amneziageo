@@ -516,10 +516,16 @@ public sealed class HelloListsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task BeforeAConnect_AListMarkedDefaultIsInUseWhenTheQuestionReturns()
+    public async Task BehindAConnect_AListMarkedDefaultIsInUseWhenTheQuestionReturns()
     {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await Asked(Lists(Item(First, "Unblock", "proxy|geosite:youtube", Morning, marked: true)))
-            .BeforeConnectAsync("office", Text, null, CancellationToken.None);
+            .BeforeConnectAsync("office", Text, _ =>
+            {
+                done.TrySetResult();
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         var list = Assert.Single(await _store.ListRoutingListsAsync());
         Assert.Equal(list.Id, await _store.GetSelectedRoutingListAsync());

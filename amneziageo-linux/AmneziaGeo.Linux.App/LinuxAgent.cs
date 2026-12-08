@@ -148,7 +148,12 @@ internal sealed class LinuxAgent : IDisposable
         _geoChecker = new GeoUpdateChecker(_store, _geoHttp, _geoFiles);
         _diagnostics = new DiagnosticsBundle(_store, log.Store);
         _geo = new GeoConfigurator(_store, _geoFiles);
-        _tunnel = new TunnelController(enginePath, interfaceName, log) { ServerAskedDown = ServerAskedDownAsync, FrontGone = FrontGoneAsync };
+        _tunnel = new TunnelController(enginePath, interfaceName, log)
+        {
+            ServerAskedDown = ServerAskedDownAsync,
+            ServerRoutingChanged = ServerRoutingChangedAsync,
+            FrontGone = FrontGoneAsync,
+        };
         _bundles = new BundleCommands(_store, _geo);
         _updater = new LinuxUpdater(_httpClient, log, PushAsync, _store, UpdateServersAsync);
         _proxy = new LocalProxyServer(new DirectProxyOutbound(), line => _log.Info("proxy", line));
@@ -689,6 +694,7 @@ internal sealed class LinuxAgent : IDisposable
         {
             _handshakeDueUtc = DateTime.MaxValue;
             _boundStatus = ConnectionStatus.Connected;
+            _ = Task.Run(() => ServerRoutingChangedAsync(CancellationToken.None));
             Stood();
             FindAppsLater();
             _log.Info("agent", $"connected: {_boundTarget}");
@@ -938,6 +944,9 @@ internal sealed class LinuxAgent : IDisposable
 
             case IpcContract.OpListSubscriptions:
                 return await Subscriptions().ListAsync(ct).ConfigureAwait(false);
+
+            case IpcContract.OpResetHelloCache:
+                return await ResetHelloCacheAsync(args, ct).ConfigureAwait(false);
 
             case IpcContract.OpApplyConfigUpdate:
                 return await ApplyConfigurationUpdateAsync(args, ct).ConfigureAwait(false);
@@ -1315,12 +1324,8 @@ internal sealed class LinuxAgent : IDisposable
         StartLossProbe(config);
         if (candidates is not null || await FirstHandshakeAsync(ct).ConfigureAwait(false))
         {
-            if (candidates is not null)
-            {
-                _offers.Warm([(configName, config)], OfferChangedAsync);
-            }
-
             _boundStatus = ConnectionStatus.Connected;
+            _offers.WarmFresh(configName, config, OfferChangedAsync, CancellationToken.None);
             Stood();
             FindAppsLater();
             _log.Info("agent", $"connected: {_boundTarget}");
@@ -1336,6 +1341,28 @@ internal sealed class LinuxAgent : IDisposable
         _log.Info("agent", $"{_boundTarget}: the interface is up, waiting for the server's first answer");
         await PushAsync(ct).ConfigureAwait(false);
         return new IpcAck(true, IpcMessage.Key("Agent_ConnectWaiting"));
+    }
+
+    private async Task ServerRoutingChangedAsync(CancellationToken session)
+    {
+        if (!session.IsCancellationRequested && _boundTarget is { Length: > 0 } config)
+        {
+            var text = await _store.GetConfigTextAsync(config, session).ConfigureAwait(false);
+            _offers.WarmFresh(config, text, OfferChangedAsync, session);
+        }
+    }
+
+    private async Task<IpcAck> ResetHelloCacheAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (args.Count != 1 || await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false) is not { } text)
+        {
+            return new IpcAck(false, "unknown-config");
+        }
+
+        var connected = await _offers.OfferAsync(args[0], text, ct).ConfigureAwait(false);
+        await ServerOfferStore.ResetAsync(_store, args[0], ct).ConfigureAwait(false);
+        _offers.WarmFresh(args[0], text, OfferChangedAsync, CancellationToken.None, connected);
+        return Ok();
     }
 
     // Takes the session down on the signal of its server, the way the command of the user does.
@@ -1509,7 +1536,7 @@ internal sealed class LinuxAgent : IDisposable
     {
         try
         {
-            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None).ConfigureAwait(false);
+            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None, _subscriptionAutoRefresh).ConfigureAwait(false);
             await GatedAsync(() => FlagRewrittenAsync(outcome, CancellationToken.None), CancellationToken.None).ConfigureAwait(false);
             await PushAsync(CancellationToken.None).ConfigureAwait(false);
         }
@@ -2126,7 +2153,7 @@ internal sealed class LinuxAgent : IDisposable
     }
 
     // Hands inbound access to the running tunnel; what a live session cannot take raises the reconnect banner.
-    private async Task ApplyInboundAsync(string name, ConfigTransport transport, CancellationToken ct)
+    private async Task ApplyInboundAsync(string name, ConfigTransport? transport, CancellationToken ct)
     {
         if (!_tunnel.Running || !string.Equals(name, _boundTarget, StringComparison.Ordinal))
         {
@@ -3468,10 +3495,8 @@ internal sealed class LinuxAgent : IDisposable
                 async () =>
                 {
                     await KeepServerListsAsync(config, CancellationToken.None).ConfigureAwait(false);
-                    if (await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false) is { } transport)
-                    {
-                        await ApplyInboundAsync(config, transport, CancellationToken.None).ConfigureAwait(false);
-                    }
+                    var transport = await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false);
+                    await ApplyInboundAsync(config, transport, CancellationToken.None).ConfigureAwait(false);
                     await ApplyRoutingAsync(CancellationToken.None).ConfigureAwait(false);
                 },
                 CancellationToken.None).ConfigureAwait(false);

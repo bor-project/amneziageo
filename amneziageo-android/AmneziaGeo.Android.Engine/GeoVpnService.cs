@@ -154,6 +154,7 @@ public sealed class GeoVpnService : VpnService
     /// The addresses of the server the signal to disconnect comes from.
     /// </summary>
     public const string ExtraSignalFrom = "signal-from";
+    public const string ExtraAllowSignalDisconnect = "allow-signal-disconnect";
 
     /// <summary>
     /// The addresses of the bases of rules and updates, knocked at outside the tunnel once it stops carrying.
@@ -875,7 +876,8 @@ public sealed class GeoVpnService : VpnService
 
                 replaced = Interlocked.Exchange(ref _dial, dial);
                 var ct = dial.Token;
-                var signal = TunnelSignal.Of(request.SignalPort, request.SignalFrom ?? [], request.Config, request.Ipv6);
+                var named = TunnelSignal.Of(request.SignalPort, request.SignalFrom ?? [], request.Config, request.Ipv6);
+                var signal = named is null ? null : named with { AllowDisconnect = request.AllowSignalDisconnect };
                 var steps = new DialSteps(
                     () => AndroidNetworks.Read(this).Under != NetworkSnapshot.NoNetwork,
                     token => BringUpRequestAsync(plan, request, signal, repair, token),
@@ -1503,7 +1505,16 @@ public sealed class GeoVpnService : VpnService
             if (signal is not null)
             {
                 var session = keepalive.Token;
-                _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDown(session), SignalNote, session));
+                _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDown(session), SignalNote, session,
+                    () =>
+                    {
+                        if (!session.IsCancellationRequested)
+                        {
+                            VpnBridge.PublishRoutingChanged(this, name);
+                        }
+
+                        return Task.CompletedTask;
+                    }));
             }
 
             if (relay is not null && _proxyPort > 0)
@@ -4442,7 +4453,8 @@ public sealed class GeoVpnService : VpnService
             intent.GetStringArrayExtra(ExtraVpnDns),
             intent.GetBooleanExtra(ExtraVpnDnsNetwork, false),
             ReadTransportProxy(intent),
-            SessionId: intent.GetStringExtra(ExtraSessionId) ?? string.Empty);
+            SessionId: intent.GetStringExtra(ExtraSessionId) ?? string.Empty,
+            AllowSignalDisconnect: intent.GetBooleanExtra(ExtraAllowSignalDisconnect, true));
     }
 
     // The stop the user asked for: what it takes down must not come back with always-on or after a kill.

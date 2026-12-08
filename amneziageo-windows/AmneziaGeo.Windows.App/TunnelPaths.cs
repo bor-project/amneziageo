@@ -1,3 +1,5 @@
+using AmneziaGeo.Decl;
+
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
@@ -40,10 +42,7 @@ internal static class TunnelPaths
     /// <summary>
     /// Settings key carrying the last-known-good resolved endpoint IP for a tunnel.
     /// </summary>
-    public static string EndpointIpKey(string name)
-    {
-        return $"endpoint-ip:{name}";
-    }
+    public static string EndpointIpKey(string name) => ServerOfferStore.EndpointKey(name);
 
     /// <summary>
     /// Carries the endpoint address for the current dial.

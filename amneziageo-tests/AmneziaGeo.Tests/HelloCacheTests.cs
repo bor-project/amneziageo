@@ -8,10 +8,7 @@ using Xunit;
 namespace AmneziaGeo.Tests;
 
 /// <summary>
-/// A server of ours is asked before the first connect and after its Endpoint or keys changed; later connects take the
-/// kept answer, and the server is asked behind them once a day. A question that gets no answer changes nothing and is
-/// put again after a pause that doubles; answers of another kind take a server of ours back only a few in a row, or
-/// one on a refresh.
+/// Connects use the current offer and refresh it in the background. Periodic checks back off after a timeout.
 /// </summary>
 public sealed class HelloCacheTests : IAsyncLifetime
 {
@@ -47,19 +44,21 @@ public sealed class HelloCacheTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AServerOfOurs_IsTakenAsKeptAtTheNextConnectWithoutAQuestion()
+    public async Task ARecentOfferIsReusedWhileReconnectAsksAgain()
     {
+        var later = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         var asked = 0;
-        var offers = new ServerOffers(_store, ask: (_, _) =>
-            Task.FromResult(new HelloReply(Offer(Interlocked.Increment(ref asked) == 1 ? 8446 : 9446), true)), time: _clock);
+        var offers = new ServerOffers(_store, ask: (_, _) => Interlocked.Increment(ref asked) == 1
+            ? Task.FromResult(new HelloReply(Offer(8446), true)) : later.Task, time: _clock);
 
         await offers.AskAsync("office", Text, CancellationToken.None);
         _clock.Pass(ServerOffers.FreshFor - TimeSpan.FromMinutes(1));
-        var offer = await offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-        await Task.Delay(300);
+        var offer = await offers.BeforeConnectAsync("office", Text, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(8446, offer.WebSocketPort);
-        Assert.Equal(1, Volatile.Read(ref asked));
+        later.SetResult(new HelloReply(Offer(9446), true));
+        await KeptAsync(found => found.Offer.WebSocketPort == 9446);
+        Assert.Equal(2, Volatile.Read(ref asked));
     }
 
     [Fact]
@@ -83,7 +82,7 @@ public sealed class HelloCacheTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AConfigWhoseEndpointMoved_WaitsForTheAnswerAgain()
+    public async Task AConfigWhoseEndpointMoved_AsksTheNewEndpointInTheBackground()
     {
         var later = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
         var asked = 0;
@@ -92,12 +91,17 @@ public sealed class HelloCacheTests : IAsyncLifetime
         var moved = Text.Replace("51820", "51821", StringComparison.Ordinal);
 
         await offers.AskAsync("office", Text, CancellationToken.None);
-        var connect = offers.BeforeConnectAsync("office", moved, null, CancellationToken.None);
-        await Task.WhenAny(connect, Task.Delay(300));
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cached = await offers.BeforeConnectAsync("office", moved, _ =>
+        {
+            changed.TrySetResult();
+            return Task.CompletedTask;
+        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.False(connect.IsCompleted);
+        Assert.False(cached.Ours);
         later.SetResult(new HelloReply(Offer(9446), true));
-        Assert.Equal(9446, (await connect).WebSocketPort);
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(9446, (await offers.OfferAsync("office", moved, CancellationToken.None)).WebSocketPort);
     }
 
     [Fact]

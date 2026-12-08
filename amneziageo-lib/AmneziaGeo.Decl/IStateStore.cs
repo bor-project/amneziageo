@@ -375,6 +375,15 @@ public interface IStateStore
     Task RemoveSettingAsync(string key, CancellationToken ct = default) => SetSettingAsync(key, string.Empty, ct);
 
     /// <summary>
+    /// Removes the saved hello and endpoint address for one configuration.
+    /// </summary>
+    async Task ClearServerCacheAsync(string name, CancellationToken ct = default)
+    {
+        await RemoveSettingAsync(ServerOfferStore.Key(name), ct).ConfigureAwait(false);
+        await RemoveSettingAsync(ServerOfferStore.EndpointKey(name), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Inserts or updates the live runtime state for a config.
     /// </summary>
     Task SaveTunnelStateAsync(TunnelState state, CancellationToken ct = default);

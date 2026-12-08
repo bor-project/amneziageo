@@ -156,7 +156,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     /// <summary>
     /// Checks the revision offered to one configuration.
     /// </summary>
-    public async Task<SubscriptionOutcome> CheckForConfigAsync(string config, CancellationToken ct)
+    public async Task<SubscriptionOutcome> CheckForConfigAsync(string config, CancellationToken ct, bool autoApply = false)
     {
         var member = (await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false)).FirstOrDefault(one => one.ConfigName == config);
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == member?.Subscription);
@@ -164,7 +164,12 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         {
             return SubscriptionOutcome.Of(new IpcAck(true, string.Empty));
         }
-        var result = await Refresher().CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
+        var refresher = Refresher();
+        var text = await library.TextAsync(config, ct).ConfigureAwait(false);
+        var kept = autoApply ? await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false) : null;
+        var result = kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
+            ? await refresher.AutoRefreshAsync(subscription.Name, kept.Asked, ct, onlyConfig: config).ConfigureAwait(false)
+            : await refresher.CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
         return new(new IpcAck(result.Ok, result.Error), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
     }
 

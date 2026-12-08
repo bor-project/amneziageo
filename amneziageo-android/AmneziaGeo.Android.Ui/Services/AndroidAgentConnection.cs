@@ -81,6 +81,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private IReadOnlyDictionary<string, (TransportProxySelection Selection, ProxyFailoverPlan Plan)> _transportSelections =
         new Dictionary<string, (TransportProxySelection, ProxyFailoverPlan)>();
     private readonly SemaphoreSlim _transportRefreshGate = new(1, 1);
+    private readonly SemaphoreSlim _offerRefreshGate = new(1, 1);
+    private string? _signalRebuilding;
     private readonly GeoConfigurator _geo;
     private readonly GeoFileUpdater _geoUpdater;
     private readonly AndroidGeoFileStore _geoFiles;
@@ -523,6 +525,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
             case IpcContract.OpListSubscriptions:
                 return await ListSubscriptionsAsync().ConfigureAwait(false);
+
+            case IpcContract.OpResetHelloCache:
+                return await ResetHelloCacheAsync(args).ConfigureAwait(false);
 
             case IpcContract.OpApplyConfigUpdate:
                 return await ApplyConfigurationUpdateAsync(args).ConfigureAwait(false);
@@ -1083,6 +1088,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         {
             intent.PutExtra(GeoVpnService.ExtraSignalPort, signal.Port);
             intent.PutExtra(GeoVpnService.ExtraSignalFrom, [.. signal.Sources]);
+            intent.PutExtra(GeoVpnService.ExtraAllowSignalDisconnect, signal.AllowDisconnect);
         }
 
         if (bases is { Length: > 0 })
@@ -1124,7 +1130,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             bypassPkgs is { Length: > 0 } ? bypassPkgs : null, localInTunnel, front?.Offered ?? false,
             notice, signal?.Port ?? 0, signal is null ? null : [.. signal.Sources],
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
-            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, ProxyCandidates: proxyCandidates);
+            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, ProxyCandidates: proxyCandidates,
+            AllowSignalDisconnect: signal?.AllowDisconnect ?? true);
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -1463,6 +1470,17 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             return;
         }
 
+        if (intent.GetStringExtra(VpnBridge.ExtraRoutingChanged) is { Length: > 0 } config)
+        {
+            if (string.Equals(config, _boundTarget, StringComparison.Ordinal))
+            {
+                _offers.WarmFresh(config, _configs.GetValueOrDefault(config), OfferChangedAsync, CancellationToken.None,
+                    refreshed: () => FollowSignalAsync(config));
+            }
+
+            return;
+        }
+
         var trace = intent.GetStringExtra(VpnBridge.ExtraTrace);
         if (trace is not null)
         {
@@ -1538,9 +1556,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 if (_boundStatus != ConnectionStatus.Connected)
                 {
                     FindAppsLater();
-                    if (!string.IsNullOrEmpty(session) && _transportSelections.GetValueOrDefault(session).Selection?.Automatic == true)
+                    if (!string.IsNullOrEmpty(session))
                     {
-                        _offers.Warm([(session, _configs.GetValueOrDefault(session))], OfferChangedAsync);
+                        _offers.WarmFresh(session, _configs.GetValueOrDefault(session), OfferChangedAsync, CancellationToken.None,
+                            refreshed: () => FollowSignalAsync(session));
                     }
                 }
 
@@ -3476,13 +3495,22 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     // Reads what the servers of the configurations offer, as last kept.
     private async Task RefreshOffersAsync()
     {
-        var offered = new Dictionary<string, ServerOffer>(StringComparer.Ordinal);
-        foreach (var (name, text) in _configs.ToList())
+        await _offerRefreshGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            offered[name] = await _offers.OfferAsync(name, text, CancellationToken.None).ConfigureAwait(false);
+            var offered = new Dictionary<string, ServerOffer>(StringComparer.Ordinal);
+            foreach (var (name, text) in _configs.ToList())
+            {
+                offered[name] = await _offers.OfferAsync(name, text, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            _offered = offered;
+        }
+        finally
+        {
+            _offerRefreshGate.Release();
         }
 
-        _offered = offered;
         await RefreshTransportProxiesAsync().ConfigureAwait(false);
     }
 
@@ -3497,6 +3525,20 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     // Every configuration with its text, for their servers to be asked what they offer.
     private IReadOnlyList<(string Config, string? Text)> OfferTargets() =>
         [.. _configs.ToList().Select(entry => (entry.Key, (string?)entry.Value))];
+
+    private async Task<IpcAck> ResetHelloCacheAsync(IReadOnlyList<string> args)
+    {
+        if (args.Count != 1 || !_configs.TryGetValue(args[0], out var text))
+        {
+            return new IpcAck(false, "unknown-config");
+        }
+
+        var connected = await _offers.OfferAsync(args[0], text, CancellationToken.None).ConfigureAwait(false);
+        await ServerOfferStore.ResetAsync(_store, args[0], CancellationToken.None).ConfigureAwait(false);
+        await RefreshOffersAsync().ConfigureAwait(false);
+        _offers.WarmFresh(args[0], text, OfferChangedAsync, CancellationToken.None, connected);
+        return Ok();
+    }
 
     // Refreshes the proxy catalog from server offers.
     private async Task<IpcAck> RefreshProxyCatalogAsync(IReadOnlyList<string> args)
@@ -3581,6 +3623,43 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         await RefreshRoutingSummariesAsync().ConfigureAwait(false);
         await RefreshGeoSourcesAsync().ConfigureAwait(false);
         PushSnapshot();
+    }
+
+    private async Task FollowSignalAsync(string config)
+    {
+        if (!_dialWanted || !_active || !string.Equals(config, _boundTarget, StringComparison.Ordinal)
+            || VpnBridge.ReadRequest() is not { SessionId.Length: > 0 } request
+            || !string.Equals(config, request.Name, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var transport = _transports.GetValueOrDefault(config);
+        var offer = await _offers.OfferAsync(config, request.Config, CancellationToken.None).ConfigureAwait(false);
+        var signal = TunnelSignal.Of(offer, request.Config, request.Ipv6, transport?.AllowSignal != false);
+        if (signal is null || signal.Port == request.SignalPort && signal.AllowDisconnect == request.AllowSignalDisconnect
+            && signal.Sources.SequenceEqual(request.SignalFrom ?? [], StringComparer.Ordinal))
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _signalRebuilding, request.SessionId, null) is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_dialWanted && VpnBridge.ReadRequest()?.SessionId == request.SessionId
+                && !(await SetConnectionAsync("connect", config).ConfigureAwait(false)).Ok)
+            {
+                RequireRestart();
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _signalRebuilding, null);
+        }
     }
 
     private async Task RefreshRunningTransportAsync()
@@ -5333,7 +5412,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     {
         try
         {
-            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None).ConfigureAwait(false);
+            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None, _subscriptionAutoRefresh).ConfigureAwait(false);
             FlagRewritten(outcome);
             DropRunningIfGone();
             await RefreshSubscriptionMembersAsync().ConfigureAwait(false);

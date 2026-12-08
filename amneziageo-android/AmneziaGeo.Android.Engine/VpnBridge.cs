@@ -41,7 +41,8 @@ public sealed record VpnRequest(
     string SessionId = "",
     string TransportProxyFault = "",
     bool StartClaimed = false,
-    IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null);
+    IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null,
+    bool AllowSignalDisconnect = true);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that
@@ -96,6 +97,7 @@ public static class VpnBridge
     /// Routing line extra.
     /// </summary>
     public const string ExtraTrace = "trace";
+    public const string ExtraRoutingChanged = "routing-changed";
 
     /// <summary>
     /// Event line extra: one the head keeps whatever its capture floor is.
@@ -345,6 +347,13 @@ public static class VpnBridge
     {
         var intent = Broadcast(context, ActionEvent);
         intent.PutExtra(ExtraTrace, line);
+        context.SendBroadcast(intent);
+    }
+
+    public static void PublishRoutingChanged(Context context, string config)
+    {
+        var intent = Broadcast(context, ActionEvent);
+        intent.PutExtra(ExtraRoutingChanged, config);
         context.SendBroadcast(intent);
     }
 

@@ -234,6 +234,11 @@ public static class IpcContract
     public const string OpApplyConfigUpdate = "apply-config-update";
 
     /// <summary>
+    /// Clears the server cache of the configuration argument.
+    /// </summary>
+    public const string OpResetHelloCache = "reset-hello-cache";
+
+    /// <summary>
     /// Drops a subscription; the second argument "configs" drops what it brought in as well.
     /// </summary>
     public const string OpRemoveSubscription = "remove-subscription";

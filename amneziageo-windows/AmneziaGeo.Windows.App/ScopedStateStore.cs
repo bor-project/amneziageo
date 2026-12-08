@@ -103,6 +103,9 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     }
 
     /// <inheritdoc/>
+    public Task ClearServerCacheAsync(string name, CancellationToken ct = default) => user.ClearServerCacheAsync(name, ct);
+
+    /// <inheritdoc/>
     public async Task<IReadOnlyDictionary<string, string>> GetSettingsAsync(CancellationToken ct = default)
     {
         var userSettings = await user.GetSettingsAsync(ct);

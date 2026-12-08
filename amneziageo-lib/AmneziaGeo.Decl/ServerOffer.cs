@@ -159,6 +159,7 @@ public sealed class ServerOffer
     public const string ProxiesV2Feature = "proxiesV2";
 
     public const string InboundAccessFeature = "inboundAccess";
+    public const string RoutingFeature = "routing";
 
     /// <summary>
     /// The feature that measures the speed of the way to the server.
@@ -350,8 +351,14 @@ public sealed class ServerOffer
     /// The TCP port the device takes the signal to disconnect on, at its address inside the tunnel; zero when the
     /// server sends none.
     /// </summary>
-    public int SignalPort =>
-        Arguments(DisconnectFeature) is { } arguments
+    public int SignalPort => SignalPortOf(DisconnectFeature);
+    public int RoutingSignalPort => SignalPortOf(RoutingFeature);
+    public string RoutingRevision => Arguments(RoutingFeature) is { ValueKind: JsonValueKind.Object } arguments
+        && Text(arguments, "revision") is { Length: 64 } revision && revision.All(char.IsAsciiHexDigit)
+        ? revision : string.Empty;
+
+    private int SignalPortOf(string feature) =>
+        Arguments(feature) is { ValueKind: JsonValueKind.Object } arguments
         && arguments.TryGetProperty("port", out var port)
         && port.ValueKind == JsonValueKind.Number
         && port.TryGetInt32(out var number)
@@ -459,9 +466,12 @@ public sealed class ServerOffer
     /// <summary>
     /// Returns the addresses the signal to disconnect comes from; none when the server names none.
     /// </summary>
-    public IReadOnlyList<string> SignalSources()
+    public IReadOnlyList<string> SignalSources() => SignalSourcesOf(DisconnectFeature);
+    public IReadOnlyList<string> RoutingSignalSources() => SignalSourcesOf(RoutingFeature);
+
+    private IReadOnlyList<string> SignalSourcesOf(string feature)
     {
-        if (Arguments(DisconnectFeature) is not { } arguments
+        if (Arguments(feature) is not { ValueKind: JsonValueKind.Object } arguments
             || !arguments.TryGetProperty("from", out var from)
             || from.ValueKind != JsonValueKind.Array)
         {
@@ -704,11 +714,18 @@ public sealed class ServerOffer
             && WebSocketPort == other.WebSocketPort
             && string.Equals(WebSocketPath, other.WebSocketPath, StringComparison.Ordinal)
             && string.Equals(ProxyMeaning(), other.ProxyMeaning(), StringComparison.Ordinal)
-            && SettlesInbound(other);
+            && SettlesInbound(other)
+            && SettlesSignals(other);
     }
 
     public bool SettlesInbound(ServerOffer other) =>
         string.Equals(InboundMeaning(), other.InboundMeaning(), StringComparison.Ordinal);
+
+    public bool SettlesSignals(ServerOffer other) => SignalPort == other.SignalPort
+        && SignalAllowed == other.SignalAllowed
+        && RoutingSignalPort == other.RoutingSignalPort
+        && SignalSources().SequenceEqual(other.SignalSources(), StringComparer.Ordinal)
+        && RoutingSignalSources().SequenceEqual(other.RoutingSignalSources(), StringComparer.Ordinal);
 
     private string InboundMeaning() => !HasInboundAccess ? "absent"
         : InboundAccess is { } access ? string.Join('\n', access.Sources.Order(StringComparer.Ordinal)) : "invalid";
@@ -881,7 +898,7 @@ public sealed record KeptOffer(
 /// <summary>
 /// Keeps what the servers of the configs offer in the settings of the store, one entry per config.
 /// </summary>
-public static class ServerOfferStore
+public static partial class ServerOfferStore
 {
     /// <summary>
     /// The prefix of the setting an offer is kept under.
@@ -1029,26 +1046,34 @@ public static class ServerOfferStore
     public static async Task MoveAsync(IStateStore store, string oldName, string newName, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-
-        var raw = await store.GetSettingAsync(Key(oldName), ct).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(raw))
+        if (string.Equals(oldName, newName, StringComparison.Ordinal))
         {
             return;
         }
 
-        await store.SetSettingAsync(Key(newName), raw, ct).ConfigureAwait(false);
-        await store.SetSettingAsync(Key(oldName), string.Empty, ct).ConfigureAwait(false);
+        var cache = Cache(store, oldName);
+        await cache.Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var raw = await store.GetSettingAsync(Key(oldName), ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(raw))
+            {
+                await store.SetSettingAsync(Key(newName), raw, ct).ConfigureAwait(false);
+            }
+
+            await ClearCacheAsync(store, oldName, cache, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            cache.Gate.Release();
+        }
     }
 
     /// <summary>
-    /// Forgets the offer of a config.
+    /// Forgets the offer and endpoint cache of a config.
     /// </summary>
-    public static Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-
-        return store.SetSettingAsync(Key(config), string.Empty, ct);
-    }
+    public static Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default) =>
+        ResetAsync(store, config, ct);
 
     // Reads a count kept under a name, none where it is missing.
     private static int Count(JsonElement root, string name) =>

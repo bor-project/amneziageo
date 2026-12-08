@@ -18,6 +18,8 @@ namespace AmneziaGeo.Ipc;
 /// <param name="ServerKey">The public key of the server.</param>
 public sealed record SignalPlace(IReadOnlyList<IPAddress> At, int Port, IReadOnlyList<IPAddress> From, string PrivateKey, string ServerKey)
 {
+    public bool AllowDisconnect { get; init; } = true;
+
     /// <summary>
     /// The routes that lead back to where the signal comes from, one address each.
     /// </summary>
@@ -60,6 +62,7 @@ public static class ServerSignal
     /// The word the signal carries.
     /// </summary>
     public const string Word = "disconnect";
+    public const string RoutingChanged = "routing-changed";
 
     /// <summary>
     /// How long one caller is given to say the signal.
@@ -74,19 +77,23 @@ public static class ServerSignal
     /// Listens at every address of the place until cancelled and runs the action each time a signal that holds was
     /// taken and answered.
     /// </summary>
-    public static Task ListenAsync(SignalPlace place, Func<Task> down, Action<string, Exception?>? note, CancellationToken ct)
+    public static Task ListenAsync(SignalPlace place, Func<Task> down, Action<string, Exception?>? note, CancellationToken ct,
+        Func<Task>? routingChanged = null)
     {
         ArgumentNullException.ThrowIfNull(place);
         ArgumentNullException.ThrowIfNull(down);
 
-        return Task.WhenAll(place.At.Select(address => ListenAtAsync(address, place, down, note, ct)));
+        return Task.WhenAll(place.At.Select(address => ListenAtAsync(address, place, down, routingChanged, note, ct)));
     }
 
     /// <summary>
     /// Runs the exchange over one connection: hands out a nonce, opens the signal sealed under it and answers that it
     /// was taken. Returns whether a signal that holds was taken.
     /// </summary>
-    public static async Task<bool> TakeAsync(Stream stream, SignalPlace place, CancellationToken ct)
+    public static async Task<bool> TakeAsync(Stream stream, SignalPlace place, CancellationToken ct) =>
+        await TakeWordAsync(stream, place, false, ct).ConfigureAwait(false) is not null;
+
+    private static async Task<string?> TakeWordAsync(Stream stream, SignalPlace place, bool takesRoutingChanges, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(place);
@@ -95,23 +102,25 @@ public static class ServerSignal
         await WriteAsync(stream, Greeting(nonce), ct).ConfigureAwait(false);
         if (await LineAsync(stream, ct).ConfigureAwait(false) is not { } line || Sealed(line) is not { } said)
         {
-            return false;
+            return null;
         }
 
         var body = ServiceToken.Open(place.PrivateKey, place.ServerKey, nonce, said.Iv, said.Data, ServiceToken.SignalContext);
-        if (body is null || !string.Equals(Signal(body), Word, StringComparison.Ordinal))
+        var word = body is null ? null : Signal(body);
+        if (!(word == Word && place.AllowDisconnect || word == RoutingChanged && takesRoutingChanges))
         {
-            return false;
+            return null;
         }
 
-        var answer = ServiceToken.Seal(place.PrivateKey, place.ServerKey, nonce, Taken(), ServiceToken.SignalContext);
+        var answer = ServiceToken.Seal(place.PrivateKey, place.ServerKey, nonce, Taken(word!), ServiceToken.SignalContext);
         await WriteAsync(stream, Sealed(answer.Iv, answer.Data), ct).ConfigureAwait(false);
 
-        return true;
+        return word;
     }
 
     // Listens at one address; an address the machine does not carry yet is waited for.
-    private static async Task ListenAtAsync(IPAddress address, SignalPlace place, Func<Task> down, Action<string, Exception?>? note, CancellationToken ct)
+    private static async Task ListenAtAsync(IPAddress address, SignalPlace place, Func<Task> down, Func<Task>? routingChanged,
+        Action<string, Exception?>? note, CancellationToken ct)
     {
         if (await BindAsync(address, place.Port, note, ct).ConfigureAwait(false) is not { } listener)
         {
@@ -126,7 +135,7 @@ public static class ServerSignal
                 try
                 {
                     var caller = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-                    _ = Task.Run(() => ServeAsync(caller, place, down, note, ct), CancellationToken.None);
+                    _ = Task.Run(() => ServeAsync(caller, place, down, routingChanged, note, ct), CancellationToken.None);
                 }
                 catch (OperationCanceledException)
                 {
@@ -183,9 +192,10 @@ public static class ServerSignal
     }
 
     // Hears one caller out; the tunnel goes down after the answer has left.
-    private static async Task ServeAsync(TcpClient caller, SignalPlace place, Func<Task> down, Action<string, Exception?>? note, CancellationToken ct)
+    private static async Task ServeAsync(TcpClient caller, SignalPlace place, Func<Task> down, Func<Task>? routingChanged,
+        Action<string, Exception?>? note, CancellationToken ct)
     {
-        var taken = false;
+        var word = default(string);
         using (caller)
         {
             var remote = (caller.Client.RemoteEndPoint as IPEndPoint)?.Address;
@@ -201,8 +211,8 @@ public static class ServerSignal
             try
             {
                 var stream = caller.GetStream();
-                taken = await TakeAsync(stream, place, limit.Token).ConfigureAwait(false);
-                if (taken)
+                word = await TakeWordAsync(stream, place, routingChanged is not null, limit.Token).ConfigureAwait(false);
+                if (word is not null)
                 {
                     caller.Client.Shutdown(SocketShutdown.Send);
                     await stream.CopyToAsync(Stream.Null, limit.Token).ConfigureAwait(false);
@@ -212,21 +222,28 @@ public static class ServerSignal
             {
             }
 
-            if (!taken)
+            if (word is null)
             {
                 note?.Invoke($"what {from} said on the port of the signal to disconnect is not a signal of the server", null);
                 return;
             }
         }
 
-        note?.Invoke("the server asked this device to disconnect", null);
         try
         {
-            await down().ConfigureAwait(false);
+            if (word == RoutingChanged)
+            {
+                await routingChanged!().ConfigureAwait(false);
+            }
+            else
+            {
+                note?.Invoke("the server asked this device to disconnect", null);
+                await down().ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            note?.Invoke("the tunnel could not be taken down on the signal of the server", ex);
+            note?.Invoke($"the server signal {word} could not be handled", ex);
         }
     }
 
@@ -269,13 +286,13 @@ public static class ServerSignal
         writer.WriteString("data", data);
     });
 
-    private static byte[] Taken()
+    private static byte[] Taken(string word)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteString("signal", Word);
+            writer.WriteString("signal", word);
             writer.WriteBoolean("taken", true);
             writer.WriteEndObject();
         }

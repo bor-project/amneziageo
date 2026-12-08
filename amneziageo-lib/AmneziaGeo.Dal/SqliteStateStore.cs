@@ -2125,6 +2125,23 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     }
 
     /// <inheritdoc/>
+    public async Task ClearServerCacheAsync(string name, CancellationToken ct = default)
+    {
+        var lease = await LeaseAsync(ct).ConfigureAwait(false);
+        await using (lease.ConfigureAwait(false))
+        {
+            var command = lease.Connection.CreateCommand();
+            await using (command.ConfigureAwait(false))
+            {
+                command.CommandText = "DELETE FROM settings WHERE key IN ($offer, $address);";
+                command.Parameters.AddWithValue("$offer", ServerOfferStore.Key(name));
+                command.Parameters.AddWithValue("$address", ServerOfferStore.EndpointKey(name));
+                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     public async Task<bool> ConfigExistsAsync(string name, CancellationToken ct = default)
     {
         var lease = await LeaseAsync(ct).ConfigureAwait(false);

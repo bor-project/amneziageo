@@ -304,6 +304,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpAddSubscription => await AskNewServersAsync(await AddSubscriptionAsync(command.Args, ct), ct),
                 IpcContract.OpListSubscriptions => await ListSubscriptionsAsync(ct),
                 IpcContract.OpApplyConfigUpdate => await ApplyConfigurationUpdateAsync(command.Args, ct),
+                IpcContract.OpResetHelloCache => await ResetHelloCacheAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpRefreshSubscription => await AskNewServersAsync(await RefreshSubscriptionAsync(command.Args, ct), ct),
                 IpcContract.OpRemoveSubscription => await RemoveSubscriptionAsync(command.Args, ct),
                 IpcContract.OpConfigSubscription => await ConfigSubscriptionAsync(command.Args, ct),
@@ -579,8 +580,14 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         try
         {
             var scope = CurrentScope;
-            var outcome = await new SubscriptionService(geoHttp, scope.Store, new ScopeLibrary(this, scope)).CheckForConfigAsync(config, CancellationToken.None).ConfigureAwait(false);
-            TakeRefreshed(outcome);
+            var settings = await new SettingsStore(scope.Store).LoadAsync(CancellationToken.None).ConfigureAwait(false);
+            var outcome = await new SubscriptionService(geoHttp, scope.Store, new ScopeLibrary(this, scope))
+                .CheckForConfigAsync(config, CancellationToken.None, settings.SubscriptionAutoRefresh).ConfigureAwait(false);
+            if (activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
+            {
+                TakeRefreshed(outcome);
+            }
+
             await BroadcastIfChangedAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -1655,6 +1662,66 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         scope.Offers.Warm([(config, text)], OfferChangedAsync);
 
         return new IpcAck(true, OfferReply.Render(config, await scope.Offers.OfferAsync(config, text, ct).ConfigureAwait(false)));
+    }
+
+    private async Task<IpcAck> ResetHelloCacheAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        var scope = CurrentScope;
+        if (args.Count != 1 || await scope.Store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false) is not { } text)
+        {
+            return new IpcAck(false, "unknown-config");
+        }
+
+        var connected = await scope.Offers.OfferAsync(args[0], text, ct).ConfigureAwait(false);
+        await ServerOfferStore.ResetAsync(scope.Store, args[0], ct).ConfigureAwait(false);
+        scope.Offers.WarmFresh(args[0], text, OfferChangedAsync, CancellationToken.None, connected);
+        return new IpcAck(true, string.Empty);
+    }
+
+    public void RefreshConnectedOffer(string config, CancellationToken ct, Func<Task>? followSignal = null)
+    {
+        var root = activeScope.OwnerRoot;
+        var sid = activeScope.OwnerSid;
+        _ = Task.Run(() => RefreshConnectedOfferAsync(root, sid, config, followSignal, ct));
+    }
+
+    private async Task RefreshConnectedOfferAsync(string root, string? sid, string config, Func<Task>? followSignal, CancellationToken ct)
+    {
+        var prior = _connectionScope.Value;
+        try
+        {
+            var scope = ScopeFor(root, sid);
+            _connectionScope.Value = scope;
+            var text = await scope.Store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
+            scope.Offers.WarmFresh(config, text, name => ScopedOfferChangedAsync(scope, name), ct,
+                refreshed: () => !ct.IsCancellationRequested && followSignal is not null && activeScope.IsOwnedBy(root, sid)
+                    ? followSignal() : Task.CompletedTask);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "{Config}: server refresh could not start", config);
+        }
+        finally
+        {
+            _connectionScope.Value = prior;
+        }
+    }
+
+    private async Task ScopedOfferChangedAsync(BrokerScope scope, string config)
+    {
+        var prior = _connectionScope.Value;
+        try
+        {
+            _connectionScope.Value = scope;
+            await OfferChangedAsync(config).ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectionScope.Value = prior;
+        }
     }
 
     // Asks the servers of this user's configurations what they offer, in the background.

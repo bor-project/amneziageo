@@ -44,15 +44,21 @@ public sealed class ProxyTlsSecurityTests
             await catalog.SelectAsync("vpn", reference).ConfigureAwait(false);
             var before = (await store.GetTransportProxyStateAsync().ConfigureAwait(false)).ToPayload();
             var outside = 0;
-            var refused = false;
-            var offers = new ServerOffers(store, note: (_, error) => refused |= error is TransportProxyFault,
+            var refused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var offers = new ServerOffers(store, note: (_, error) =>
+            {
+                if (error is TransportProxyFault)
+                {
+                    refused.TrySetResult();
+                }
+            },
                 ask: (_, _) =>
                 {
                     outside++;
                     return Task.FromResult(new HelloReply(null, false));
                 });
             Assert.False((await offers.BeforeConnectAsync("vpn", text, null, CancellationToken.None).ConfigureAwait(false)).Ours);
-            Assert.True(refused);
+            await refused.Task.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             Assert.Equal(0, outside);
             Assert.Equal(reference, (await catalog.ResolveAsync("vpn").ConfigureAwait(false))!.Record.Reference);
             Assert.Equal(before, (await store.GetTransportProxyStateAsync().ConfigureAwait(false)).ToPayload());

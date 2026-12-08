@@ -23,6 +23,8 @@ public sealed partial class SubscriptionRefreshTests
         _feed.Body = Body(changed, Config("laptop"));
 
         var updated = await _refresher.AutoRefreshAsync(Fresh().Name, started, default).ConfigureAwait(false);
+        Assert.Null(await ServerOfferStore.KeptAsync(_store, names[0], changed).ConfigureAwait(false));
+        await HelloRevisionAsync(names[0], changed).ConfigureAwait(false);
         var repeated = await _refresher.AutoRefreshAsync(Fresh().Name, started, default).ConfigureAwait(false);
 
         Assert.True(updated.Ok, updated.Error);

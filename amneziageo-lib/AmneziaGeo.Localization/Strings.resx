@@ -2182,6 +2182,15 @@ Download the ARM64 installer: the x64 version installs, but its tunnel won't wor
   <data name="Main_ExportTab" xml:space="preserve">
     <value>Export</value>
   </data>
+  <data name="Main_ServerCacheResetButton" xml:space="preserve">
+    <value>Reset server cache</value>
+  </data>
+  <data name="Main_ServerCacheResetDone" xml:space="preserve">
+    <value>Server cache cleared</value>
+  </data>
+  <data name="Main_ServerCacheResetFailed" xml:space="preserve">
+    <value>Could not clear the server cache</value>
+  </data>
   <data name="Main_ConfigTextLabel" xml:space="preserve">
     <value>Configuration text</value>
   </data>

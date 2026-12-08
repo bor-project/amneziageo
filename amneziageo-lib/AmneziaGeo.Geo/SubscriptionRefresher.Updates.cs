@@ -36,10 +36,10 @@ public sealed partial class SubscriptionRefresher
     /// <summary>
     /// Applies changes to installed configurations.
     /// </summary>
-    public Task<SubscriptionResult> AutoRefreshAsync(string name, DateTimeOffset started, CancellationToken ct) =>
-        LockedAsync(() => AutoRefreshCoreAsync(name, started, ct), ct);
+    public Task<SubscriptionResult> AutoRefreshAsync(string name, DateTimeOffset started, CancellationToken ct, string? onlyConfig = null) =>
+        LockedAsync(() => AutoRefreshCoreAsync(name, started, ct, onlyConfig), ct);
 
-    private async Task<SubscriptionResult> AutoRefreshCoreAsync(string name, DateTimeOffset started, CancellationToken ct)
+    private async Task<SubscriptionResult> AutoRefreshCoreAsync(string name, DateTimeOffset started, CancellationToken ct, string? onlyConfig)
     {
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == name);
         if (subscription is null || subscription.Fault.Length > 0)
@@ -53,7 +53,8 @@ public sealed partial class SubscriptionRefresher
             var members = (await store.ListSubscriptionMembersAsync(name, ct).ConfigureAwait(false))
                 .Where(one => one.Present).ToArray();
             var names = await library.NamesAsync(ct).ConfigureAwait(false);
-            var texts = await TextsAsync(members, names, ct).ConfigureAwait(false);
+            var selected = onlyConfig is null ? members : members.Where(one => one.ConfigName == onlyConfig).ToArray();
+            var texts = await TextsAsync(selected, names, ct).ConfigureAwait(false);
             if (texts.Count == 0)
             {
                 return new(0, 0, 0, []);
@@ -82,7 +83,8 @@ public sealed partial class SubscriptionRefresher
                 {
                     CheckedAt = DateTimeOffset.UtcNow,
                     LastError = string.Empty,
-                    Revision = subscription.Offered.Length > 0 ? subscription.Offered : subscription.Revision,
+                    Revision = (onlyConfig is null || members.Length == 1) && subscription.Offered.Length > 0
+                        ? subscription.Offered : subscription.Revision,
                 }, ct).ConfigureAwait(false);
                 return new(0, 0, 0, []);
             }
@@ -123,6 +125,7 @@ public sealed partial class SubscriptionRefresher
                 {
                     await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
                     rewritten.Add(config);
+                    await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
                 }
 
                 await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
@@ -133,7 +136,7 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-            await CheckedAsync(subscription, fetched, changes.Length == texts.Count, ct).ConfigureAwait(false);
+            await CheckedAsync(subscription, fetched, (onlyConfig is null || members.Length == 1) && changes.Length == texts.Count, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && rewritten.Count > 0)
@@ -296,6 +299,7 @@ public sealed partial class SubscriptionRefresher
                 return checkedUpdate with { Error = "configuration-update-stale" };
             }
             await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
+            await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
             await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
             if (change.PreviousRemark.Length > 0 && change.PreviousRemark != change.Remark)
             {

@@ -1258,6 +1258,7 @@ internal partial class ConfigViewModel : ViewModelBase
     {
         NotifyConfigurationUpdate();
         ConfigurationUpdateError = string.Empty;
+        ConfigCacheResetStatus = string.Empty;
         // Возврат из настроек в каталог - то же открытие списка.
         if (value is null)
         {

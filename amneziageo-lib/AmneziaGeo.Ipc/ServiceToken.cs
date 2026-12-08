@@ -129,6 +129,7 @@ public static class ServiceToken
         {
             writer.WriteStartObject();
             writer.WriteBoolean("disconnect", point.TakesSignal);
+            writer.WriteBoolean("takesRoutingSignal", point.TakesRoutingSignal);
             writer.WriteEndObject();
         }
 

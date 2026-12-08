@@ -2182,6 +2182,15 @@
   <data name="Main_ExportTab" xml:space="preserve">
     <value>Экспорт</value>
   </data>
+  <data name="Main_ServerCacheResetButton" xml:space="preserve">
+    <value>Сбросить кэш сервера</value>
+  </data>
+  <data name="Main_ServerCacheResetDone" xml:space="preserve">
+    <value>Кэш сервера очищен</value>
+  </data>
+  <data name="Main_ServerCacheResetFailed" xml:space="preserve">
+    <value>Не удалось очистить кэш сервера</value>
+  </data>
   <data name="Main_ConfigTextLabel" xml:space="preserve">
     <value>Текст конфигурации</value>
   </data>

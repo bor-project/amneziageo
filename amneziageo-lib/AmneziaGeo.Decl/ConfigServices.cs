@@ -17,6 +17,7 @@ public sealed record ServiceTarget(string Host, int Port, string PrivateKey, str
     /// Whether the device takes the signal of the server to disconnect; the hello says it to the services.
     /// </summary>
     public bool TakesSignal { get; init; } = true;
+    public bool TakesRoutingSignal { get; init; } = true;
 
     public string TlsName { get; init; } = string.Empty;
     public string TlsPin { get; init; } = string.Empty;

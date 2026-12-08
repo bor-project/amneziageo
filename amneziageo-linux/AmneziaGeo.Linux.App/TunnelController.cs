@@ -55,6 +55,7 @@ internal sealed class TunnelController : IDisposable
     private bool _allUdp;
     private string? _peerAddress;
     private CancellationTokenSource? _sessionCts;
+    private CancellationTokenSource? _signalCts;
     private string? _pinnedEndpoint;
     private string? _pinnedHop;
     private string _sessionConfig = string.Empty;
@@ -97,6 +98,7 @@ internal sealed class TunnelController : IDisposable
     /// What takes the session down when its server asks for it; the token is the one of the session asked.
     /// </summary>
     public Func<CancellationToken, Task>? ServerAskedDown { get; set; }
+    public Func<CancellationToken, Task>? ServerRoutingChanged { get; set; }
 
     /// <summary>
     /// Asks the server of the session where its websocket front stands now; null when it offers none.
@@ -441,11 +443,7 @@ internal sealed class TunnelController : IDisposable
 
                 _sessionCts = new CancellationTokenSource();
                 _ = Task.Run(() => cache.RunAsync(_sessionCts.Token));
-                if (signal is not null)
-                {
-                    var session = _sessionCts.Token;
-                    _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDownAsync(session), Note, session));
-                }
+                FollowSignal();
 
                 StartNameRouter(routing with { Split = split }, allowedIps, vpnDns.Network && lanResolvers.Count > 0 ? lanResolvers : tunnelResolvers, lanResolvers, options.DnsTransport, vpnDns.Network);
                 var ranges = cache.RangeCounts;
@@ -666,11 +664,19 @@ internal sealed class TunnelController : IDisposable
         }
 
         _sessionOffer = offer ?? _sessionOffer;
+        var signal = TunnelSignal.Of(_sessionOffer, _sessionConfig, Ipv6Plan.Enabled(transport, _sessionConfig), transport?.AllowSignal != false);
+        var signalChanged = !TunnelSignal.Same(_signal, signal);
+        if (signalChanged)
+        {
+            _signal = signal;
+            _signalRoutes = signal?.Routes ?? [];
+        }
+
         var wanted = TunnelInbound.Of(_sessionConfig, transport, _sessionOffer);
         var block = wanted.Count == 0;
         if (block)
         {
-            await BlockInboundAsync(true, ct).ConfigureAwait(false);
+            await BlockInboundAsync(true, ct, refresh: signalChanged).ConfigureAwait(false);
         }
 
         _inboundRoutes = wanted;
@@ -681,6 +687,11 @@ internal sealed class TunnelController : IDisposable
         if (!block)
         {
             await BlockInboundAsync(false, ct).ConfigureAwait(false);
+        }
+
+        if (signalChanged)
+        {
+            FollowSignal();
         }
 
         _log.Info("tunnel", $"{_iface} takes what arrives from the tunnel at: {(wanted.Count == 0 ? "nothing" : string.Join(", ", wanted))}");
@@ -808,7 +819,7 @@ internal sealed class TunnelController : IDisposable
         _peerAddress is { } peer ? [.. cache.PinnedRoutes, peer] : cache.PinnedRoutes;
 
     // Raises or drops the table holding the tunnel off this machine.
-    private async Task BlockInboundAsync(bool block, CancellationToken ct)
+    private async Task BlockInboundAsync(bool block, CancellationToken ct, bool refresh = false)
     {
         if (_sessionOffer?.HasInboundAccess == true)
         {
@@ -821,7 +832,7 @@ internal sealed class TunnelController : IDisposable
             return;
         }
 
-        if (block == _inboundBlocked)
+        if (!refresh && block == _inboundBlocked)
         {
             return;
         }
@@ -901,6 +912,7 @@ internal sealed class TunnelController : IDisposable
     /// </summary>
     public async Task DownAsync(CancellationToken ct = default)
     {
+        StopSignal();
         if (_carrier is { } carrier)
         {
             _carrier = null;
@@ -1006,6 +1018,27 @@ internal sealed class TunnelController : IDisposable
         _signal = null;
         _signalRoutes = [];
         _standingRoutes = [];
+    }
+
+    private void FollowSignal()
+    {
+        StopSignal();
+        if (_sessionCts is not { } session || _signal is not { } signal)
+        {
+            return;
+        }
+
+        _signalCts = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        var token = _signalCts.Token;
+        _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDownAsync(token), Note, token,
+            () => ServerRoutingChanged?.Invoke(token) ?? Task.CompletedTask));
+    }
+
+    private void StopSignal()
+    {
+        _signalCts?.Cancel();
+        _signalCts?.Dispose();
+        _signalCts = null;
     }
 
     // How the session routes, for the journal that reports on it.

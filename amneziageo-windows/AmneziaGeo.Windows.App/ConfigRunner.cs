@@ -22,7 +22,6 @@ internal sealed class ConfigRunner(
     ActiveTunnelScope activeScope,
     TunnelDutyRoster roster,
     GeoConfigurator geo,
-    IGeoFileStore geoFiles,
     AgentStatusBroker broker,
     RouteManager routes,
     SessionBook sessions,
@@ -55,7 +54,6 @@ internal sealed class ConfigRunner(
 
     private string _config = string.Empty;
     private AppSettings _settings = new();
-    private LastAddress? _lastAddress;
 
     // Liveness tracking. -1 forces the first poll after (re)connect to seed the baseline rather than count as
     // progress.
@@ -262,6 +260,8 @@ internal sealed class ConfigRunner(
 
         _launchStreak = 0;
         await SetStateAsync("connecting");
+        broker.RefreshConnectedOffer(config, ct);
+        var offeredSignal = await SignalForAsync(config, ct).ConfigureAwait(false);
         var dialled = await ConnectWithRetryAsync(config, ct);
         if (!dialled.Ok)
         {
@@ -281,7 +281,9 @@ internal sealed class ConfigRunner(
         _hold.Raised();
         _ = KeepBasesAsync(ct);
         await StartLossProbeAsync(config, ct);
-        await StartSignalAsync(config, ct);
+        StartSignal(config, offeredSignal, ct);
+        var connected = config;
+        broker.RefreshConnectedOffer(connected, ct, () => FollowSignalAsync(connected, offeredSignal, ct));
 
         try
         {
@@ -364,6 +366,7 @@ internal sealed class ConfigRunner(
                     config = current;
                 }
 
+                var redialSignal = await SignalForAsync(config, ct).ConfigureAwait(false);
                 var redialled = await ConnectWithRetryAsync(config, ct);
                 if (!redialled.Ok)
                 {
@@ -378,7 +381,9 @@ internal sealed class ConfigRunner(
                 _lastTxBytes = -1;
                 _hold.Raised();
                 _ = KeepBasesAsync(ct);
-                await StartSignalAsync(config, ct);
+                StartSignal(config, redialSignal, ct);
+                var reconnected = config;
+                broker.RefreshConnectedOffer(reconnected, ct, () => FollowSignalAsync(reconnected, redialSignal, ct));
 
                 // The session that follows is a new one: it is judged from the bottom of the ladder again.
                 _recovery.Reset();
@@ -418,6 +423,8 @@ internal sealed class ConfigRunner(
         {
             var candidates = default(IReadOnlyList<ProxyReference>);
             var network = default(NetworkTarget);
+            var cacheStore = store;
+            var generation = ServerOfferStore.CacheGeneration(cacheStore, config);
             try
             {
                 candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
@@ -436,8 +443,13 @@ internal sealed class ConfigRunner(
                 return (false, config);
             }
 
+            if (generation != ServerOfferStore.CacheGeneration(cacheStore, config))
+            {
+                continue;
+            }
+
             var outcome = candidates is null
-                ? await TryAddressesAsync(config, network, ct).ConfigureAwait(false)
+                ? await TryAddressesAsync(config, network, cacheStore, generation, ct).ConfigureAwait(false)
                 : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
             if (outcome.Ok)
             {
@@ -635,18 +647,8 @@ internal sealed class ConfigRunner(
         return current;
     }
 
-    // The server is asked before the list is cut, so a ban it sets holds from this connect on.
     private async Task ProjectRoutingAsync(string config, CancellationToken ct)
     {
-        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
-        var offers = new ServerOffers(
-            store,
-            OfferNote,
-            geo: new GeoConfigurator(store, geoFiles),
-            fetch: broker.FetchOffered,
-            rerouted: () => broker.RerouteOthers(config),
-            take: broker.TakeReadOnlyVersionsAsync);
-        await offers.BeforeConnectAsync(config, text, null, ct).ConfigureAwait(false);
         if (await broker.KeepServerListsAsync(store, config, ct).ConfigureAwait(false))
         {
             broker.RerouteOthers(config);
@@ -740,23 +742,21 @@ internal sealed class ConfigRunner(
         public static readonly ConnectOutcome Cancelled = new(false, ConnectFailureReason.Unknown, string.Empty);
     }
 
-    private sealed record LastAddress(string Network, string Host, bool Proxied, IPAddress Address);
-
-    private async Task<ConnectOutcome> TryAddressesAsync(string member, NetworkTarget target, CancellationToken ct, bool rotate = false)
+    private async Task<ConnectOutcome> TryAddressesAsync(string member, NetworkTarget target, IStateStore cacheStore, long generation, CancellationToken ct, bool rotate = false)
     {
         if (target.Addresses.Count == 0)
         {
             var unnamed = await TryConnectAsync(member, string.Empty, ct, rotate).ConfigureAwait(false);
             if (unnamed.Ok && Dialled(member) is { } dialled && target.Host.Length > 0)
             {
-                await RememberEndpointAsync(member, target.Host, dialled, ct).ConfigureAwait(false);
+                await RememberEndpointAsync(member, target, string.Empty, dialled, cacheStore, generation, ct).ConfigureAwait(false);
             }
 
             return unnamed;
         }
 
         var network = target.Addresses.Count > 1 ? UnderlaySignature() : string.Empty;
-        var remembered = _lastAddress is { } last && network.Length > 0 && last.Network == network
+        var remembered = ServerOfferStore.ReadAddressHint(cacheStore, member) is { } last && network.Length > 0 && last.Network == network
             && string.Equals(last.Host, target.Host, StringComparison.OrdinalIgnoreCase) && last.Proxied == target.Proxied
                 ? last.Address
                 : null;
@@ -769,15 +769,7 @@ internal sealed class ConfigRunner(
             outcome = await TryConnectAsync(member, TunnelEndpoint.Write(target.Host, address), ct, rotate).ConfigureAwait(false);
             if (outcome.Ok)
             {
-                if (network.Length > 0)
-                {
-                    _lastAddress = new LastAddress(network, target.Host, target.Proxied, address);
-                }
-
-                if (!target.Proxied)
-                {
-                    await RememberEndpointAsync(member, target.Host, address, ct).ConfigureAwait(false);
-                }
+                await RememberEndpointAsync(member, target, network, address, cacheStore, generation, ct).ConfigureAwait(false);
 
                 return outcome;
             }
@@ -807,15 +799,29 @@ internal sealed class ConfigRunner(
     internal static bool TryAnotherAddress(ConnectFailureReason reason) =>
         reason is ConnectFailureReason.NoHandshake or ConnectFailureReason.Timeout or ConnectFailureReason.UnderlayUnreachable;
 
-    private async Task RememberEndpointAsync(string member, string host, IPAddress address, CancellationToken ct)
+    private async Task RememberEndpointAsync(string member, NetworkTarget target, string network, IPAddress address, IStateStore cacheStore, long generation, CancellationToken ct)
     {
         try
         {
-            await store.SetSettingAsync(TunnelPaths.EndpointIpKey(member), TunnelEndpoint.Write(host, address), ct).ConfigureAwait(false);
+            using var cache = await ServerOfferStore.EnterCacheWriteAsync(cacheStore, member, generation, ct).ConfigureAwait(false);
+            if (cache is null)
+            {
+                return;
+            }
+
+            if (network.Length > 0)
+            {
+                ServerOfferStore.KeepAddressHint(cacheStore, member, new ServerOfferStore.AddressHint(network, target.Host, target.Proxied, address));
+            }
+
+            if (!target.Proxied)
+            {
+                await cacheStore.SetSettingAsync(TunnelPaths.EndpointIpKey(member), TunnelEndpoint.Write(target.Host, address), ct).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "{Member}: the working address of {Host} could not be saved", member, host);
+            logger.LogWarning(ex, "{Member}: the working address of {Host} could not be saved", member, target.Host);
         }
     }
 
@@ -825,6 +831,8 @@ internal sealed class ConfigRunner(
         var catalog = TransportProxyCatalog.For(store);
         var outcome = await ProxyFailover.RunAsync(candidates, async (reference, token) =>
         {
+            var cacheStore = store;
+            var generation = ServerOfferStore.CacheGeneration(cacheStore, member);
             var candidate = await catalog.ResolveCandidateAsync(member, reference, token).ConfigureAwait(false);
             var host = candidate.Record.Proxy.Host;
             var addresses = TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, token).ConfigureAwait(false));
@@ -832,7 +840,7 @@ internal sealed class ConfigRunner(
             var raised = false;
             try
             {
-                var result = await TryAddressesAsync(member, new NetworkTarget(host, addresses, true), token, rotate: true).ConfigureAwait(false);
+                var result = await TryAddressesAsync(member, new NetworkTarget(host, addresses, true), cacheStore, generation, token, rotate: true).ConfigureAwait(false);
                 raised = result.Ok;
                 return raised ? DialOutcome.Raised : DialOutcome.Failed(result.Reason, result.Detail);
             }
@@ -1403,13 +1411,28 @@ internal sealed class ConfigRunner(
 
     // Listens for the signal of the server of this session to disconnect, at the addresses the tunnel gave the
     // machine.
-    private async Task StartSignalAsync(string config, CancellationToken ct)
+    private async Task<SignalPlace?> SignalForAsync(string config, CancellationToken ct)
+    {
+        var scoped = store;
+        var text = await scoped.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
+        var offer = await ServerOfferStore.ReadAsync(scoped, config, text, ct).ConfigureAwait(false);
+        var transport = await scoped.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+        return TunnelSignal.Of(offer, text, Ipv6Plan.Enabled(transport, text), transport?.AllowSignal ?? true);
+    }
+
+    private async Task FollowSignalAsync(string config, SignalPlace? current, CancellationToken ct)
+    {
+        var wanted = await SignalForAsync(config, ct).ConfigureAwait(false);
+        if (!ct.IsCancellationRequested && wanted is not null && !TunnelSignal.Same(current, wanted))
+        {
+            control.Invalidate();
+        }
+    }
+
+    private void StartSignal(string config, SignalPlace? place, CancellationToken ct)
     {
         StopSignal();
-        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
-        var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
-        var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-        if (TunnelSignal.Of(offer, text, Ipv6Plan.Enabled(transport, text), transport?.AllowSignal ?? true) is not { } place)
+        if (place is null)
         {
             return;
         }
@@ -1418,7 +1441,12 @@ internal sealed class ConfigRunner(
         var session = run.Token;
         _signalRun = run;
         _ = Task.Run(
-            () => ServerSignal.ListenAsync(place, () => ServerAskedDownAsync(config, session), (message, ex) => OfferNote($"{config}: {message}", ex), session),
+            () => ServerSignal.ListenAsync(place, () => ServerAskedDownAsync(config, session),
+                (message, ex) => OfferNote($"{config}: {message}", ex), session, () =>
+                {
+                    broker.RefreshConnectedOffer(config, session, () => FollowSignalAsync(config, place, session));
+                    return Task.CompletedTask;
+                }),
             CancellationToken.None);
     }
 

@@ -37,17 +37,24 @@ public sealed class GeoUpdateChecker(IStateStore store, GeoHttp http, IGeoFileSt
     public async Task<Status> CheckAsync(GeoSource source, CancellationToken ct = default)
     {
         var meta = await store.GetGeoFileAsync(source.Name, ct).ConfigureAwait(false);
-        if (meta is null)
+        if (meta is null || !string.Equals(meta.SourceUrl, source.Url, StringComparison.OrdinalIgnoreCase))
         {
             return Status.Available;
+        }
+
+        if (source.ExpectedSha256.Length > 0)
+        {
+            return string.Equals(meta.Sha256, source.ExpectedSha256, StringComparison.OrdinalIgnoreCase)
+                ? Status.UpToDate
+                : Status.Available;
         }
 
         // A clean 304 / matching validator / matching byte length is a reliable "current". A changed validator
         // is NOT proof of new bytes - redirect/CDN ETags rotate on identical content - so a published checksum
         // arbitrates before falling back to the header verdict.
         var localSize = LocalSize(source.Name);
-        var byHeaders = await CheckHeadersAsync(source.Url, meta, localSize, ct).ConfigureAwait(false);
-        if (byHeaders == Status.UpToDate)
+        var byHeaders = await CheckHeadersAsync(source, meta, localSize, ct).ConfigureAwait(false);
+        if (byHeaders == Status.UpToDate || source.Pin.Length > 0)
         {
             return Status.UpToDate;
         }
@@ -64,11 +71,11 @@ public sealed class GeoUpdateChecker(IStateStore store, GeoHttp http, IGeoFileSt
         return byHeaders;
     }
 
-    private async Task<Status> CheckHeadersAsync(string url, GeoFileMetadata meta, long localSize, CancellationToken ct)
+    private async Task<Status> CheckHeadersAsync(GeoSource source, GeoFileMetadata meta, long localSize, CancellationToken ct)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, source.Url);
             // Ask for the file verbatim so a reported Content-Length is the raw size, comparable to the stored file.
             request.Headers.AcceptEncoding.Clear();
             request.Headers.AcceptEncoding.ParseAdd("identity");
@@ -83,7 +90,9 @@ public sealed class GeoUpdateChecker(IStateStore store, GeoHttp http, IGeoFileSt
                 request.Headers.IfModifiedSince = since;
             }
 
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var response = await (source.Pin.Length == 0
+                ? http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                : http.SendPinnedAsync(request, source.Pin, HttpCompletionOption.ResponseHeadersRead, ct)).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 return Status.UpToDate;
@@ -99,7 +108,7 @@ public sealed class GeoUpdateChecker(IStateStore store, GeoHttp http, IGeoFileSt
             // current. This is what kills the permanent false "update available" on hosts with churning ETags
             // that ship no checksum sidecar. A differing / unknown length falls through to the validators.
             var remoteLen = response.Content.Headers.ContentLength;
-            if (localSize > 0 && remoteLen is > 0 && remoteLen.Value == localSize)
+            if (source.Pin.Length == 0 && localSize > 0 && remoteLen is > 0 && remoteLen.Value == localSize)
             {
                 return Status.UpToDate;
             }

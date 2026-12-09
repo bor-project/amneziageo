@@ -52,11 +52,10 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
         var held = await _store.ListGeoSourcesAsync();
 
         Assert.True(added);
-        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu, Ag, AgSite], held.Select(row => row.Url));
+        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu], held.Select(row => row.Url));
         Assert.Equal("zkeenip", held[0].Name);
-        Assert.Equal("amneziageo-geosite", held[^1].Name);
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7], held.Select(row => row.Position));
-        Assert.Equal("5", await _store.GetSettingAsync("geo.seed-version"));
+        Assert.Equal([1, 2, 3, 4, 5], held.Select(row => row.Position));
+        Assert.Equal("6", await _store.GetSettingAsync("geo.seed-version"));
     }
 
     [Fact]
@@ -70,12 +69,12 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
 
         Assert.True(added);
         Assert.False(again);
-        Assert.Equal(["zkeenip", "geosite-1", "geoip-2", "geosite-3", "geoip-4", "amneziageo", "amneziageo-geosite"], held.Select(row => row.Name));
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7], held.Select(row => row.Position));
+        Assert.Equal(["zkeenip", "geosite-1", "geoip-2", "geosite-3", "geoip-4"], held.Select(row => row.Name));
+        Assert.Equal([1, 2, 3, 4, 5], held.Select(row => row.Position));
     }
 
     [Fact]
-    public async Task AnInstallOfTheThirdSetTakesOnlyTheOwnDatabasesOnce()
+    public async Task AnInstallOfTheThirdSetWaitsForTheServersDatabases()
     {
         await HeldAsync("3", ("geoip-1", Zkeenip), ("geosite-2", Geosite), ("geoip-3", Geoip), ("geosite-4", SiteRu), ("geoip-5", IpRu));
 
@@ -83,11 +82,10 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
         var again = await GeoDefaults.SeedAsync(_store, null, null, CancellationToken.None);
         var held = await _store.ListGeoSourcesAsync();
 
-        Assert.True(added);
+        Assert.False(added);
         Assert.False(again);
-        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu, Ag, AgSite], held.Select(row => row.Url));
-        Assert.Equal("amneziageo-geosite", held[^1].Name);
-        Assert.Equal([1, 2, 3, 4, 5, 6, 7], held.Select(row => row.Position));
+        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu], held.Select(row => row.Url));
+        Assert.Equal([1, 2, 3, 4, 5], held.Select(row => row.Position));
     }
 
     [Fact]
@@ -98,7 +96,7 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
         await GeoDefaults.SeedAsync(_store, null, null, CancellationToken.None);
         var held = await _store.ListGeoSourcesAsync();
 
-        Assert.Equal([Zkeenip, Geoip, SiteRu, IpRu, Ag, AgSite], held.Select(row => row.Url));
+        Assert.Equal([Zkeenip, Geoip, SiteRu, IpRu], held.Select(row => row.Url));
     }
 
     [Fact]
@@ -109,8 +107,8 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
         await GeoDefaults.SeedAsync(_store, null, null, CancellationToken.None);
         var held = await _store.ListGeoSourcesAsync();
 
-        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu, Ag, AgSite], held.Select(row => row.Url));
-        Assert.Equal(["zkeenip", "geosite-1", "geoip-2", "geosite-4", "geoip-5", "amneziageo", "amneziageo-geosite"], held.Select(row => row.Name));
+        Assert.Equal([Zkeenip, Geosite, Geoip, SiteRu, IpRu], held.Select(row => row.Url));
+        Assert.Equal(["zkeenip", "geosite-1", "geoip-2", "geosite-4", "geoip-5"], held.Select(row => row.Name));
     }
 
     [Fact]
@@ -137,6 +135,37 @@ public sealed class GeoDefaultsTests : IAsyncLifetime
 
         Assert.Equal(Mine, held.Single(row => row.Name == "geosite-5").Url);
         Assert.Equal("geosite-6", held.Single(row => row.Url == SiteRu).Name);
+    }
+
+    [Fact]
+    public async Task ServerSourcesAreRestoredWithoutChangingCustomSources()
+    {
+        var ct = CancellationToken.None;
+        await GeoDefaults.SeedAsync(_store, null, null, ct).ConfigureAwait(false);
+        var mine = new GeoSource("amneziageo", "geoip", Mine, 8);
+        await _store.SaveGeoSourceAsync(mine, ct).ConfigureAwait(false);
+        var ip = new OfferedSource("amneziageo", "geoip", Ag, "https://vpn.example.net/api/geo-data/geoip.dat", new string('a', 64));
+        var site = new OfferedSource("amneziageo-geosite", "geosite", AgSite, "https://vpn.example.net/api/geo-data/geosite.dat");
+
+        var taken = await OfferedLists.TakeSourcesAsync(_store, [ip, site], ct).ConfigureAwait(false);
+        Assert.Equal(2, taken.Added.Count);
+        var seededIp = taken.Added.Single(source => source.DefaultKey == ip.Name);
+        Assert.Equal(ip.Mirror, seededIp.Url);
+        Assert.Equal(ip.Pin, seededIp.Pin);
+        Assert.NotEqual(mine.Name, seededIp.Name);
+        await _store.SaveGeoSourceAsync(seededIp with { Url = "https://example.net/edit.dat", Pin = string.Empty }, ct).ConfigureAwait(false);
+        var seededSite = taken.Added.Single(source => source.DefaultKey == site.Name);
+        await _store.RemoveGeoSourceAsync(seededSite.Name, ct).ConfigureAwait(false);
+        await _store.RemoveGeoSourceAsync("zkeenip", ct).ConfigureAwait(false);
+
+        var afterHello = await OfferedLists.TakeSourcesAsync(_store, [ip, site], ct).ConfigureAwait(false);
+        Assert.False(afterHello.Any);
+        var restored = await GeoDefaults.RestoreAsync(_store, ct).ConfigureAwait(false);
+        Assert.Equal(7, restored.Count);
+        Assert.Contains(restored, source => source.DefaultKey == site.Name && source.Url == site.Mirror);
+        Assert.Contains(restored, source => source.Name == seededIp.Name && source.Url == ip.Mirror && source.Pin == ip.Pin);
+        Assert.Contains(restored, source => source.DefaultKey == "zkeenip");
+        Assert.Equal(mine, (await _store.ListGeoSourcesAsync(ct).ConfigureAwait(false)).Single(source => source.Name == mine.Name));
     }
 
     // Puts the sources at the places 1, 2, ... in the order given, and the mark of the set when there is one.

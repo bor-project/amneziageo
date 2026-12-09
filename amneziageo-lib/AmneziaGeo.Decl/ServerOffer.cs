@@ -53,7 +53,7 @@ public sealed record OfferedDns(string Mode, IReadOnlyList<string> Servers, IRea
 /// <param name="Name">The name the server knows the source by, empty when it names none.</param>
 /// <param name="Kind">geoip or geosite.</param>
 /// <param name="Url">The address the file of the source is fetched from.</param>
-public sealed record OfferedSource(string Name, string Kind, string Url);
+public sealed record OfferedSource(string Name, string Kind, string Url, string Mirror = "", string Pin = "", string Digest = "");
 
 /// <summary>
 /// A routing list a server of ours hands its clients.
@@ -632,7 +632,17 @@ public sealed class ServerOffer
                 && Uri.TryCreate(url, UriKind.Absolute, out var address)
                 && (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp))
             {
-                sources.Add(new OfferedSource(Text(item, "name").Trim(), kind, url));
+                var mirror = Text(item, "mirror").Trim();
+                var pin = Text(item, "pin").Trim().ToLowerInvariant();
+                var digest = Text(item, "digest").Trim().ToLowerInvariant();
+                var validDigest = digest.Length == 64 && digest.All(char.IsAsciiHexDigit);
+                var hasMirror = Uri.TryCreate(mirror, UriKind.Absolute, out var served) && served.UserInfo.Length == 0
+                    && (served.Scheme == Uri.UriSchemeHttps || served.Scheme == Uri.UriSchemeHttp && validDigest
+                        && served.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6);
+                sources.Add(new OfferedSource(Text(item, "name").Trim(), kind, url,
+                    hasMirror ? mirror : string.Empty,
+                    hasMirror && served!.Scheme == Uri.UriSchemeHttps && pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty,
+                    hasMirror && served!.Scheme == Uri.UriSchemeHttp ? digest : string.Empty));
             }
         }
 

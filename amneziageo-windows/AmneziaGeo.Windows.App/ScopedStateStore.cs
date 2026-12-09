@@ -18,6 +18,7 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
             "geo-last-refresh",
             "geo-resolve-epoch",
             StateKeys.OfferedSourceAddresses,
+            StateKeys.ProjectGeoCatalog,
             "last-owner-root",
             "last-owner-target",
         };

@@ -575,6 +575,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             case IpcContract.OpUpdateSource:
                 return await UpdateSourceAsync(args);
 
+            case IpcContract.OpRestoreGeoDefaults:
+                await EnsureInitAsync().ConfigureAwait(false);
+                var restored = await GeoDefaults.RestoreAsync(_store, CancellationToken.None).ConfigureAwait(false);
+                return await UpdateSourcesAsync(restored).ConfigureAwait(false);
+
             case IpcContract.OpUpdateSources:
             case IpcContract.OpDownloadGeo:
                 return await UpdateAllSourcesAsync();
@@ -2262,7 +2267,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             return Fail();
         }
 
-        var edited = current with { Kind = kind, Url = url };
+        var edited = current with { Kind = kind, Url = url, Pin = current.Url == url ? current.Pin : string.Empty, ExpectedSha256 = current.Url == url ? current.ExpectedSha256 : string.Empty };
         await _store.SaveGeoSourceAsync(edited).ConfigureAwait(false);
         await UpdateOneSourceAsync(edited).ConfigureAwait(false);
         await AfterSourcesChangedAsync().ConfigureAwait(false);
@@ -2293,7 +2298,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private async Task<IpcAck> UpdateAllSourcesAsync()
     {
         await EnsureInitAsync().ConfigureAwait(false);
-        var targets = _geoSources.ToList();
+        return await UpdateSourcesAsync(_geoSources.ToList()).ConfigureAwait(false);
+    }
+
+    private async Task<IpcAck> UpdateSourcesAsync(IReadOnlyList<GeoSource> targets)
+    {
         foreach (var source in targets)
         {
             _updatingSources.Add(source.Name);

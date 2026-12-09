@@ -312,6 +312,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpRemoveSource => await RemoveSourceAsync(command.Args, ct),
                 IpcContract.OpEditSource => await EditSourceAsync(command.Args, ct),
                 IpcContract.OpUpdateSources => await UpdateSourcesAsync(ct),
+                IpcContract.OpRestoreGeoDefaults => await RestoreGeoDefaultsAsync(ct).ConfigureAwait(false),
                 IpcContract.OpUpdateSource => await UpdateSourceAsync(command.Args, ct),
                 IpcContract.OpCheckSources => await CheckSourcesAsync(ct),
                 IpcContract.OpRefreshSources => await RefreshSourcesAsync(ct),
@@ -2544,7 +2545,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         // Keep the opaque name and position; only kind/url change.
-        var source = new GeoSource(existing.Name, kind, url, existing.Position);
+        var source = existing with { Kind = kind, Url = url, Pin = existing.Url == url ? existing.Pin : string.Empty, ExpectedSha256 = existing.Url == url ? existing.ExpectedSha256 : string.Empty };
         await store.SaveGeoSourceAsync(source, ct);
 
         // On a url change the cached conditional-GET validators (keyed by the unchanged name) would make a
@@ -2569,6 +2570,13 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         // Download + re-materialize off the command path; the ack returns immediately.
         EnqueueGeoRefresh([source], forceResolve: true);
         return new IpcAck(true, IpcMessage.Key("Agent_SourceEdited", name));
+    }
+
+    private async Task<IpcAck> RestoreGeoDefaultsAsync(CancellationToken ct)
+    {
+        var restored = await GeoDefaults.RestoreAsync(store, ct).ConfigureAwait(false);
+        EnqueueGeoRefresh(restored, forceResolve: true);
+        return new IpcAck(true, IpcMessage.Key("Agent_GeoDefaultsRestored"));
     }
 
     private async Task<IpcAck> UpdateSourcesAsync(CancellationToken ct)

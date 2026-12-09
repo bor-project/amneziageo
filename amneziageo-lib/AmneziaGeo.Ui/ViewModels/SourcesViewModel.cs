@@ -261,6 +261,12 @@ internal sealed partial class SourcesViewModel : ViewModelBase
     }
 
     [RelayCommand]
+    private async Task RestoreGeoDefaults()
+    {
+        await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpRestoreGeoDefaults, [])).ConfigureAwait(false);
+    }
+
+    [RelayCommand]
     private async Task UpdateSources()
     {
         await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpUpdateSources, []));

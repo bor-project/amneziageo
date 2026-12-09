@@ -221,7 +221,7 @@ internal sealed class Cli(
         }
 
         var normalizedKind = kind.Equals("geoip", StringComparison.OrdinalIgnoreCase) ? "geoip" : "geosite";
-        await store.SaveGeoSourceAsync(new GeoSource(existing.Name, normalizedKind, url, existing.Position));
+        await store.SaveGeoSourceAsync(existing with { Kind = normalizedKind, Url = url, Pin = existing.Url == url ? existing.Pin : string.Empty, ExpectedSha256 = existing.Url == url ? existing.ExpectedSha256 : string.Empty }).ConfigureAwait(false);
         if (!string.Equals(existing.Url, url, StringComparison.Ordinal))
         {
             var path = TunnelPaths.GeoDataFile(name);

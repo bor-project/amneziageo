@@ -271,6 +271,11 @@ public static class IpcContract
     public const string OpUpdateSources = "update-sources";
 
     /// <summary>
+    /// Restores the standard geo sources.
+    /// </summary>
+    public const string OpRestoreGeoDefaults = "restore-geo-defaults";
+
+    /// <summary>
     /// Command to re-download a single geo data source by name and re-materialize the routing lists. Args: name.
     /// </summary>
     public const string OpUpdateSource = "update-source";

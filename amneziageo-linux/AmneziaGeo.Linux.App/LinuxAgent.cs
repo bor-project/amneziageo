@@ -1026,6 +1026,10 @@ internal sealed class LinuxAgent : IDisposable
                 return await OfferedLists.ReadOnlyRefusalAsync(_store, args, ct).ConfigureAwait(false)
                     ?? await SetRoutingSettingsAsync(args, ct).ConfigureAwait(false);
 
+            case IpcContract.OpRestoreGeoDefaults:
+                await GeoDefaults.RestoreAsync(_store, ct).ConfigureAwait(false);
+                return await UpdateSourcesAsync(null, true, ct, defaultsOnly: true).ConfigureAwait(false);
+
             case IpcContract.OpAddSource:
                 return await AddSourceAsync(args, ct).ConfigureAwait(false);
 
@@ -2443,7 +2447,7 @@ internal sealed class LinuxAgent : IDisposable
             return new IpcAck(false, $"'{args[0]}' not found");
         }
 
-        await _store.SaveGeoSourceAsync(new GeoSource(existing.Name, args[1], args[2], existing.Position), ct).ConfigureAwait(false);
+        await _store.SaveGeoSourceAsync(existing with { Kind = args[1], Url = args[2], Pin = existing.Url == args[2] ? existing.Pin : string.Empty, ExpectedSha256 = existing.Url == args[2] ? existing.ExpectedSha256 : string.Empty }, ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
         return await UpdateSourcesAsync(existing.Name, true, ct).ConfigureAwait(false);
     }
@@ -2464,9 +2468,9 @@ internal sealed class LinuxAgent : IDisposable
     // Downloads one source, or every source when no name is given, re-materializes the routing lists and hands a base
     // that changed to the running tunnel. For a caller that does not hold the gate of the commands the gate is taken
     // only around what touches the state, so no command waits for the network.
-    private async Task<IpcAck> UpdateSourcesAsync(string? name, bool held, CancellationToken ct)
+    private async Task<IpcAck> UpdateSourcesAsync(string? name, bool held, CancellationToken ct, bool defaultsOnly = false)
     {
-        var targets = await UnderGateAsync(held, () => MarkSourcesAsync(name, ct), ct).ConfigureAwait(false);
+        var targets = await UnderGateAsync(held, () => MarkSourcesAsync(name, defaultsOnly, ct), ct).ConfigureAwait(false);
         if (targets.Count == 0)
         {
             return new IpcAck(false, name is null ? "no geo sources configured" : $"'{name}' not found");
@@ -2510,10 +2514,11 @@ internal sealed class LinuxAgent : IDisposable
     private Task<T> UnderGateAsync<T>(bool held, Func<Task<T>> work, CancellationToken ct) => held ? work() : GatedAsync(work, ct);
 
     // The sources an update names, marked as being updated.
-    private async Task<List<GeoSource>> MarkSourcesAsync(string? name, CancellationToken ct)
+    private async Task<List<GeoSource>> MarkSourcesAsync(string? name, bool defaultsOnly, CancellationToken ct)
     {
         var sources = await _store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
-        var targets = sources.Where(source => name is null || string.Equals(source.Name, name, StringComparison.Ordinal)).ToList();
+        var targets = sources.Where(source => (!defaultsOnly || source.DefaultKey.Length != 0)
+            && (name is null || string.Equals(source.Name, name, StringComparison.Ordinal))).ToList();
         if (targets.Count == 0)
         {
             return targets;
@@ -2558,7 +2563,8 @@ internal sealed class LinuxAgent : IDisposable
             var sources = await _store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
             if (!sources.Any(source => string.Equals(source.Name, name, StringComparison.Ordinal)
                 && string.Equals(source.Url, one.Source.Url, StringComparison.Ordinal)
-                && string.Equals(source.Kind, one.Source.Kind, StringComparison.Ordinal)))
+                && string.Equals(source.Kind, one.Source.Kind, StringComparison.Ordinal)
+                 && source.Pin == one.Source.Pin && source.ExpectedSha256 == one.Source.ExpectedSha256))
             {
                 return (false, null);
             }

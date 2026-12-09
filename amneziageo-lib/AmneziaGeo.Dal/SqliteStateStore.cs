@@ -430,6 +430,10 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             await AddColumnAsync(connection, schema, "routing_list_origins", "read_only", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "routing_list_origins", "config", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
 
+            await AddColumnAsync(connection, schema, "geo_sources", "default_key", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "geo_sources", "pin", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "geo_sources", "expected_sha256", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+
             await DropProfilesAsync(connection, ct).ConfigureAwait(false);
 
             await MigrateRoutingSelectionsAsync(connection, ct).ConfigureAwait(false);
@@ -1339,18 +1343,24 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             {
                 command.CommandText =
                     """
-                    INSERT INTO geo_sources (name, kind, url, position, updated_at)
-                    VALUES ($name, $kind, $url, $position, $updated)
+                    INSERT INTO geo_sources (name, kind, url, position, updated_at, default_key, pin, expected_sha256)
+                    VALUES ($name, $kind, $url, $position, $updated, $default, $pin, $expected)
                     ON CONFLICT(name) DO UPDATE SET
-                        kind       = excluded.kind,
-                        url        = excluded.url,
-                        position   = excluded.position,
-                        updated_at = excluded.updated_at;
+                        kind        = excluded.kind,
+                        url         = excluded.url,
+                        position    = excluded.position,
+                        updated_at  = excluded.updated_at,
+                        default_key = excluded.default_key,
+                        pin         = excluded.pin,
+                        expected_sha256 = excluded.expected_sha256;
                     """;
                 command.Parameters.AddWithValue("$name", source.Name);
                 command.Parameters.AddWithValue("$kind", source.Kind);
                 command.Parameters.AddWithValue("$url", source.Url);
                 command.Parameters.AddWithValue("$position", source.Position);
+                command.Parameters.AddWithValue("$default", source.DefaultKey);
+                command.Parameters.AddWithValue("$pin", source.Pin);
+                command.Parameters.AddWithValue("$expected", source.ExpectedSha256);
                 command.Parameters.AddWithValue("$updated", Timestamp());
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
@@ -1370,14 +1380,14 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
-                command.CommandText = "SELECT name, kind, url, position FROM geo_sources ORDER BY position;";
+                command.CommandText = "SELECT name, kind, url, position, default_key, pin, expected_sha256 FROM geo_sources ORDER BY position, id;";
 
                 var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 await using (reader.ConfigureAwait(false))
                 {
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        sources.Add(new GeoSource(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+                        sources.Add(new GeoSource(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3), reader.GetString(4), reader.GetString(5), reader.GetString(6)));
                     }
                 }
             }

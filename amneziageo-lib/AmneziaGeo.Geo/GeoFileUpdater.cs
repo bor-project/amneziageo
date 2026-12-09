@@ -40,13 +40,24 @@ public sealed class GeoFileUpdater(IStateStore store, GeoHttp http, IGeoFileStor
         var held = existing is not null && string.Equals(existing.SourceUrl, source.Url, StringComparison.OrdinalIgnoreCase) && OnDisk(source.Name)
             ? existing
             : null;
-        var fresh = await DownloadAsync(source.Url, held, progress, ct).ConfigureAwait(false);
+        var expected = source.ExpectedSha256;
+        if (held is not null && expected.Length > 0 && !string.Equals(held.Sha256, expected, StringComparison.OrdinalIgnoreCase))
+        {
+            held = null;
+        }
+
+        var fresh = await DownloadAsync(source, held, progress, ct).ConfigureAwait(false);
         if (fresh is null)
         {
             return new GeoFetch(source, existing, null, string.Empty, string.Empty, 0);
         }
 
         var (data, etag, lastModified) = fresh.Value;
+        if (expected.Length > 0 && !string.Equals(Convert.ToHexStringLower(SHA256.HashData(data)), expected, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Geo database does not match the SHA-256 offered by the server.");
+        }
+
         return new GeoFetch(source, existing, data, etag, lastModified, CountEntries(source, data));
     }
 
@@ -105,12 +116,12 @@ public sealed class GeoFileUpdater(IStateStore store, GeoHttp http, IGeoFileStor
     // Body-stall bound: aborts when no byte arrives for this long.
     private static readonly TimeSpan _stallTimeout = TimeSpan.FromSeconds(30);
 
-    private async Task<(byte[] Data, string ETag, string LastModified)?> DownloadAsync(string url, GeoFileMetadata? existing, IProgress<GeoDownload>? progress, CancellationToken ct)
+    private async Task<(byte[] Data, string ETag, string LastModified)?> DownloadAsync(GeoSource database, GeoFileMetadata? existing, IProgress<GeoDownload>? progress, CancellationToken ct)
     {
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
         stall.CancelAfter(_connectTimeout);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var request = new HttpRequestMessage(HttpMethod.Get, database.Url);
         if (existing is not null)
         {
             if (!string.IsNullOrEmpty(existing.ETag) && EntityTagHeaderValue.TryParse(existing.ETag, out var tag))
@@ -125,7 +136,9 @@ public sealed class GeoFileUpdater(IStateStore store, GeoHttp http, IGeoFileStor
             }
         }
 
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token).ConfigureAwait(false);
+        using var response = await (database.Pin.Length == 0
+            ? http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stall.Token)
+            : http.SendPinnedAsync(request, database.Pin, HttpCompletionOption.ResponseHeadersRead, stall.Token)).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotModified && existing is not null)
         {
             return null;

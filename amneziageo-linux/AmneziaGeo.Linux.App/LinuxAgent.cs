@@ -61,6 +61,7 @@ internal sealed class LinuxAgent : IDisposable
     private readonly AgentLog _log;
     private readonly SemaphoreSlim _commandGate = new(1, 1);
     private readonly ConnectionPreparation _connectionPreparation = new();
+    private readonly ConnectionPreparation _retryPathPreparation = new();
     private Task _connectWork = Task.CompletedTask;
 
     // One download of rule databases at a time among those that do not hold the gate of the commands.
@@ -100,6 +101,8 @@ internal sealed class LinuxAgent : IDisposable
     private bool _subscriptionAutoRefresh = true;
     private int _subscriptionIntervalHours = DefaultSubscriptionIntervalHours;
     private bool _desiredConnected;
+    private volatile int _retryAttempt;
+    private volatile RetryPathReport? _retryPathReport;
     private int _handshakeAge = -1;
     private readonly LinkMeter _meter = new();
     private LinkReading _link = LinkReading.Empty;
@@ -231,7 +234,8 @@ internal sealed class LinuxAgent : IDisposable
             }
         }
 
-        await Task.WhenAll(SuperviseLoopAsync(ct), CheckGeoUpdatesAsync(ct), RefreshSubscriptionsAsync(ct), PruneLogsAsync(ct)).ConfigureAwait(false);
+        await Task.WhenAll(SuperviseLoopAsync(ct), ProbeRetryPathLoopAsync(ct), CheckGeoUpdatesAsync(ct),
+            RefreshSubscriptionsAsync(ct), PruneLogsAsync(ct)).ConfigureAwait(false);
     }
 
     // Cuts the logs to their caps at start and on a schedule after it.
@@ -297,6 +301,140 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
+    private async Task ProbeRetryPathLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(DialPathProbe.CheckInterval);
+        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+        {
+            if (RetryPathTarget() is { } target)
+            {
+                await ProbeRetryPathAsync(target, ct).ConfigureAwait(false);
+            }
+            else if (_retryPathReport is not null)
+            {
+                _retryPathReport = null;
+                await PushAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ProbeRetryPathAsync(string target, CancellationToken ct)
+    {
+        var attempt = _retryPathPreparation.Begin(ct);
+        var token = attempt.Token;
+        try
+        {
+            if (!string.Equals(target, RetryPathTarget(), StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var devices = await Task.WhenAll(
+                _tunnel.PhysicalDeviceAsync(token, AddressFamily.InterNetwork),
+                _tunnel.PhysicalDeviceAsync(token, AddressFamily.InterNetworkV6)).ConfigureAwait(false);
+            var ipv4 = PhysicalPath.Bypass(devices[0]);
+            var ipv6 = PhysicalPath.Bypass(devices[1]);
+            var issue = DialPathIssue.None;
+            if (ipv4 is not null || ipv6 is not null)
+            {
+                var targets = await RetryProbeTargets.ForConfigAsync(_store, target, token).ConfigureAwait(false);
+                var dialed = DialedEndpoint(targets);
+                issue = await DialPathProbe.CheckAsync(targets, Bypass, token,
+                    dialed is { } endpoint ? (host, query) => ResolveRetryPathAsync(host, endpoint, query) : null).ConfigureAwait(false);
+            }
+
+            var report = issue == DialPathIssue.None ? null : new RetryPathReport(target, issue);
+            if (_retryPathPreparation.Start(token, () => SetRetryPathReport(target, report)))
+            {
+                await PushAsync(ct).ConfigureAwait(false);
+            }
+
+            bool Bypass(Socket socket) =>
+                (socket.AddressFamily == AddressFamily.InterNetworkV6 ? ipv6 : ipv4)?.Invoke(socket) == true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log.Error("probe", $"could not check the connection to '{target}'", ex);
+        }
+        finally
+        {
+            _retryPathPreparation.End(attempt);
+        }
+    }
+
+    private (string Host, System.Net.IPAddress Address)? DialedEndpoint(IReadOnlyList<DialProbeTarget> targets)
+    {
+        if (_tunnel.RunningTransport is not { } dialed || !System.Net.IPAddress.TryParse(_tunnel.EndpointAddress, out var address))
+        {
+            return null;
+        }
+
+        var host = dialed.Front?.Host ?? dialed.TargetHost;
+        var port = dialed.Front?.Transport == "quic" ? null : dialed.Front?.Port;
+        return targets.Any(one => one.Proxy == (dialed.Front is not null) && one.TcpPort == port
+            && string.Equals(one.Host, host, StringComparison.OrdinalIgnoreCase)) ? (host, address) : null;
+    }
+
+    private static async Task<System.Net.IPAddress[]> ResolveRetryPathAsync(
+        string host, (string Host, System.Net.IPAddress Address) dialed, CancellationToken ct)
+    {
+        if (!string.Equals(host, dialed.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return await System.Net.Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        }
+
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lookup.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var addresses = await System.Net.Dns.GetHostAddressesAsync(host, lookup.Token)
+                .WaitAsync(lookup.Token).ConfigureAwait(false);
+            if (addresses.Length > 0)
+            {
+                return addresses;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is SocketException or ArgumentException or OperationCanceledException)
+        {
+            System.Diagnostics.Trace.WriteLine(ex);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return [dialed.Address];
+    }
+
+    private bool SetRetryPathReport(string target, RetryPathReport? report)
+    {
+        if (!string.Equals(target, RetryPathTarget(), StringComparison.Ordinal) || _retryPathReport == report)
+        {
+            return false;
+        }
+
+        _retryPathReport = report;
+        return true;
+    }
+
+    private string? RetryPathTarget()
+    {
+        return _desiredConnected && (_periodicReconnect || _hold.Active)
+            && _boundStatus is ConnectionStatus.Connecting or ConnectionStatus.Failed
+            && string.Equals(_boundTarget, _selectedTarget, StringComparison.Ordinal)
+                ? _boundTarget
+                : null;
+    }
+
+    private void ClearRetryPath()
+    {
+        _retryAttempt = 0;
+        _retryPathPreparation.Cancel();
+        _retryPathReport = null;
+    }
+
+    private sealed record RetryPathReport(string Target, DialPathIssue Issue);
+
     // Pulls the newest rule databases on a schedule while the tunnel stands: geo data only feeds an active tunnel,
     // and a base that did not change costs one conditional request.
     private async Task CheckGeoUpdatesAsync(CancellationToken ct)
@@ -330,7 +468,9 @@ internal sealed class LinuxAgent : IDisposable
     /// <summary>
     /// Executes one command; concurrent callers are serialized.
     /// </summary>
-    public async Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct)
+    public Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct) => DispatchAsync(command, ct, retry: false);
+
+    private async Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct, bool retry)
     {
         if (command.Op == IpcContract.OpSetConnection && command.Args.Count > 0
             && command.Args[0] is "connect" or "disconnect")
@@ -347,7 +487,7 @@ internal sealed class LinuxAgent : IDisposable
 
             return DownloadsSources(command.Op)
                 ? await RefreshSourcesAsync(SourceNamed(command), ct).ConfigureAwait(false)
-                : await GatedAsync(() => RunAsync(command, ct), ct).ConfigureAwait(false);
+                : await GatedAsync(() => RunAsync(command, ct, retry), ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -432,6 +572,13 @@ internal sealed class LinuxAgent : IDisposable
         var limit = await ServerListsLimitAsync(ct).ConfigureAwait(false);
         var (updateSources, updateSource, updateFault) = _updater.Sources(await UpdateServersAsync(ct).ConfigureAwait(false));
 
+        var retryPath = _retryPathReport;
+        if (_retryAttempt < DialPathProbe.FailedAttempts
+            || retryPath is not null && !string.Equals(retryPath.Target, RetryPathTarget(), StringComparison.Ordinal))
+        {
+            retryPath = null;
+        }
+
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
             BoundTarget: _boundTarget,
@@ -454,6 +601,9 @@ internal sealed class LinuxAgent : IDisposable
             ConnectFailDetail: _connectFailDetail,
             SurviveReboot: _surviveReboot,
             PeriodicReconnect: _periodicReconnect,
+            RetryAttempt: _periodicReconnect || _hold.Active ? _retryAttempt : 0,
+            RetryPathIssue: retryPath?.Issue ?? DialPathIssue.None,
+            RetryPathTarget: retryPath?.Target,
             PeriodicReconnectIntervalSeconds: _reconnectIntervalSeconds,
             RouteTtlSeconds: _routeTtlSeconds,
             UpdateUrl: _updater.Url,
@@ -653,7 +803,7 @@ internal sealed class LinuxAgent : IDisposable
 
         _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
         _log.Info("agent", $"reconnecting to '{_selectedTarget ?? "(none)"}'");
-        var ack = await DispatchAsync(new IpcCommand(IpcContract.OpSetConnection, ["connect"]), ct).ConfigureAwait(false);
+        var ack = await DispatchAsync(new IpcCommand(IpcContract.OpSetConnection, ["connect"]), ct, retry: true).ConfigureAwait(false);
         if (!ack.Ok)
         {
             _log.Warn("agent", $"reconnect failed: {ack.Message}");
@@ -670,6 +820,7 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         _log.Warn("agent", "the tunnel went down outside the agent");
+        ClearRetryPath();
         _connectFailed = true;
         _connectFailReason = ConnectFailureReason.Unknown.ToString();
         _connectFailDetail = "engine stopped";
@@ -708,6 +859,7 @@ internal sealed class LinuxAgent : IDisposable
             return;
         }
 
+        _retryAttempt++;
         if (_hold.Active)
         {
             _handshakeDueUtc = DateTime.UtcNow.AddSeconds(HandshakeWaitSeconds);
@@ -719,6 +871,7 @@ internal sealed class LinuxAgent : IDisposable
             }
 
             await _tunnel.RepointAsync(ct, repin: true).ConfigureAwait(false);
+            await PushAsync(ct).ConfigureAwait(false);
             return;
         }
 
@@ -757,6 +910,7 @@ internal sealed class LinuxAgent : IDisposable
             deadSeconds: carried ? LinkRecovery.CarrierDeadSeconds : LinkRecovery.DeadSeconds);
         if (!_recovery.Repairing && _hold.Carries())
         {
+            ClearRetryPath();
             _boundStatus = ConnectionStatus.Connected;
             _log.Info("agent", $"{_boundTarget} carries again");
             _session.Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _boundTarget ?? string.Empty);
@@ -885,7 +1039,7 @@ internal sealed class LinuxAgent : IDisposable
         _loss = null;
     }
 
-    private async Task<IpcAck> RunAsync(IpcCommand command, CancellationToken ct)
+    private async Task<IpcAck> RunAsync(IpcCommand command, CancellationToken ct, bool retry)
     {
         if (await TransportProxyCommands.TryExecuteAsync(_store, command, ct,
             running: _tunnel.Running && _boundTarget is { Length: > 0 } ? [_boundTarget] : [],
@@ -1107,7 +1261,7 @@ internal sealed class LinuxAgent : IDisposable
                 return await AskNewServersAsync(await ImportBundleAsync(args, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
 
             case IpcContract.OpSetConnection:
-                return await SetConnectionAsync(args.Count > 0 ? args[0] : string.Empty, ct).ConfigureAwait(false);
+                return await SetConnectionAsync(args.Count > 0 ? args[0] : string.Empty, ct, retry: retry).ConfigureAwait(false);
 
             case IpcContract.OpCheckUpdate:
                 return await _updater.CheckAsync(args.Count > 0 && args[0] == "silent", ct).ConfigureAwait(false);
@@ -1135,7 +1289,7 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null)
+    private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null, bool retry = false)
     {
         if (desired != "connect")
         {
@@ -1148,8 +1302,14 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var attempt = _connectionPreparation.Begin(ct);
+        var next = target ?? _selectedTarget;
+        if (!retry || !string.Equals(next, _boundTarget, StringComparison.Ordinal))
+        {
+            ClearRetryPath();
+        }
+
         _desiredConnected = true;
-        _boundTarget = target ?? _selectedTarget;
+        _boundTarget = next;
         _boundStatus = ConnectionStatus.Connecting;
         _connectFailed = false;
         _connectWork = ConnectInBackgroundAsync(_connectWork, attempt, target);
@@ -1173,6 +1333,7 @@ internal sealed class LinuxAgent : IDisposable
                 catch (OperationCanceledException) when (attempt.IsCancellationRequested)
                 {
                     _desiredConnected = false;
+                    ClearRetryPath();
                     await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
                     StopLossProbe();
                     _session.Closed();
@@ -1183,6 +1344,7 @@ internal sealed class LinuxAgent : IDisposable
                 catch (Exception ex)
                 {
                     _log.Error("agent", "connection preparation failed", ex);
+                    ClearRetryPath();
                     _connectFailed = true;
                     _connectFailReason = nameof(ConnectFailureReason.TunnelSetupFailed);
                     _connectFailDetail = ex.Message;
@@ -1209,6 +1371,7 @@ internal sealed class LinuxAgent : IDisposable
             _recovery.Held = false;
             _heldUnanswered = false;
             _desiredConnected = false;
+            ClearRetryPath();
             _restartRequired = false;
             _handshakeDueUtc = DateTime.MaxValue;
             _boundStatus = ConnectionStatus.Disconnecting;
@@ -1232,6 +1395,7 @@ internal sealed class LinuxAgent : IDisposable
         var config = configName is null ? null : await _store.GetConfigTextAsync(configName, ct).ConfigureAwait(false);
         if (configName is null || config is null)
         {
+            ClearRetryPath();
             _connectFailed = true;
             _connectFailReason = (configName is null ? ConnectFailureReason.NoTargetSelected : ConnectFailureReason.ConfigMissing).ToString();
             _connectFailDetail = "no configuration";
@@ -1316,6 +1480,15 @@ internal sealed class LinuxAgent : IDisposable
         ct.ThrowIfCancellationRequested();
         if (failure is { } refusal)
         {
+            if (DialPathProbe.IsNetworkFailure(refusal.Reason))
+            {
+                _retryAttempt++;
+            }
+            else
+            {
+                ClearRetryPath();
+            }
+
             _connectFailed = true;
             _connectFailReason = refusal.Reason.ToString();
             _connectFailDetail = refusal.Detail;
@@ -1437,6 +1610,7 @@ internal sealed class LinuxAgent : IDisposable
     // Notes a session that came up, for the leak guard and for the ladder.
     private void Stood()
     {
+        ClearRetryPath();
         _hold.Raised();
         _recovery.Held = _hold.Active;
         _heldUnanswered = false;
@@ -3893,6 +4067,11 @@ internal sealed class LinuxAgent : IDisposable
 
     private async Task StoreSelectedTargetAsync(string? target, CancellationToken ct)
     {
+        if (!string.Equals(_selectedTarget, target, StringComparison.Ordinal))
+        {
+            ClearRetryPath();
+        }
+
         _selectedTarget = target;
         await _store.SetSettingAsync(StateKeys.SelectedTarget, target ?? string.Empty, ct).ConfigureAwait(false);
     }

@@ -1366,6 +1366,12 @@
   <data name="MainVm_ConnectAttempt" xml:space="preserve">
     <value>Попытка {0}</value>
   </data>
+  <data name="MainVm_ConnectServerNoReply" xml:space="preserve">
+    <value>Сервер не отвечает</value>
+  </data>
+  <data name="MainVm_ConnectProxyNoReply" xml:space="preserve">
+    <value>Прокси не отвечает</value>
+  </data>
   <data name="MainVm_Disconnect" xml:space="preserve">
     <value>Отключить</value>
   </data>

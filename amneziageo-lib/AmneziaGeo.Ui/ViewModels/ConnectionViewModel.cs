@@ -181,6 +181,13 @@ internal partial class ConnectionViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(ConnectHint))]
     private int _retryAttempt;
 
+    private string? _retryPathSelection;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RetryPathErrorText))]
+    [NotifyPropertyChangedFor(nameof(ShowRetryPathError))]
+    private DialPathIssue _retryPathIssue;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -593,6 +600,15 @@ internal partial class ConnectionViewModel : ViewModelBase
     // "Attempt N" label; N counts the attempt now in flight (retries past the first).
     public string RetryText => ShowRetry ? Loc.Instance.Get("MainVm_ConnectAttempt", RetryAttempt + 1) : string.Empty;
 
+    public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
+
+    public string RetryPathErrorText => RetryPathIssue switch
+    {
+        DialPathIssue.Server => Loc.Instance.Get("MainVm_ConnectServerNoReply"),
+        DialPathIssue.Proxy => Loc.Instance.Get("MainVm_ConnectProxyNoReply"),
+        _ => string.Empty,
+    };
+
     // The notice banner's action label: retry a stalled disconnect (#14), else reconnect / retry a failed connect.
     public string NoticeActionText => TakeoverPending
         ? Loc.Instance.Get("Main_TakeoverButton")
@@ -674,6 +690,8 @@ internal partial class ConnectionViewModel : ViewModelBase
         ReconnectAvailable = false;
         RestartPending = false;
         SetDialTarget(null);
+        _retryPathSelection = null;
+        RetryPathIssue = DialPathIssue.None;
         ConnectFailed = false;
         DisconnectFailed = false;
         TakeoverPending = false;
@@ -705,6 +723,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         ApplySelection(snapshot);
+        ApplyRetryPath(snapshot);
 
         // First catalogue in hand: measure every server once, so the home list opens carrying real numbers.
         if (!_probedOnce && _host.HasConfigs)
@@ -828,6 +847,20 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
     }
 
+    private void ApplyRetryPath(StatusSnapshot snapshot)
+    {
+        var selected = snapshot.SelectedTarget ?? snapshot.BoundTarget;
+        if (_retryPathSelection == selected)
+        {
+            _retryPathSelection = null;
+        }
+
+        RetryPathIssue = !_clearingActive && _retryPathSelection is null && ActiveConfig is { } config
+            && snapshot.RetryAttempt >= DialPathProbe.FailedAttempts
+            && string.Equals(snapshot.RetryPathTarget, config.Name, StringComparison.Ordinal)
+            ? snapshot.RetryPathIssue : DialPathIssue.None;
+    }
+
     private void ApplyDnsWarning(StatusSnapshot? snapshot)
     {
         var reason = snapshot?.DnsFailureReason;
@@ -932,6 +965,12 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     partial void OnActiveConfigChanged(ConfigItemViewModel? oldValue, ConfigItemViewModel? newValue)
     {
+        RetryPathIssue = DialPathIssue.None;
+        if (!_suppressActivePush)
+        {
+            _retryPathSelection = newValue?.Name;
+        }
+
         if (oldValue is not null)
         {
             oldValue.IsSelected = false;
@@ -1027,6 +1066,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         _clearingActive = true;
+        RetryPathIssue = DialPathIssue.None;
         try
         {
             if (IsTunnelActive && !await DisconnectAsync())
@@ -1565,6 +1605,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     private async Task ChangeConnectionAsync(string? config, bool connect)
     {
         var request = ++_connectionRequest;
+        RetryPathIssue = DialPathIssue.None;
         AskActive(connect);
         BoundStatus = connect ? ConnectionStatus.Connecting : ConnectionStatus.Disconnecting;
         ToggleInFlight = true;

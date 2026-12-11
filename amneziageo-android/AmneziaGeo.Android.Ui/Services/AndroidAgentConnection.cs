@@ -181,6 +181,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     // Failed attempts in a row of the connect the tunnel is dialling.
     private int _retryAttempt;
+    private DialPathIssue _retryPathIssue;
     private bool _started;
 
     // Whether a listener was there when the agent announced itself.
@@ -787,6 +788,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         {
             _dialWanted = false;
             _raiseOwed = false;
+            _retryPathIssue = DialPathIssue.None;
             _watch.Dropped();
             Save();
             _log.Info("agent", "disconnect requested");
@@ -871,6 +873,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         _raiseOwed = false;
         ClearConnectFailure();
         _retryAttempt = 0;
+        _retryPathIssue = DialPathIssue.None;
         _restartRequired = false;
         _dialWanted = true;
         _watch.Asked(live);
@@ -1534,11 +1537,22 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             _alwaysOnLockdown = intent.GetBooleanExtra(VpnBridge.ExtraLockdown, false);
             Heard((VpnStage)stage);
             OnVpnStateChanged((VpnStage)stage, intent.GetStringExtra(VpnBridge.ExtraDetail),
-                intent.GetStringExtra(VpnBridge.ExtraReason), intent.GetIntExtra(VpnBridge.ExtraRetry, 0));
+                intent.GetStringExtra(VpnBridge.ExtraReason), intent.GetIntExtra(VpnBridge.ExtraRetry, 0),
+                ReadRetryPathIssue(intent));
         }
     }
 
-    private void OnVpnStateChanged(VpnStage stage, string? detail, string? reason = null, int retry = 0)
+    private static DialPathIssue ReadRetryPathIssue(Intent intent)
+    {
+        var issue = (DialPathIssue)intent.GetIntExtra(VpnBridge.ExtraRetryPathIssue, 0);
+        return (issue is DialPathIssue.Server or DialPathIssue.Proxy)
+            && intent.GetStringExtra(VpnBridge.ExtraRetryPathSession) is { Length: > 0 } sessionId
+            && VpnBridge.ReadRequest()?.SessionId == sessionId
+            ? issue : DialPathIssue.None;
+    }
+
+    private void OnVpnStateChanged(VpnStage stage, string? detail, string? reason = null, int retry = 0,
+        DialPathIssue retryPathIssue = DialPathIssue.None)
     {
         if (stage is VpnStage.Connecting or VpnStage.Connected && !_dialWanted && !VpnBridge.HasRequest())
         {
@@ -1550,6 +1564,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var session = string.IsNullOrEmpty(detail) ? _selectedTarget : detail;
         var again = stage == VpnStage.Connecting && retry > _retryAttempt;
         _retryAttempt = stage == VpnStage.Connecting ? retry : 0;
+        _retryPathIssue = stage == VpnStage.Connecting ? retryPathIssue : DialPathIssue.None;
         switch (stage)
         {
             case VpnStage.Connecting:
@@ -1835,6 +1850,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             ConnectFailReason: _connectFailReason,
             ConnectFailDetail: _connectFailDetail,
             RetryAttempt: _retryAttempt,
+            RetryPathIssue: _retryPathIssue,
+            RetryPathTarget: _retryPathIssue == DialPathIssue.None ? null : _boundTarget,
             PeriodicReconnect: true,
             PeriodicReconnectIntervalSeconds: ConnectRetry.CeilingSeconds,
             EngineVersion: AndroidBuild.EngineVersion,

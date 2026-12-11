@@ -170,6 +170,15 @@ internal sealed class AgentControl
     /// </summary>
     public int RetryAttempt => _retryAttempt;
 
+    public volatile RetryPathStatus? RetryPath;
+
+    internal sealed class RetryPathStatus(string target)
+    {
+        public volatile string Target = target;
+        public volatile DialPathIssue Issue;
+        public volatile int Failures;
+    }
+
     /// <summary>
     /// Fires when the desired state or persisted configuration changes.
     /// </summary>

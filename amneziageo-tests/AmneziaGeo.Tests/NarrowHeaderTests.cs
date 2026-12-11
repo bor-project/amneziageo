@@ -85,6 +85,22 @@ public sealed class NarrowHeaderTests
         }
     }
 
+    [Fact]
+    public void TheDownload_UsesTheCenterWhileTheSettingsHeaderIsNarrow()
+    {
+        var window = Window(400, sectionOpen: true);
+
+        Assert.False(window.CenterHeaderDownload);
+        window.General.UpdateDownloading = true;
+        Assert.True(window.CenterHeaderDownload);
+
+        window.WindowWidth = 987;
+        Assert.False(window.CenterHeaderDownload);
+        window.WindowWidth = 400;
+        window.General.UpdateDownloading = false;
+        Assert.False(window.CenterHeaderDownload);
+    }
+
     // The settings screen of a window of the given width, on the section list or inside a section.
     private static MainWindowViewModel Window(double width, bool sectionOpen)
     {

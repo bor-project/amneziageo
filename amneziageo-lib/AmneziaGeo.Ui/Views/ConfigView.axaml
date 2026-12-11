@@ -291,7 +291,7 @@
               <Button Classes="linkbtn" HorizontalAlignment="Right"
                       Content="{l:Tr Main_ServerCacheResetButton}" Command="{Binding ResetHelloCacheCommand}" />
               <TextBlock Classes="muted" Classes.fieldwarn="{Binding ConfigCacheResetFailed}" TextWrapping="Wrap"
-                         HorizontalAlignment="Right" Text="{Binding ConfigCacheResetStatus}"
+                         HorizontalAlignment="Right" FontSize="10.5" Text="{Binding ConfigCacheResetStatus}"
                          IsVisible="{Binding ConfigCacheResetStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             </StackPanel>
 

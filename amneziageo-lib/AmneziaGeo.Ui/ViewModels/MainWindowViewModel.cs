@@ -55,6 +55,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCompact))]
     [NotifyPropertyChangedFor(nameof(ShowHeaderName))]
+    [NotifyPropertyChangedFor(nameof(CenterHeaderDownload))]
     [NotifyPropertyChangedFor(nameof(ShowRail))]
     [NotifyPropertyChangedFor(nameof(ShowContent))]
     [NotifyPropertyChangedFor(nameof(ShowSplitter))]
@@ -304,6 +305,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     /// its offer lives in the home column.
     /// </summary>
     public bool HeaderDownloadVisible => General.DownloadActive && !UiPlatform.IsTelevision;
+
+    public bool CenterHeaderDownload => IsCompact && HeaderDownloadVisible;
 
     /// <summary>
     /// Whether the settings header shows the app name: the wide layout with no download running, where the platform
@@ -1029,6 +1032,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         {
             OnPropertyChanged(nameof(AppUpdateBannerVisible));
             OnPropertyChanged(nameof(HeaderDownloadVisible));
+            OnPropertyChanged(nameof(CenterHeaderDownload));
             OnPropertyChanged(nameof(ShowHeaderName));
             OnPropertyChanged(nameof(ShowHomeName));
         }

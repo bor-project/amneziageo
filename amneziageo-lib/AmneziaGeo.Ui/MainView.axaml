@@ -48,7 +48,7 @@
                           Foreground="{DynamicResource AgMutedBrush}" />
               </Button>
               <!-- Title over the whole row: centred on the window, moved aside when the buttons crowd it. -->
-              <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3">
+              <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" KeepCentered="{Binding CenterHeaderDownload}">
                 <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
                            VerticalAlignment="Center" HorizontalAlignment="Center"
                            TextTrimming="CharacterEllipsis"
@@ -374,11 +374,13 @@
                   </Button>
 
                   <!-- Connect control (right), the same pill the compact home header carries. -->
-                  <controls:ConnectPill Grid.Column="2" DataContext="{Binding Home}" />
+                  <Panel Grid.Column="2" IsVisible="{Binding !CenterHeaderDownload}">
+                    <controls:ConnectPill DataContext="{Binding Home}" />
+                  </Panel>
 
                   <!-- App name of the wide layout and the running download centred on the window, moved aside when the
                        edges crowd them. -->
-                  <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3">
+                  <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" KeepCentered="{Binding CenterHeaderDownload}">
                     <controls:HeaderTitle>
                       <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"

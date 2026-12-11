@@ -78,19 +78,16 @@
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
             <controls:CardTags x:Name="TagsPart" Grid.Column="0" Tags="{Binding Tags}" VerticalAlignment="Center" />
             <Panel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="8">
-                <!-- Шестерёнка встаёт под круг применения: поле повторяет его ширину. -->
-                <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear"
+              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
+                <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"
                         ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
                   <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
                 </Button>
-                <Panel Grid.Column="1" Width="42" VerticalAlignment="Top">
-                  <Button x:Name="SettingsPart" Classes="methodpick cardgear" HorizontalAlignment="Center"
-                          ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
-                          Command="{Binding $parent[controls:RoutingCard].OpenCommand}" CommandParameter="{Binding}">
-                    <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
-                  </Button>
-                </Panel>
+                <Button x:Name="SettingsPart" Grid.Column="1" Classes="methodpick cardgear" VerticalAlignment="Center"
+                        ToolTip.Tip="{l:Tr Main_CardSettingsLink}"
+                        Command="{Binding $parent[controls:RoutingCard].OpenCommand}" CommandParameter="{Binding}">
+                  <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
+                </Button>
               </Grid>
               <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" IsVisible="False" />
             </Panel>

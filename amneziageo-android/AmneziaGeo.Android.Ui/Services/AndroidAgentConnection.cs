@@ -273,7 +273,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             askConfined: (config, point, ct) => Carries(config) ? TunnelHello.AskAsync(_configs.GetValueOrDefault(config, ""), point, ct)
                 : Task.FromResult(new HelloReply(null, false)),
             askManual: (point, ct) => ServerHello.AskAsync(point,
-                (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct));
+                (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct),
+            runningProxy: VpnBridge.ReadRunningTransport);
         _loadTask = new(() => Task.Run(EnsureLoaded));
         _initTask = new(() => Task.Run(InitAsync));
     }

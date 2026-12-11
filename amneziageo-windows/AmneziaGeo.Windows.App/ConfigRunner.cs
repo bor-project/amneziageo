@@ -419,6 +419,53 @@ internal sealed class ConfigRunner(
     // it survives a signal-driven supervisor re-entry.
     private async Task<(bool Ok, string Config)> ConnectWithRetryAsync(string config, CancellationToken ct)
     {
+        using var probing = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var path = new AgentControl.RetryPathStatus(config);
+        control.RetryPath = path;
+        var token = probing.Token;
+        _ = Task.Run(() => MonitorRetryPathAsync(path, token), token);
+        try
+        {
+            return await ConnectWithRetryAsync(config, path, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            control.RetryPath = null;
+            probing.Cancel();
+        }
+    }
+
+    private async Task MonitorRetryPathAsync(AgentControl.RetryPathStatus path, CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = path.Target;
+                var bind = PhysicalPath.RetryBypass();
+                var targets = UnderlayReady() && bind is not null
+                    ? await RetryProbeTargets.ForConfigAsync(store, target, ct).ConfigureAwait(false) : [];
+                var issue = await DialPathProbe.CheckAsync(targets, bind, ct).ConfigureAwait(false);
+                if (string.Equals(path.Target, target, StringComparison.Ordinal))
+                {
+                    path.Issue = issue;
+                }
+                await Task.Delay(DialPathProbe.CheckInterval, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            path.Issue = DialPathIssue.None;
+            logger.LogDebug(ex, "{Config}: the connection path could not be checked", path.Target);
+        }
+    }
+
+    private async Task<(bool Ok, string Config)> ConnectWithRetryAsync(string config, AgentControl.RetryPathStatus path, CancellationToken ct)
+    {
         while (!ct.IsCancellationRequested)
         {
             var candidates = default(IReadOnlyList<ProxyReference>);
@@ -473,6 +520,7 @@ internal sealed class ConfigRunner(
                 return (false, config);
             }
 
+            path.Failures = DialPathProbe.IsNetworkFailure(outcome.Reason) ? path.Failures + 1 : 0;
             var attempt = control.NextRetry();
             var delay = ConnectRetry.Delay(attempt, _settings.PeriodicReconnect, _settings.PeriodicReconnectIntervalSeconds);
             if (outcome.Reason == ConnectFailureReason.EngineStopped)
@@ -497,6 +545,9 @@ internal sealed class ConfigRunner(
                 Stop(config);
                 await ProjectRoutingAsync(renamed, ct);
                 config = renamed;
+                path.Failures = 0;
+                path.Target = renamed;
+                path.Issue = DialPathIssue.None;
             }
         }
 

@@ -1366,6 +1366,12 @@
   <data name="MainVm_ConnectAttempt" xml:space="preserve">
     <value>Attempt {0}</value>
   </data>
+  <data name="MainVm_ConnectServerNoReply" xml:space="preserve">
+    <value>The server is not responding</value>
+  </data>
+  <data name="MainVm_ConnectProxyNoReply" xml:space="preserve">
+    <value>The proxy is not responding</value>
+  </data>
   <data name="MainVm_Disconnect" xml:space="preserve">
     <value>Disconnect</value>
   </data>

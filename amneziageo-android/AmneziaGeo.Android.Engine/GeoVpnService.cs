@@ -293,6 +293,7 @@ public sealed class GeoVpnService : VpnService
     // What takes the dial in flight back, and its failed attempts in a row as the head is told them.
     private CancellationTokenSource? _dial;
     private int _retry;
+    private DialPathIssue _retryPathIssue;
 
     // The dial in flight; the next one starts once it has ended.
     private readonly object _dialGate = new();
@@ -509,6 +510,7 @@ public sealed class GeoVpnService : VpnService
         }
 
         _retry = 0;
+        _retryPathIssue = DialPathIssue.None;
         _session.Closed();
         KeepMarks();
         Publish(VpnStage.Connecting, request.Name);
@@ -878,17 +880,37 @@ public sealed class GeoVpnService : VpnService
                 var ct = dial.Token;
                 var named = TunnelSignal.Of(request.SignalPort, request.SignalFrom ?? [], request.Config, request.Ipv6);
                 var signal = named is null ? null : named with { AllowDisconnect = request.AllowSignalDisconnect };
+                var pathFailures = 0;
                 var steps = new DialSteps(
                     () => AndroidNetworks.Read(this).Under != NetworkSnapshot.NoNetwork,
                     token => BringUpRequestAsync(plan, request, signal, repair, token),
                     PauseAsync,
                     () => Tell($"this device is on no network, so {request.Name} is not dialled; it is dialled as soon as one is there"),
                     () => Tell($"a network is there, so {request.Name} is dialled"),
-                    (failures, delay, outcome) => Retrying(request.SessionId, failures, delay, outcome, ct));
+                    (failures, delay, outcome) =>
+                    {
+                        if (DialPathProbe.IsNetworkFailure(outcome.Reason))
+                        {
+                            Interlocked.Increment(ref pathFailures);
+                        }
+                        else
+                        {
+                            Volatile.Write(ref pathFailures, 0);
+                        }
+
+                        Retrying(request.SessionId, failures, delay, outcome, ct);
+                    });
                 var previous = _dialing;
                 _dialRequest = request;
                 _dialRepair = repair;
+                if (_retryPathIssue != DialPathIssue.None)
+                {
+                    _retryPathIssue = DialPathIssue.None;
+                    Publish(VpnStage.Connecting, request.Name);
+                }
+
                 _dialing = Task.Run(() => DialAsync(previous, steps, done, ct, request.SessionId));
+                _ = Task.Run(() => WatchDialPathAsync(request, () => Volatile.Read(ref pathFailures), ct));
             }
         }
 
@@ -900,6 +922,77 @@ public sealed class GeoVpnService : VpnService
         }
 
         replaced?.Cancel();
+    }
+
+    private async Task WatchDialPathAsync(VpnRequest request, Func<int> failures, CancellationToken ct)
+    {
+        var targets = DialTargets(request);
+        try
+        {
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                lock (_dialGate)
+                {
+                    if (_dial?.Token != ct || _stage != VpnStage.Connecting)
+                    {
+                        return;
+                    }
+                }
+
+                var network = AndroidNetworks.Read(this);
+                var issue = network.Under.Length == 0 || network.Under == NetworkSnapshot.NoNetwork
+                    ? DialPathIssue.None
+                    : await DialPathProbe.CheckAsync(targets, socket => ProtectUnderlaySocket(socket.Handle.ToInt32()), ct,
+                        (host, token) => Task.Run(() => ResolvePhysical(host), token)).ConfigureAwait(false);
+                if (failures() < DialPathProbe.FailedAttempts ||
+                    !string.Equals(network.UnderKey, AndroidNetworks.Read(this).UnderKey, StringComparison.Ordinal))
+                {
+                    issue = DialPathIssue.None;
+                }
+
+                lock (_dialGate)
+                {
+                    if (ct.IsCancellationRequested || _dial?.Token != ct || _stage != VpnStage.Connecting
+                        || _dialRequest is not { } current || current.SessionId != request.SessionId)
+                    {
+                        return;
+                    }
+
+                    if (_retryPathIssue != issue)
+                    {
+                        _retryPathIssue = issue;
+                        Publish(VpnStage.Connecting, current.Name);
+                    }
+                }
+
+                await Task.Delay(DialPathProbe.CheckInterval, ct).ConfigureAwait(false);
+            }
+        }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("GeoVpnService", error, "Checking the dial path failed");
+        }
+    }
+
+    private static IReadOnlyList<DialProbeTarget> DialTargets(VpnRequest request)
+    {
+        if (request.ProxyCandidates is { } candidates)
+        {
+            return [.. candidates.Select(proxy => DialProbeTarget.FromConfig(request.Config, proxy))];
+        }
+
+        if (request.TransportProxy is null && request.WsHost is { Length: > 0 } host && request.WsPort > 0)
+        {
+            var legacy = WsEndpoint.Of(host, request.WsPort, WgConfigEditor.GetEndpoint(request.Config), string.Empty);
+            return [new DialProbeTarget(legacy.Host, legacy.Port, true)];
+        }
+
+        return [DialProbeTarget.FromConfig(request.Config, request.TransportProxy)];
     }
 
     private Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
@@ -2513,6 +2606,7 @@ public sealed class GeoVpnService : VpnService
         if (stage != VpnStage.Connecting)
         {
             _retry = 0;
+            _retryPathIssue = DialPathIssue.None;
         }
 
         VpnBridge.WriteStage(stage, detail);
@@ -2524,7 +2618,8 @@ public sealed class GeoVpnService : VpnService
         ShowStage();
         // Only a running tunnel can be asked whether the system holds it as the always-on one.
         var alwaysOn = Build.VERSION.SdkInt >= BuildVersionCodes.Q && IsAlwaysOn;
-        VpnBridge.Publish(this, stage, detail, reason, alwaysOn, alwaysOn && IsLockdownEnabled, _retry);
+        VpnBridge.Publish(this, stage, detail, reason, alwaysOn, alwaysOn && IsLockdownEnabled, _retry, _retryPathIssue,
+            _dialRequest?.SessionId);
     }
 
     private static void Report(string text)
@@ -4068,14 +4163,14 @@ public sealed class GeoVpnService : VpnService
             var localPort = ((System.Net.IPEndPoint)reservation.LocalEndPoint!).Port;
             var profile = ProxyRuntimeProfile.Create(selected, localPort, address);
             reservation.Close();
-            var carrier = XHttpEngine.Start(profile, localPort, ProtectGetSocket);
+            var carrier = XHttpEngine.Start(profile, localPort, ProtectUnderlaySocket);
             return new TransportCarrier(carrier, localPort, XHttp: carrier);
         }
 
         throw new TransportProxyFault("bad-transport");
     }
 
-    private bool ProtectGetSocket(int fd)
+    private bool ProtectUnderlaySocket(int fd)
     {
         if (!Protect(fd))
         {
@@ -4091,13 +4186,13 @@ public sealed class GeoVpnService : VpnService
         try
         {
             using var descriptor = ParcelFileDescriptor.FromFd(fd)
-                ?? throw new Java.IO.IOException("The GET socket descriptor is missing.");
+                ?? throw new Java.IO.IOException("The socket descriptor is missing.");
             network.BindSocket(descriptor.FileDescriptor!);
             return true;
         }
         catch (Java.Lang.Exception ex)
         {
-            global::Android.Util.Log.Warn("GeoVpnService", "Binding the GET socket failed", ex);
+            global::Android.Util.Log.Warn("GeoVpnService", "Binding the protected socket failed", ex);
             return false;
         }
     }

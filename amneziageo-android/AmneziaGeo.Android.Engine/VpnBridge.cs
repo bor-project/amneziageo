@@ -119,6 +119,9 @@ public static class VpnBridge
     /// </summary>
     public const string ExtraRetry = "retry";
 
+    public const string ExtraRetryPathIssue = "retry-path-issue";
+    public const string ExtraRetryPathSession = "retry-path-session";
+
     /// <summary>
     /// Peer handshake extra: unix seconds of the server's last answer.
     /// </summary>
@@ -273,13 +276,20 @@ public static class VpnBridge
     /// Reports a stage to the head.
     /// </summary>
     public static void Publish(Context context, VpnStage stage, string? detail, string? reason = null,
-        bool alwaysOn = false, bool lockdown = false, int retry = 0)
+        bool alwaysOn = false, bool lockdown = false, int retry = 0, DialPathIssue retryPathIssue = DialPathIssue.None,
+        string? retryPathSession = null)
     {
         var intent = Broadcast(context, ActionEvent);
         intent.PutExtra(ExtraStage, (int)stage);
         intent.PutExtra(ExtraAlwaysOn, alwaysOn);
         intent.PutExtra(ExtraLockdown, lockdown);
         intent.PutExtra(ExtraRetry, retry);
+        if (retryPathIssue != DialPathIssue.None)
+        {
+            intent.PutExtra(ExtraRetryPathIssue, (int)retryPathIssue);
+            intent.PutExtra(ExtraRetryPathSession, retryPathSession);
+        }
+
         if (detail is not null)
         {
             intent.PutExtra(ExtraDetail, detail);

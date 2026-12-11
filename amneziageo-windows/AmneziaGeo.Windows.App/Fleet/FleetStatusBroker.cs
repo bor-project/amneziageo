@@ -115,6 +115,8 @@ internal sealed class FleetStatusBroker(
             DisconnectFailed = standing?.DisconnectFailed ?? false,
             DisconnectFailDetail = standing?.DisconnectFailed == true ? (standing.DisconnectFailDetail ?? string.Empty) : string.Empty,
             RetryAttempt = standing?.RetryAttempt ?? 0,
+            RetryPathIssue = standing?.RetryPath is { Failures: >= DialPathProbe.FailedAttempts } path ? path.Issue : DialPathIssue.None,
+            RetryPathTarget = standing?.RetryPath?.Target,
             Fleet = described,
         };
     }

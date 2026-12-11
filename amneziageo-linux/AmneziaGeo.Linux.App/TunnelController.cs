@@ -1633,8 +1633,16 @@ internal sealed class TunnelController : IDisposable
         return (await PhysicalHopAsync(ct).ConfigureAwait(false)).Dev;
     }
 
+    /// <summary>
+    /// Finds the physical default device for an address family.
+    /// </summary>
+    internal async Task<string?> PhysicalDeviceAsync(CancellationToken ct, AddressFamily family)
+    {
+        return (await PhysicalHopAsync(ct, family, allowOnLink: true).ConfigureAwait(false)).Dev;
+    }
+
     // The hop the machine reaches the internet through, which a bypassed destination is pinned to.
-    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct, AddressFamily family = AddressFamily.InterNetwork)
+    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct, AddressFamily family = AddressFamily.InterNetwork, bool allowOnLink = false)
     {
         var lookup = await Shell.RunAsync("ip", ct, family == AddressFamily.InterNetworkV6 ? "-6" : "-4", "route", "show", "default").ConfigureAwait(false);
         if (lookup.ExitCode != 0)
@@ -1646,7 +1654,7 @@ internal sealed class TunnelController : IDisposable
         {
             var via = Shell.Token(line, "via");
             var dev = Shell.Token(line, "dev");
-            if (via is not null && dev is not null && dev != _iface)
+            if ((via is not null || allowOnLink) && dev is not null && dev != _iface)
             {
                 return (via, dev);
             }

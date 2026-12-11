@@ -247,4 +247,6 @@ public sealed record StatusSnapshot(
     bool TestUpdateAvailable = false,
     string TestUpdateUrl = "",
     string? DnsFailureReason = null,
-    string? DnsConflictProcess = null);
+    string? DnsConflictProcess = null,
+    DialPathIssue RetryPathIssue = DialPathIssue.None,
+    string? RetryPathTarget = null);

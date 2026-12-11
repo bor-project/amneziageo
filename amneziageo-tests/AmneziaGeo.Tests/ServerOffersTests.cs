@@ -506,6 +506,48 @@ public sealed class ServerOffersTests : IAsyncLifetime
         Assert.Equal(8446, (await offers.OfferAsync("office", Text, CancellationToken.None)).WebSocketPort);
     }
 
+    [Theory]
+    [InlineData("vpn.example", 443, "b", true)]
+    [InlineData("relay.example", 443, "b", false)]
+    [InlineData("vpn.example", 8443, "b", false)]
+    [InlineData("vpn.example", 443, "a-different-key", false)]
+    public async Task AProxyWithoutAnInsideHello_UsesOnlyTheRunningWebSocketAtTheSameServiceAddress(
+        string frontHost, int frontPort, string serverKey, bool allowed)
+    {
+        const string text = "# AmneziaGeo Services = 443\n" + Text;
+        await _store.SetConfigTransportAsync(new ConfigTransport("office", true)).ConfigureAwait(false);
+        var front = new RunningProxyFront("front", "websocket", frontHost, frontPort, "/", false, "");
+        var running = new RunningTransportProxy(null, "vpn.example", 51820, serverKey, front);
+        var calls = new List<ServiceTarget>();
+        var offer = ServerOffer.Parse("""
+            {"server":"amneziageo","version":"2","client":"office","features":{"disconnect":{"port":28561,"allowed":true}}}
+            """);
+        var offers = new ServerOffers(_store, ask: (_, _) => throw new InvalidOperationException("Unexpected direct hello."),
+            carried: _ => true, askConfined: (_, _, _) => Task.FromResult(new HelloReply(null, false)),
+            askManual: (target, _) =>
+            {
+                calls.Add(target);
+                return Task.FromResult(new HelloReply(offer, true));
+            },
+            runningProxy: _ => running);
+
+        if (!allowed)
+        {
+            var fault = await Assert.ThrowsAsync<TransportProxyFault>(() => offers.AskAsync("office", text, CancellationToken.None))
+                .ConfigureAwait(false);
+            Assert.Equal("proxy-service-unavailable", fault.Code);
+            Assert.Empty(calls);
+            return;
+        }
+
+        Assert.True((await offers.AskAsync("office", text, CancellationToken.None).ConfigureAwait(false)).SignalAllowed);
+        var requested = Assert.Single(calls);
+        Assert.Equal("vpn.example", requested.Host);
+        Assert.Equal(443, requested.Port);
+        Assert.False(requested.InsideTunnel);
+        Assert.True((await offers.OfferAsync("office", text, CancellationToken.None).ConfigureAwait(false)).SignalAllowed);
+    }
+
     [Fact]
     public async Task AChangedRoutingRevisionClearsTheOldEndpointAndKeepsTheVerifiedOffer()
     {

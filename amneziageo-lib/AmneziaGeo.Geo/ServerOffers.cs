@@ -44,6 +44,7 @@ public sealed class ServerOffers
     private readonly Func<ServiceTarget, CancellationToken, Task<HelloReply>> _askManual;
     private readonly Func<ServiceTarget, CancellationToken, Task<HelloReply>> _askInside;
     private readonly Func<string, bool>? _carried;
+    private readonly Func<string, RunningTransportProxy?>? _runningProxy;
     private readonly Func<string, IPAddress, CancellationToken, Task<bool>>? _insidePath;
     private readonly Func<string, ServiceTarget, CancellationToken, Task<HelloReply>>? _askConfined;
     private readonly Func<string, CancellationToken, Task<string?>>? _dialed;
@@ -72,7 +73,8 @@ public sealed class ServerOffers
         TransportProxyCatalog? transportProxies = null,
         Func<string, IPAddress, CancellationToken, Task<bool>>? insidePath = null,
         Func<string, ServiceTarget, CancellationToken, Task<HelloReply>>? askConfined = null,
-        Func<ServiceTarget, CancellationToken, Task<HelloReply>>? askManual = null)
+        Func<ServiceTarget, CancellationToken, Task<HelloReply>>? askManual = null,
+        Func<string, RunningTransportProxy?>? runningProxy = null)
     {
         _store = store;
         _note = note;
@@ -80,6 +82,7 @@ public sealed class ServerOffers
         _askManual = askManual ?? _ask;
         _askInside = askInside ?? ServerHello.AskAsync;
         _carried = carried;
+        _runningProxy = runningProxy;
         _insidePath = insidePath;
         _askConfined = askConfined;
         _dialed = dialed;
@@ -340,7 +343,8 @@ public sealed class ServerOffers
         if (!manual && proxied && inside is null && _carried?.Invoke(config) == true && _askConfined is { } confined)
         {
             var carried = await confined(config, asked with { InsideTunnel = true }, ct).ConfigureAwait(false);
-            inside = carried.Offer is { Ours: true } ? carried : null;
+            inside = carried.Offer is { Ours: true } ? carried
+                : await AtRunningProxyAsync(config, asked, transport?.ServicesPort ?? 0, ct).ConfigureAwait(false);
         }
 
         if (!manual && proxied && inside is null && (selected?.Automatic == true || selected?.UserChosen != false))
@@ -461,6 +465,20 @@ public sealed class ServerOffers
             ? await _askConfined!(config, inside, ct).ConfigureAwait(false)
             : await _askInside(inside, ct).ConfigureAwait(false);
 
+        return reply.Offer is { Ours: true } ? reply : null;
+    }
+
+    private async Task<HelloReply?> AtRunningProxyAsync(string config, ServiceTarget point, int servicesPort, CancellationToken ct)
+    {
+        var port = servicesPort > 0 ? servicesPort : point.Port;
+        if (_runningProxy?.Invoke(config) is not { Front: { Transport: "websocket" } front } running
+            || running.ServerKey != point.ServerKey || front.Port != port
+            || ProxyTargetRules.NormalizeHost(point.Host) is not { } host || ProxyTargetRules.NormalizeHost(front.Host) != host)
+        {
+            return null;
+        }
+
+        var reply = await _askManual(point with { Port = port }, ct).ConfigureAwait(false);
         return reply.Offer is { Ours: true } ? reply : null;
     }
 

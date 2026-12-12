@@ -89,7 +89,7 @@ public sealed partial class SubscriptionRefresher
                 return new(0, 0, 0, []);
             }
 
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             if (fetched.Configs.Count == 0)
             {
                 throw new InvalidOperationException("the subscription holds no nodes");
@@ -199,7 +199,7 @@ public sealed partial class SubscriptionRefresher
         }
         try
         {
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             var result = await ReconcileAsync(subscription, fetched, ct).ConfigureAwait(false);
             if (!result.Ok)
             {
@@ -299,7 +299,7 @@ public sealed partial class SubscriptionRefresher
                 var checkedUpdate = await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
                 return checkedUpdate with { Error = "configuration-update-stale" };
             }
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
             var names = await library.NamesAsync(ct).ConfigureAwait(false);
             var texts = await TextsAsync(members, names, ct).ConfigureAwait(false);

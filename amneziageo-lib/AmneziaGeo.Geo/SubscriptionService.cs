@@ -56,9 +56,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var name = args.Count > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1].Trim() : uri.Host;
         var soleName = args.Count > 2 && !string.IsNullOrWhiteSpace(args[2]) ? args[2].Trim() : null;
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
-        if (subscriptions.Any(item => string.Equals(item.Name, name, StringComparison.Ordinal)))
+        var existing = subscriptions.FirstOrDefault(item => item.Name == name
+            || Uri.TryCreate(item.Url, UriKind.Absolute, out var saved) && saved == uri);
+        if (existing is not null)
         {
-            return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionNameTaken", name)));
+            return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionNameTaken", existing.Name)));
         }
 
         // Первое чтение проверяет адрес: подписка, которую не удалось прочитать или отдала не панель AmneziaGeo, не

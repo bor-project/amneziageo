@@ -104,6 +104,14 @@ public sealed class GeoHttp(
         }
     }
 
+    internal HttpClient? SubscriptionTransport { get; init; }
+
+    internal Task<HttpResponseMessage> ReadSubscriptionAsync(HttpRequestMessage request, string pin, CancellationToken ct)
+    {
+        var client = SubscriptionTransport ?? _proven.GetOrAdd("subscription:" + pin, _ => CreateProven(pin, redirects: false));
+        return client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
+    }
+
     internal async Task<byte[]> ReadPublicProfileAsync(Uri address, byte[] pass, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, address);

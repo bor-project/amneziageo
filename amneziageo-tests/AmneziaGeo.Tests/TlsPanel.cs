@@ -91,6 +91,7 @@ internal sealed class TlsPanel : IDisposable
     /// Requests the panel has answered so far.
     /// </summary>
     public int Served => Volatile.Read(ref _served);
+    public Uri? Redirect { get; init; }
     public string ServerName { get; private set; } = "";
 
     /// <summary>
@@ -179,8 +180,9 @@ internal sealed class TlsPanel : IDisposable
                 Read(tls);
                 Interlocked.Increment(ref _served);
                 var body = Encoding.UTF8.GetBytes(_body);
+                var location = Redirect is null ? string.Empty : $"Location: {Redirect.AbsoluteUri}\r\n";
                 tls.Write(Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 {_status} Answer\r\nContent-Type: text/plain\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"));
+                    $"HTTP/1.1 {_status} Answer\r\n{location}Content-Type: text/plain\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"));
                 tls.Write(body);
                 tls.Flush();
             }

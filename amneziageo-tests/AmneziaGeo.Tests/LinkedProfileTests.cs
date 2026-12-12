@@ -8,7 +8,6 @@ using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -52,22 +51,23 @@ public sealed partial class SubscriptionRefreshTests
             if (catalog is { } nodes)
             {
                 features[LinkedNodes.Feature] = JsonSerializer.SerializeToElement(nodes, Wire);
-                if (nodes.Nodes.FirstOrDefault(one => one.Id == "profile") is { } node)
+                var entries = nodes.Nodes.Where(one => one.Id == "profile").Select(node =>
                 {
-                    var pass = Sign(new ProfilePass("profile-read-v1", _issuer, _mirror, "link", node.Role, "scope",
-                        nodes.Subscription, nodes.Member, nodes.Vpn, nodes.ClientKey, nodes.ServerKey, node.Expires, Address));
-                    var access = new LinkedAccessList(nodes.Revision, [new(_mirror, node.Role, Address, new string('0', 64), pass)]);
-                    features[LinkedNodes.Access] = JsonSerializer.SerializeToElement(access, Wire);
-                }
+                    var address = $"https://{node.Host}/api/federation/public/member";
+                    var pass = Sign(new ProfilePass("profile-read-v1", _issuer, node.Server, "link", node.Role, "scope",
+                        nodes.Subscription, nodes.Member, nodes.Vpn, nodes.ClientKey, nodes.ServerKey, node.Expires, address));
+                    return new LinkedAccess(node.Server, node.Role, address, new string('0', 64), pass);
+                }).ToArray();
+                features[LinkedNodes.Access] = JsonSerializer.SerializeToElement(new LinkedAccessList(nodes.Revision, entries), Wire);
             }
 
             return new("1", "same", features);
         }
 
-        public LinkedProfile Response(LinkedNodes nodes, string client, long advance = 1, string? psk = null)
+        public LinkedProfile Response(LinkedNodes nodes, string client, long advance = 1, string? psk = null, int port = 51820)
         {
             var profile = new LinkedProfile(nodes.Member, nodes.ClientKey, nodes.ServerKey, $"vpn{nodes.Member}.example.net",
-                51820, [$"10.0.0.{nodes.Member}/32"], ["0.0.0.0/0"], ["10.0.0.1"], 1310, 15);
+                port, [$"10.0.0.{nodes.Member}/32"], ["0.0.0.0/0"], ["10.0.0.1"], 1310, 15);
             var digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(profile, Wire)));
             var shared = Curve25519.Product(Curve25519.Bytes(ClientKey(client)), Curve25519.Bytes(nodes.ServerKey));
             var binding = HMACSHA256.HashData(shared, Encoding.UTF8.GetBytes("profile-keys-v1:" + (psk ?? ClientKey("psk-" + client))));
@@ -90,7 +90,7 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     private SubscriptionRefresher Reader(Func<Uri, byte[], CancellationToken, Task<byte[]>> read) =>
-        new(new GeoHttp(new HttpClient(_feed), NullLogger<GeoHttp>.Instance), _store, _library) { ReadLinked = read };
+        new(SubscriptionHttp.For(_feed), _store, _library) { ReadLinked = read };
 
     [Fact]
     public async Task LinkedCatalogSurvivesLegacyAndRestartAndHonorsNewerRevocation()

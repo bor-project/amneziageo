@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -15,7 +16,7 @@ public sealed partial class SubscriptionRefresher
 
     private static bool Offline(Exception ex) => ex is TimeoutException or TaskCanceledException
         || ex is HttpRequestException error && (error.StatusCode is HttpStatusCode.RequestTimeout
-            or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
+            or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
             || error.StatusCode is null && error.HttpRequestError != HttpRequestError.SecureConnectionError
             && error.InnerException is not System.Security.Authentication.AuthenticationException);
 
@@ -44,8 +45,14 @@ public sealed partial class SubscriptionRefresher
         var rewritten = new List<string>();
         try
         {
-            return await UpdatePublicAsync(subscription, rewritten, onlyConfig, preview, expectedRevision, expectedBase, ct)
+            var result = await UpdatePublicAsync(subscription, rewritten, onlyConfig, preview, expectedRevision, expectedBase, ct)
                 .ConfigureAwait(false);
+            if (subscription is not null && result is { Ok: false })
+            {
+                await CheckFailedAsync(subscription.Name, result.Error, ct).ConfigureAwait(false);
+            }
+
+            return result;
         }
         catch (OperationCanceledException ex) when (ct.IsCancellationRequested && rewritten.Count > 0)
         {
@@ -66,17 +73,19 @@ public sealed partial class SubscriptionRefresher
         var members = subscription is null
             ? [new SubscriptionMember(string.Empty, string.Empty, onlyConfig!)]
             : await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
-        var changes = new List<PublicChange>();
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(_fetchTimeout);
-        foreach (var member in members.Where(one => one.Present && (onlyConfig is null || one.ConfigName == onlyConfig)))
+        var sources = new List<PublicSource>();
+        var identities = new HashSet<long>();
+        var configs = new HashSet<string>(StringComparer.Ordinal);
+        var owner = default(LinkedNodes);
+        foreach (var member in members.Where(one => one.Present))
         {
             var name = member.ConfigName;
+            var selected = onlyConfig is null || onlyConfig == name;
             var generation = ServerOfferStore.CacheGeneration(store, name);
             var text = await library.TextAsync(name, ct).ConfigureAwait(false);
             if (text is null || ConfigServices.Target(text) is not { } target)
             {
-                if (subscription is not null)
+                if (selected && subscription is not null)
                 {
                     return NeedOriginal();
                 }
@@ -89,6 +98,18 @@ public sealed partial class SubscriptionRefresher
             if (offer.Subscription()?.Url != subscription?.Url || !offer.Features.TryGetValue(LinkedNodes.Access, out var raw)
                 || LinkedNodes.Read(offer, now) is not { } nodes
                 || subscription is null && !nodes.Nodes.Any(item => item.Role == "amnezia" && item.Id == "profile"))
+            {
+                continue;
+            }
+
+            owner ??= nodes;
+            if (!configs.Add(name) || !identities.Add(nodes.Member) || nodes.Issuer != owner.Issuer
+                || nodes.SigningKey != owner.SigningKey || nodes.Subscription != owner.Subscription)
+            {
+                return NeedOriginal();
+            }
+
+            if (!selected)
             {
                 continue;
             }
@@ -106,9 +127,21 @@ public sealed partial class SubscriptionRefresher
 
             var key = string.Create(CultureInfo.InvariantCulture,
                 $"profile-revision:{nodes.Issuer:D}:{nodes.Subscription}:{nodes.Member}:{nodes.Vpn}:{nodes.ClientKey}");
-            var held = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
-            var minimum = long.TryParse(held, NumberStyles.None, CultureInfo.InvariantCulture, out var previous) ? previous : 0;
-            var (update, unreachable) = await ReadPublicAsync(nodes, raw, text, minimum, subscription is null, limit.Token, ct).ConfigureAwait(false);
+            sources.Add(new PublicSource(member, text, generation, nodes, key, offer, raw));
+        }
+
+        if (sources.Count == 0)
+        {
+            return null;
+        }
+
+        var changes = new List<PublicChange>();
+        var started = Stopwatch.GetTimestamp();
+        foreach (var source in sources)
+        {
+            var held = await store.GetSettingAsync(source.Key, ct).ConfigureAwait(false);
+            var budget = (_fetchTimeout - Stopwatch.GetElapsedTime(started)) / (sources.Count - changes.Count);
+            var (update, unreachable) = await ReadPublicAsync(source, held, subscription, budget, ct).ConfigureAwait(false);
             if (unreachable)
             {
                 return null;
@@ -119,51 +152,70 @@ public sealed partial class SubscriptionRefresher
                 return NeedOriginal();
             }
 
-            if (expectedRevision is not null && (ConfigurationRevision.Of(update.Value.Text) != expectedRevision
-                || ConfigurationRevision.Of(text) != expectedBase))
+            if (expectedRevision is not null && (ConfigurationRevision.Of(update.Text) != expectedRevision
+                || ConfigurationRevision.Of(source.Before) != expectedBase))
             {
                 return Stale();
             }
 
-            changes.Add(new PublicChange(member, text, update.Value.Text, generation, nodes, key, update.Value.Revision, offer));
+            changes.Add(new PublicChange(source, update));
         }
 
-        if (changes.Count == 0)
+        var leases = new List<IDisposable>();
+        try
         {
-            return null;
-        }
-
-        foreach (var change in changes)
-        {
-            var name = change.Member.ConfigName;
-            using var lease = await ServerOfferStore.EnterCacheWriteAsync(store, name, change.Generation, ct).ConfigureAwait(false);
-            if (lease is null || await library.TextAsync(name, ct).ConfigureAwait(false) != change.Before
-                || !await StillBoundAsync(subscription, change.Member, ct).ConfigureAwait(false)
-                || LinkedNodes.Read(await ServerOfferStore.ReadAsync(store, name, change.Before, ct).ConfigureAwait(false),
-                    DateTimeOffset.UtcNow) is not { } latest || latest.Revision != change.Nodes.Revision
-                || latest.Issuer != change.Nodes.Issuer || latest.Nodes.Length == 0)
+            foreach (var change in changes.OrderBy(item => item.Source.Member.ConfigName, StringComparer.Ordinal))
             {
-                return new(0, rewritten.Count, 0, rewritten, "configuration-update-stale");
-            }
-
-            if (preview)
-            {
-                await ConfigurationUpdates.SaveAsync(store, name, change.Before, change.After, ct).ConfigureAwait(false);
-            }
-            else
-            {
-                if (!SubscriptionMerge.SameText(change.Before, change.After))
+                var source = change.Source;
+                var name = source.Member.ConfigName;
+                var lease = await ServerOfferStore.EnterCacheWriteAsync(store, name, source.Generation, ct).ConfigureAwait(false);
+                if (lease is null)
                 {
-                    await library.EditAsync(name, change.After, ct).ConfigureAwait(false);
-                    rewritten.Add(name);
-                    await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, change.Offer, change.After).ConfigureAwait(false);
+                    return Stale();
                 }
 
-                await ConfigurationUpdates.ClearAsync(store, name, CancellationToken.None).ConfigureAwait(false);
+                leases.Add(lease);
+                var offered = await ServerOfferStore.ReadAsync(store, name, source.Before, ct).ConfigureAwait(false);
+                if (await library.TextAsync(name, ct).ConfigureAwait(false) != source.Before
+                    || !await StillBoundAsync(subscription, source.Member, ct).ConfigureAwait(false)
+                    || LinkedNodes.Read(offered, DateTimeOffset.UtcNow) is not { } latest
+                    || latest.Revision != source.Nodes.Revision || latest.Issuer != source.Nodes.Issuer
+                    || !offered.Features.TryGetValue(LinkedNodes.Access, out var access)
+                    || !AuthorizedMirrors(latest, access, subscription is null).Any(item => item.Entry == change.Update.Source))
+                {
+                    return Stale();
+                }
             }
 
-            await store.SetSettingAsync(change.Key, change.Revision.ToString(CultureInfo.InvariantCulture), CancellationToken.None)
-                .ConfigureAwait(false);
+            foreach (var (source, update) in changes)
+            {
+                var name = source.Member.ConfigName;
+                if (preview)
+                {
+                    await ConfigurationUpdates.SaveAsync(store, name, source.Before, update.Text, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    if (!SubscriptionMerge.SameText(source.Before, update.Text))
+                    {
+                        await library.EditAsync(name, update.Text, ct).ConfigureAwait(false);
+                        rewritten.Add(name);
+                        await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, source.Offer, update.Text).ConfigureAwait(false);
+                    }
+
+                    await ConfigurationUpdates.ClearAsync(store, name, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                var stamp = string.Create(CultureInfo.InvariantCulture, $"{update.Revision}:{update.Digest}");
+                await store.SetSettingAsync(source.Key, stamp, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            foreach (var lease in leases)
+            {
+                lease.Dispose();
+            }
         }
 
         if (subscription is null)
@@ -194,58 +246,131 @@ public sealed partial class SubscriptionRefresher
             one.Name == subscription.Name && one.Url == subscription.Url && one.Pin == subscription.Pin && one.Fault.Length == 0);
     }
 
-    private async Task<((long Revision, string Text)? Update, bool Unreachable)> ReadPublicAsync(LinkedNodes nodes, JsonElement raw, string text,
-        long minimum, bool standalone, CancellationToken limit, CancellationToken ct)
+    private async Task<(MirrorUpdate? Update, bool Unreachable)> ReadPublicAsync(
+        PublicSource source, string? held, Subscription? subscription, TimeSpan budget, CancellationToken ct)
     {
+        var nodes = source.Nodes;
+        var saved = held?.Split(':', 2);
+        var minimum = long.TryParse(saved?[0], NumberStyles.None, CultureInfo.InvariantCulture, out var previous) ? previous : 0;
+        var entries = AuthorizedMirrors(nodes, source.Raw, subscription is null);
+        var started = Stopwatch.GetTimestamp();
         var unreachable = false;
+        var newest = default(MirrorUpdate);
+        var digests = new Dictionary<long, string>();
+        if (saved is [_, var digest])
+        {
+            digests[minimum] = digest;
+        }
+
+        for (var index = 0; index < entries.Count; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = source.Member.ConfigName;
+            var offer = await ServerOfferStore.ReadAsync(store, name, source.Before, ct).ConfigureAwait(false);
+            if (ServerOfferStore.CacheGeneration(store, name) != source.Generation
+                || LinkedNodes.Read(offer, DateTimeOffset.UtcNow) is not { } latest || latest.Revision != nodes.Revision
+                || latest.Issuer != nodes.Issuer || offer.Subscription()?.Url != subscription?.Url
+                || offer.Subscription() is { Fault.Length: > 0 } || !await StillBoundAsync(subscription, source.Member, ct).ConfigureAwait(false))
+            {
+                return (null, false);
+            }
+
+            var remaining = budget - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+            {
+                unreachable = true;
+                break;
+            }
+
+            var (entry, address) = entries[index];
+            try
+            {
+                if (LinkedProfileReader.Target(latest, entry, DateTimeOffset.UtcNow) != address)
+                {
+                    continue;
+                }
+
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var share = remaining / (entries.Count - index);
+                attempt.CancelAfter(share < TimeSpan.FromSeconds(5) ? share : TimeSpan.FromSeconds(5));
+                var pass = JsonSerializer.SerializeToUtf8Bytes(entry.Pass, LinkedProfileReader.Json);
+                var response = await (ReadLinked ?? http.ReadPublicProfileAsync)(address, pass, attempt.Token).ConfigureAwait(false);
+                attempt.Token.ThrowIfCancellationRequested();
+                if (LinkedProfileReader.Merge(nodes, entry, source.Before, response, DateTimeOffset.UtcNow, minimum) is not { } update)
+                {
+                    continue;
+                }
+
+                if (digests.TryGetValue(update.Revision, out var known) && known != update.Digest)
+                {
+                    return (null, false);
+                }
+
+                digests[update.Revision] = update.Digest;
+                if (newest is null || update.Revision > newest.Revision)
+                {
+                    newest = new(entry, update.Revision, update.Digest, update.Text);
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or TimeoutException
+                || ex is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                unreachable |= Offline(ex) || ex is IOException or OperationCanceledException;
+            }
+            catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return (newest, newest is null && unreachable);
+    }
+
+    private static List<(LinkedAccess Entry, Uri Address)> AuthorizedMirrors(LinkedNodes nodes, JsonElement raw, bool standalone)
+    {
+        var result = new List<(LinkedAccess, Uri)>();
         try
         {
             if (raw.Deserialize<LinkedAccessList>(LinkedProfileReader.Json) is not { Entries.Length: <= 128 } access
                 || access.Revision != nodes.Revision)
             {
-                return (null, false);
+                return result;
             }
 
-            foreach (var entry in access.Entries.DistinctBy(item => (item?.Server, item?.Role)))
+            var seen = new HashSet<(Guid, string)>();
+            foreach (var entry in access.Entries)
             {
                 try
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry is null || standalone && entry.Role != "amnezia"
-                        || LinkedProfileReader.Target(nodes, entry, DateTimeOffset.UtcNow) is not { } address)
+                    if (entry is not null && entry.Role == (standalone ? "amnezia" : "subscriptions")
+                        && LinkedProfileReader.Target(nodes, entry, DateTimeOffset.UtcNow) is { } address
+                        && seen.Add((entry.Server, entry.Role)))
                     {
-                        continue;
-                    }
-
-                    var pass = JsonSerializer.SerializeToUtf8Bytes(entry.Pass, LinkedProfileReader.Json);
-                    var response = await (ReadLinked ?? http.ReadPublicProfileAsync)(address, pass, limit).ConfigureAwait(false);
-                    if (LinkedProfileReader.Merge(nodes, entry, text, response, DateTimeOffset.UtcNow, minimum) is { } update)
-                    {
-                        return (update, false);
+                        result.Add((entry, address));
                     }
                 }
-                catch (Exception ex) when (ex is HttpRequestException or IOException
-                    || ex is OperationCanceledException && !ct.IsCancellationRequested)
-                {
-                    System.Diagnostics.Debug.WriteLine(ex);
-                    unreachable |= Offline(ex) || ex is IOException or OperationCanceledException;
-                }
-                catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException)
+                catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException)
                 {
                     System.Diagnostics.Debug.WriteLine(ex);
                 }
             }
         }
-        catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException)
+        catch (JsonException ex)
         {
             System.Diagnostics.Debug.WriteLine(ex);
         }
 
-        return (null, unreachable);
+        return result;
     }
 
-    private sealed record PublicChange(SubscriptionMember Member, string Before, string After, long Generation,
-        LinkedNodes Nodes, string Key, long Revision, ServerOffer Offer);
+    private sealed record MirrorUpdate(LinkedAccess Source, long Revision, string Digest, string Text);
+
+    private sealed record PublicSource(SubscriptionMember Member, string Before, long Generation,
+        LinkedNodes Nodes, string Key, ServerOffer Offer, JsonElement Raw);
+
+    private sealed record PublicChange(PublicSource Source, MirrorUpdate Update);
 
     private static SubscriptionResult NeedOriginal() => new(0, 0, 0, [], NeedsOriginal);
     private static SubscriptionResult Stale() => new(0, 0, 0, [], "configuration-update-stale");

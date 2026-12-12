@@ -88,7 +88,7 @@ internal static class LinkedProfileReader
         return address;
     }
 
-    internal static (long Revision, string Text)? Merge(LinkedNodes nodes, LinkedAccess access, string text,
+    internal static (long Revision, string Digest, string Text)? Merge(LinkedNodes nodes, LinkedAccess access, string text,
         byte[] response, DateTimeOffset now, long minimum)
     {
         if (ConfigServices.Target(text) is not { } target || target.ServerKey != nodes.ServerKey
@@ -170,7 +170,7 @@ internal static class LinkedProfileReader
         Write("PersistentKeepalive");
         var merged = string.Join(text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n", result);
         WgConfigValidator.Validate(merged);
-        return (stamp.Revision, merged);
+        return (stamp.Revision, stamp.Digest, merged);
 
         void Write(string key)
         {

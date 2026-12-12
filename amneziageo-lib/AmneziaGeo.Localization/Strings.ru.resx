@@ -3264,4 +3264,7 @@
   <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
     <value>Списки по умолчанию восстановлены</value>
   </data>
+  <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
+    <value>Сначала получите полную конфигурацию со своего сервера. Публичная копия не восстанавливает локальные ключи.</value>
+  </data>
 </root>

@@ -147,6 +147,12 @@ public sealed partial class SubscriptionRefresher
             && ex is HttpRequestException or OperationCanceledException or TimeoutException or UriFormatException
                 or InvalidOperationException or WgConfigFormatException or IOException)
         {
+            if (rewritten.Count == 0 && Offline(ex)
+                && await PublicAsync(subscription, ct, onlyConfig).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
             var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex);
             await CheckFailedAsync(name, reason, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten, reason);
@@ -155,7 +161,14 @@ public sealed partial class SubscriptionRefresher
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
-        var specific = (await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false)).Subscription()?.ConfigurationRevision;
+        var kept = await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false);
+        if (kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)
+            && kept.Offer.Features.ContainsKey(LinkedNodes.Access))
+        {
+            return await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
+        }
+
+        var specific = kept?.Offer.Subscription()?.ConfigurationRevision;
         var pending = await ConfigurationUpdates.ReadAsync(store, config, ct).ConfigureAwait(false);
         var current = ConfigurationRevision.Of(text ?? string.Empty);
         if (specific is { Length: 64 })
@@ -196,6 +209,11 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
+            if (Offline(ex) && await PublicAsync(subscription, ct, preview: true).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
             var reason = Reason(ex);
             await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
             return new(0, 0, 0, [], reason);
@@ -321,6 +339,12 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
+            if (Offline(ex) && await PublicAsync(subscription, ct, config, expectedRevision: revision, expectedBase: expectedBase)
+                .ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
             return new(0, 0, 0, [], Reason(ex));
         }
     }

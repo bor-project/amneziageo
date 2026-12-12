@@ -367,7 +367,7 @@ public sealed class ServerOffers
         var now = _time.GetUtcNow();
         if (!reply.Heard)
         {
-            if (kept is { Heard: true })
+            if (kept is { Heard: true } || kept is not null && kept.Offer.Features.ContainsKey(LinkedNodes.Feature))
             {
                 await ServerOfferStore.KeepAsync(_store, config, point, kept with { Misses = kept.Misses + 1, Tried = now }, ct).ConfigureAwait(false);
                 if (kept.Misses == 0)
@@ -398,6 +398,13 @@ public sealed class ServerOffers
             }
 
             return (kept.Offer, false);
+        }
+
+        if (offer.Ours && (offer.Features.ContainsKey(LinkedNodes.Feature) || kept?.Offer.Features.ContainsKey(LinkedNodes.Feature) == true))
+        {
+            var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+            var key = Curve25519.IsKey(point.PrivateKey) ? Curve25519.PublicOf(point.PrivateKey) : string.Empty;
+            offer = LinkedNodes.Reconcile(offer, latest?.Offer, point, now, key);
         }
 
         var proxies = offer.Ours && await KeepProxiesAsync(config, text, point, offer, ct).ConfigureAwait(false);

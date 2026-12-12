@@ -78,6 +78,18 @@ public static partial class ServerOfferStore
         }
     }
 
+    public static async Task RetainLinksUnderLeaseAsync(IStateStore store, string config, ServerOffer offer, string text)
+    {
+        await ClearCacheAsync(store, config, Cache(store, config), CancellationToken.None).ConfigureAwait(false);
+        if (ConfigServices.Target(text) is { } point)
+        {
+            var retained = offer.Features.Where(pair => pair.Key is LinkedNodes.Feature or LinkedNodes.Access
+                or ServerOffer.SubscriptionFeature).ToDictionary(StringComparer.Ordinal);
+            await WriteAsync(store, config, point, new ServerOffer(offer.Version, offer.Client, retained),
+                DateTimeOffset.UnixEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     private static async Task ClearCacheAsync(IStateStore store, string config, CacheState cache, CancellationToken ct)
     {
         await store.ClearServerCacheAsync(config, ct).ConfigureAwait(false);

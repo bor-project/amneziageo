@@ -104,6 +104,18 @@ public sealed class GeoHttp(
         }
     }
 
+    internal async Task<byte[]> ReadPublicProfileAsync(Uri address, byte[] pass, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, address);
+        request.Content = new ByteArrayContent(pass);
+        request.Content.Headers.ContentType = new("application/json");
+        var client = _proven.GetOrAdd("linked-profiles", _ => CreateProven(string.Empty, redirects: false));
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(160 * 1024, ct).ConfigureAwait(false);
+        return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
     // Tells a rejected certificate apart from a dead host or a refused port: only the former is worth
     // retrying under the carried roots, and a network failure retried that way would just fail twice.
     private static bool IsCertificateFailure(HttpRequestException ex)
@@ -112,13 +124,13 @@ public sealed class GeoHttp(
     }
 
     // The client of the proven requests under a pin, or under none.
-    private HttpClient Proven(string pin) => _proven.GetOrAdd(pin, CreateProven);
+    private HttpClient Proven(string pin) => _proven.GetOrAdd("tls:" + pin, _ => CreateProven(pin));
 
     // Takes a certificate the machine proves, one that chains to a root the client carries, or the one whose SHA-256
     // the server of the config named.
-    private HttpClient CreateProven(string pin)
+    private HttpClient CreateProven(string pin, bool redirects = true)
     {
-        var handler = new SocketsHttpHandler { UseProxy = false };
+        var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = redirects, UseCookies = redirects };
         if (_connect is not null)
         {
             handler.ConnectCallback = _connect;

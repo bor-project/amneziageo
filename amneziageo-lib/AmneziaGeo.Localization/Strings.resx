@@ -3265,4 +3265,7 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
     <value>Default lists restored</value>
   </data>
+  <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
+    <value>Get the full configuration from your own server first. The public copy cannot restore local keys.</value>
+  </data>
 </root>

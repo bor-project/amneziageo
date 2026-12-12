@@ -950,6 +950,11 @@ public static partial class ServerOfferStore
             return null;
         }
 
+        return await KeptAtAsync(store, config, point, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<KeptOffer?> KeptAtAsync(IStateStore store, string config, ServiceTarget point, CancellationToken ct)
+    {
         var raw = await store.GetSettingAsync(Key(config), ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -1012,6 +1017,12 @@ public static partial class ServerOfferStore
         ArgumentNullException.ThrowIfNull(kept);
 
         var offer = kept.Offer;
+        if (offer.Ours)
+        {
+            var previous = await KeptAtAsync(store, config, point, ct).ConfigureAwait(false);
+            offer = LinkedNodes.Reconcile(offer, previous?.Offer, point, DateTimeOffset.UtcNow);
+        }
+
         var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))

@@ -115,6 +115,11 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                 response.EnsureSuccessStatusCode();
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
+                if (LinkedProfileReader.IsPublic(body))
+                {
+                    throw new InvalidOperationException(NeedsOriginal);
+                }
+
                 return new SubscriptionSnapshot(
                     SubscriptionCodec.Parse(body),
                     SubscriptionCodec.ParseTitle(Header(response, "Profile-Title")) ?? string.Empty,
@@ -160,6 +165,20 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
+            if (Offline(ex))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (first)
+                {
+                    return NeedOriginal();
+                }
+
+                if (await PublicAsync(subscription, ct).ConfigureAwait(false) is { } fallback)
+                {
+                    return fallback;
+                }
+            }
+
             var reason = Reason(ex);
             await store.SaveSubscriptionAsync(
                 subscription with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },

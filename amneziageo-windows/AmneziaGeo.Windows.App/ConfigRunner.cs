@@ -487,9 +487,10 @@ internal sealed partial class ConfigRunner(
             var network = default(NetworkTarget);
             var cacheStore = store;
             var generation = ServerOfferStore.CacheGeneration(cacheStore, config);
-            var nodes = await VpnNodesAsync(config, ct).ConfigureAwait(false);
+            var nodes = Array.Empty<LinkedVpnNode>();
             try
             {
+                nodes = await VpnNodesAsync(config, ct).ConfigureAwait(false);
                 if (nodes.Length < 2)
                 {
                     candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);

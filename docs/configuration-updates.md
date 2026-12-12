@@ -19,6 +19,10 @@ In single-connection mode, open the configuration to set the primary and backup 
 preference the original comes first. The client remembers the order by server and interface even if the
 catalog changes order. Changing a priority applies on the next dial. An active connection stays up.
 
+When a proxy is enabled, the client uses the configured proxies in order for the original VPN server.
+It does not connect directly to a backup server if the proxy fails. Turning the proxy off restores the
+saved VPN server order.
+
 After a confirmed outage the client tries other eligible servers before retrying the failed one. Each
 backup must still authorize the device when contacted. Its connection settings are used in memory.
 The saved profile and private key stay on the device. Disconnect to stop the attempts. With traffic

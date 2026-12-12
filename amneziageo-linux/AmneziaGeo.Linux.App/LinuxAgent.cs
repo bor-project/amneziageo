@@ -1013,7 +1013,7 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var current = _activeVpn ?? LinkedVpn.Original;
-        var nodes = await LinkedVpn.ListAsync(_store, name, text, ct).ConfigureAwait(false);
+        var nodes = await LinkedVpn.DialNodesAsync(_store, name, text, ct).ConfigureAwait(false);
         if (!nodes.Any(node => node.Id != current) || !await _handoff.BeginAsync().ConfigureAwait(false))
         {
             return false;
@@ -1494,7 +1494,7 @@ internal sealed class LinuxAgent : IDisposable
         };
         _tunnel.SetRouteMemory(new StoredRouteMemory(_store, configName, routing.TunnelApps, routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains));
         _tunnel.FrontAsker = Asker(configName, config);
-        var nodes = await LinkedVpn.ListAsync(_store, configName, config, ct).ConfigureAwait(false);
+        var nodes = await LinkedVpn.DialNodesAsync(_store, configName, config, ct).ConfigureAwait(false);
         var handshaken = candidates is not null;
         var activeText = config;
         var previous = _failedVpn;

@@ -223,7 +223,7 @@ internal sealed class TunnelController : IDisposable
         else if (endpointIp is null && WgConfigEditor.GetEndpoint(configText) is { Length: > 0 } named)
         {
             // The engine takes an address and nothing else, so a name left unresolved would come back as errno -22.
-            return Refused($"{named} does not resolve, so there is no address to dial");
+            return new TunnelFailure(ConnectFailureReason.UnderlayUnreachable, $"{named} does not resolve, so there is no address to dial");
         }
 
         EndpointAddress = endpointIp;

@@ -238,6 +238,10 @@ public static class IpcContract
     /// </summary>
     public const string OpResetHelloCache = "reset-hello-cache";
 
+    public const string OpListVpnNodes = "list-vpn-nodes";
+
+    public const string OpPrioritizeVpnNode = "prioritize-vpn-node";
+
     /// <summary>
     /// Drops a subscription; the second argument "configs" drops what it brought in as well.
     /// </summary>

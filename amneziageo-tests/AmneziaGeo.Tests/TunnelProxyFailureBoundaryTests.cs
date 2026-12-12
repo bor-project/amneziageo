@@ -57,7 +57,21 @@ public sealed class TunnelProxyFailureBoundaryTests
         var error = await Assert.ThrowsAsync<ConnectFailureException>(() => InvokeAsync(runner, "StartCarrierAsync",
             ["qa", selected, null, IPAddress.Loopback, false, "", "", deadline.Token])).ConfigureAwait(false);
         Assert.Equal(reason, error.Reason);
-        Assert.Equal(code, error.Message);
+        var fault = Assert.IsType<TransportProxyFault>(error.InnerException);
+        Assert.Equal(code, fault.Code);
+        var expected = mode switch
+        {
+            "tls" => new TransportProxyDiagnostic("tls", "certificate-pin"),
+            "reset" => new TransportProxyDiagnostic("connect", "connection-refused"),
+            _ => null,
+        };
+        Assert.Equal(expected, fault.Diagnostic);
+        Assert.Equal((code, expected), TransportProxyDiagnostic.Decode(error.Message));
+        Assert.Equal(expected?.Encode(code) ?? code, error.Message);
+        Assert.DoesNotContain(proxy.Auth.Credential, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(pin, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(proxy.Host, error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(selected.TargetHost, error.Message, StringComparison.OrdinalIgnoreCase);
         await serving.ConfigureAwait(false);
         if (mode == "schema")
         {

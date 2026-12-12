@@ -99,4 +99,6 @@ public enum ConnectFailureReason
     /// The server of the configuration asked for sent no handshake, so the tunnel stays on the one before it.
     /// </summary>
     SwitchNoHandshake,
+
+    NoVpnNode,
 }

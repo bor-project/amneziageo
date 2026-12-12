@@ -183,8 +183,25 @@ internal sealed class TunnelRunner(
             }
         }
 
-        var config = await store.GetConfigTextAsync(name)
+        var config = await store.GetConfigTextAsync(name).ConfigureAwait(false)
             ?? throw new ConnectFailureException(ConnectFailureReason.ConfigMissing, $"configuration '{name}' is not stored");
+        var dialKey = TunnelPaths.DialEndpointKey(name);
+        var dial = await store.GetSettingAsync(dialKey).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(dial))
+        {
+            await store.RemoveSettingAsync(dialKey).ConfigureAwait(false);
+        }
+
+        var node = await store.GetSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false) ?? string.Empty;
+        var linked = node.Length > 0;
+        if (linked)
+        {
+            await store.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false);
+            config = await LinkedVpn.ResolveAsync(store, name, config, node, CancellationToken.None,
+                (context, token) => ConnectNodeAsync(context.DnsEndPoint, dial, token)).ConfigureAwait(false)
+                ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The linked VPN server is unavailable.");
+        }
+
         var original = config;
         // Log length only - the config carries private keys.
         logger.LogTrace("{Name}: configuration read, {Length} chars [{Elapsed} ms in]", name, config.Length, connectSw.ElapsedMilliseconds);
@@ -195,21 +212,15 @@ internal sealed class TunnelRunner(
         _duties = duties;
 
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
-        var offer = await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
-        var selectedProxy = await ResolveProxyAsync(name).ConfigureAwait(false);
+        var offer = linked ? ServerOffer.None
+            : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
+        var selectedProxy = linked ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
         await RunningTransportState.WriteAsync(store, name, RunningTransportProxy.From(selectedProxy, original), logger).ConfigureAwait(false);
         var useCarrier = selectedProxy is not null;
         var front = selectedProxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy) : default(WsEndpoint?);
         var legacyCarrier = front is not null && selectedProxy!.Record.Legacy && front.Value.Pin.Length == 0
             && (front.Value.ServerName.Length == 0 || string.Equals(front.Value.ServerName, front.Value.Host, StringComparison.OrdinalIgnoreCase))
             && File.Exists(TunnelPaths.WsTunnelExe());
-        var dialKey = TunnelPaths.DialEndpointKey(name);
-        var dial = await store.GetSettingAsync(dialKey).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(dial))
-        {
-            await store.RemoveSettingAsync(dialKey).ConfigureAwait(false);
-        }
-
         var wsServerIp = useCarrier
             ? await DialAddressAsync(selectedProxy!.Record.Proxy.Host, dial).ConfigureAwait(false)
                 ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The selected proxy has no reachable address.")
@@ -695,8 +706,14 @@ internal sealed class TunnelRunner(
             WgConfigEditor.GetAllowedIps(config));
         // The agent answers the UI from its own process, where these caches do not exist, and a rule change is
         // announced the same way instead of being polled for.
+        var runningPeer = DescribePeer(node, original, config);
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
+            if (op == RuntimeSnapshotPipe.OpVpnPeer)
+            {
+                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(runningPeer with { Guarded = killSwitch && firewall.Enabled }));
+            }
+
             if (op == RuntimeSnapshotPipe.OpCancelStartup)
             {
                 sessionCts.Cancel();
@@ -1239,6 +1256,31 @@ internal sealed class TunnelRunner(
             }
 
             cleanup.Done();
+        }
+    }
+
+    internal static RuntimeSnapshotPipe.VpnPeer DescribePeer(string node, string original, string config) =>
+        new(node, WgConfigEditor.GetEndpoint(original), WgConfigEditor.GetPeerPublicKey(original),
+            WgConfigEditor.GetAddresses(config), WgConfigEditor.GetDns(config), WgConfigEditor.GetRekeyAfterSeconds(original), false);
+
+    internal static async ValueTask<Stream> ConnectNodeAsync(DnsEndPoint point, string? dial, CancellationToken ct)
+    {
+        var address = TunnelEndpoint.Read(dial, point.Host.Trim('[', ']'))
+            ?? throw new IOException("The selected VPN endpoint has changed.");
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        var stream = default(NetworkStream);
+        try
+        {
+            await socket.ConnectAsync(new IPEndPoint(address, point.Port), ct).ConfigureAwait(false);
+            stream = new NetworkStream(socket, ownsSocket: true);
+            return stream;
+        }
+        finally
+        {
+            if (stream is null)
+            {
+                socket.Dispose();
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using AmneziaGeo.Ipc.Fleet;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -12,10 +13,13 @@ internal static class TunnelSlotMenu
     /// <summary>
     /// Роняет список мест у кнопки.
     /// </summary>
-    public static void Present(Control anchor, FleetConfigItemViewModel card)
+    public static void Present(Control anchor, FleetConfigItemViewModel card) =>
+        Present(anchor, card.SlotChoices, card.SetSlotCommand);
+
+    public static void Present(Control anchor, IReadOnlyList<TunnelSlotChoice> choices, ICommand command)
     {
         var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
-        foreach (var choice in card.SlotChoices)
+        foreach (var choice in choices)
         {
             if (choice.Slot == TunnelRoles.Aside)
             {
@@ -25,7 +29,7 @@ internal static class TunnelSlotMenu
             menu.Items.Add(new MenuItem
             {
                 Header = choice.Text,
-                Command = card.SetSlotCommand,
+                Command = command,
                 CommandParameter = choice.Slot,
             });
         }

@@ -164,7 +164,7 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     }
 
     // Место словами: первое несёт машину, дальше резерв по порядку, вне цепочки - нейтральный.
-    private static string Word(int slot)
+    internal static string Word(int slot)
     {
         return slot switch
         {

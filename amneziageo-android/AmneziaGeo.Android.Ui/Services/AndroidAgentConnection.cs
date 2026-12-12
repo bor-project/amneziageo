@@ -528,6 +528,21 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             case IpcContract.OpListSubscriptions:
                 return await ListSubscriptionsAsync().ConfigureAwait(false);
 
+            case IpcContract.OpListVpnNodes:
+            case IpcContract.OpPrioritizeVpnNode:
+            {
+                await EnsureInitAsync().ConfigureAwait(false);
+                var configText = args.Count > 0 && args[0] is { Length: > 0 } name ? _configs.GetValueOrDefault(name) : null;
+                var ack = await Task.Run(() => VpnPriorityCommands.ExecuteAsync(_store, command, CancellationToken.None,
+                    _ => configText)).ConfigureAwait(false);
+                if (ack.Ok && command.Op == IpcContract.OpPrioritizeVpnNode)
+                {
+                    await RefreshRunningTransportAsync().ConfigureAwait(false);
+                }
+
+                return ack;
+            }
+
             case IpcContract.OpResetHelloCache:
                 return await ResetHelloCacheAsync(args).ConfigureAwait(false);
 
@@ -894,7 +909,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var selectedProxy = candidates is null ? await SelectedProxyAsync(configName).ConfigureAwait(false)
             : (Proxy: candidates.FirstOrDefault(), Fault: candidates.Count == 0 ? "proxy-missing" : "");
         ct.ThrowIfCancellationRequested();
-        if (selectedProxy.Fault.Length > 0)
+        var linked = await LinkedVpn.ExportAsync(_store, configName, configText, ct).ConfigureAwait(false);
+        if (selectedProxy.Fault.Length > 0 && linked is null)
         {
             _active = live;
             _boundTarget = live ? beforeTarget : configName;
@@ -940,7 +956,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         ct.ThrowIfCancellationRequested();
         _downNotice = DownKey(configName, words);
         var front = selectedProxy.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy.Proxy) : (WsEndpoint?)null;
-        var dns = VpnDns.Pick(await _store.GetConfigDnsAsync(configName).ConfigureAwait(false), offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));
+        var preference = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
+        var dns = VpnDns.Pick(preference, offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));
         ct.ThrowIfCancellationRequested();
         if ((target is null && _selectedTarget != configName) || claimed.Read(configName) != configText)
         {
@@ -964,7 +981,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             _excludeRoutes, session.Bypass, _localInTunnel, words,
             TunnelSignal.Of(offer, configText, Ipv6Plan.Enabled(_transports.GetValueOrDefault(configName), configText), _transports.GetValueOrDefault(configName)?.AllowSignal != false),
             [.. _geoSources.Select(source => source.Url), LinkCause.UpdateBase],
-            dns, selectedProxy: selectedProxy.Proxy, proxyCandidates: candidates));
+            dns, selectedProxy: selectedProxy.Proxy, proxyCandidates: candidates, linked: linked, preference: preference, proxyFault: selectedProxy.Fault));
         if (!started.Started)
         {
             if (started.Restored && _boundTarget == configName && _boundStatus == ConnectionStatus.Connecting)
@@ -1058,7 +1075,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         };
     }
 
-    private static (bool Started, bool Restored) StartService(string action, string? config, string? name, string? appMode, string[]? appPkgs, ConfigTransport? transport, WsEndpoint? front, bool foreground, int engineLog = 1, bool directTcp = true, bool excludeRoutes = false, string[]? bypassPkgs = null, bool localInTunnel = false, NoticeWords? notice = null, SignalPlace? signal = null, string[]? bases = null, VpnDnsPick? vpnDns = null, ResolvedTransportProxy? selectedProxy = null, IReadOnlyList<ResolvedTransportProxy>? proxyCandidates = null)
+    private static (bool Started, bool Restored) StartService(string action, string? config, string? name, string? appMode, string[]? appPkgs, ConfigTransport? transport, WsEndpoint? front, bool foreground, int engineLog = 1, bool directTcp = true, bool excludeRoutes = false, string[]? bypassPkgs = null, bool localInTunnel = false, NoticeWords? notice = null, SignalPlace? signal = null, string[]? bases = null, VpnDnsPick? vpnDns = null, ResolvedTransportProxy? selectedProxy = null, IReadOnlyList<ResolvedTransportProxy>? proxyCandidates = null, LinkedVpnPlan? linked = null, ConfigDns? preference = null, string proxyFault = "")
     {
         var context = Application.Context;
         var intent = new Intent(context, typeof(GeoVpnService));
@@ -1139,8 +1156,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             bypassPkgs is { Length: > 0 } ? bypassPkgs : null, localInTunnel, front?.Offered ?? false,
             notice, signal?.Port ?? 0, signal is null ? null : [.. signal.Sources],
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
-            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, ProxyCandidates: proxyCandidates,
-            AllowSignalDisconnect: signal?.AllowDisconnect ?? true);
+            vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, TransportProxyFault: proxyFault, ProxyCandidates: proxyCandidates,
+            AllowSignalDisconnect: signal?.AllowDisconnect ?? true, Linked: linked, LinkedDns: preference,
+            LinkedIpv6: Ipv6Modes.Of(transport));
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -3698,6 +3716,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             if (_disposed || !_active || request is null || !string.Equals(request.Name, _boundTarget, StringComparison.Ordinal))
             {
                 return;
+            }
+
+            if (_configs.GetValueOrDefault(request.Name) == request.Config)
+            {
+                var linked = await LinkedVpn.ExportAsync(_store, request.Name, request.Config, CancellationToken.None).ConfigureAwait(false);
+                VpnBridge.UpdateRequest(current => current.SessionId == request.SessionId && current.Config == request.Config
+                    ? current with { Linked = linked }
+                    : current);
             }
 
             if (request.ProxyCandidates is not null)

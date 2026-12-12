@@ -1,0 +1,123 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+
+namespace AmneziaGeo.Linux.App;
+
+internal sealed class VpnHandoff(AgentLog log, string device)
+{
+    private const string Table = "amneziageo_handoff";
+    private readonly HashSet<IPEndPoint> _destinations = [];
+
+    public bool Active { get; private set; }
+
+    public async Task<bool> BeginAsync()
+    {
+        if (Active)
+        {
+            return true;
+        }
+
+        if (device.Length is < 1 or > 15 || device.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_' or '.')))
+        {
+            return false;
+        }
+
+        _destinations.Clear();
+        Active = await ApplyAsync().ConfigureAwait(false);
+        return Active;
+    }
+
+    public async Task AllowAsync(string host, int port, CancellationToken ct)
+    {
+        if (!Active || string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535)
+        {
+            return;
+        }
+
+        try
+        {
+            var addresses = IPAddress.TryParse(host, out var address)
+                ? [address]
+                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+            var changed = false;
+            foreach (var ip in addresses.Take(16))
+            {
+                if (!IPAddress.IsLoopback(ip) && !ip.IsIPv6LinkLocal)
+                {
+                    changed |= _destinations.Add(new IPEndPoint(ip, port));
+                }
+            }
+
+            if (changed)
+            {
+                await ApplyAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is SocketException or ArgumentException)
+        {
+            log.Error("tunnel", "resolving a VPN server for the handoff failed", ex);
+        }
+    }
+
+    private async Task<bool> ApplyAsync()
+    {
+        var rules = new StringBuilder();
+        foreach (var point in _destinations)
+        {
+            var family = point.AddressFamily == AddressFamily.InterNetworkV6 ? "ip6" : "ip";
+            var ip = new IPAddress(point.Address.GetAddressBytes());
+            rules.AppendLine(CultureInfo.InvariantCulture,
+                $"meta skuid 0 {family} daddr {ip} meta l4proto {{ tcp, udp }} th dport {point.Port} accept");
+        }
+
+        var script = $$"""
+            add table inet {{Table}}
+            flush table inet {{Table}}
+            table inet {{Table}} {
+                chain guard {
+                    type filter hook output priority -5; policy drop;
+                    oifname { "lo", "{{device}}" } accept
+                    ct direction reply accept
+                    meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
+                    udp sport 68 udp dport 67 accept
+                    udp sport 546 udp dport 547 accept
+                    meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+                    {{rules}}
+                }
+                chain passing {
+                    type filter hook forward priority -5; policy drop;
+                    oifname "{{device}}" accept
+                    ct direction reply accept
+                }
+            }
+            """;
+        var result = await Shell.RunAsync("nft", CancellationToken.None, script).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+        {
+            log.Warn("tunnel", $"could not protect the VPN handoff: {result.Output}");
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task EndAsync(bool startup = false)
+    {
+        if (!Active && !startup)
+        {
+            return;
+        }
+
+        var result = await Shell.RunAsync("nft", CancellationToken.None, "delete", "table", "inet", Table).ConfigureAwait(false);
+        if (result.ExitCode != 0 && !startup)
+        {
+            log.Warn("tunnel", $"could not release VPN handoff protection: {result.Output}");
+            return;
+        }
+
+        _destinations.Clear();
+        Active = false;
+    }
+}

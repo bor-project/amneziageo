@@ -13,6 +13,11 @@ internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
     public const string OpDnsListener = "dns-listener";
+    public const string OpVpnPeer = "vpn-peer";
+
+    internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
+        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded);
+
     private const int ConnectTimeoutMs = 1500;
     // More than one instance, so a caller never meets the gap between one connection closing and the next opening.
     private const int MaxInstances = 4;
@@ -201,7 +206,13 @@ internal static class RuntimeSnapshotPipe
         }
     }
 
-    public static async Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct)
+    public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
+        ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);
+
+    public static Task<VpnPeer?> ReadVpnPeerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
+        ReadAsync<VpnPeer>(tunnel, OpVpnPeer, logger, ct);
+
+    private static async Task<T?> ReadAsync<T>(string tunnel, string operation, ILogger logger, CancellationToken ct) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(ConnectTimeoutMs);
@@ -209,11 +220,11 @@ internal static class RuntimeSnapshotPipe
         {
             using var client = new NamedPipeClientStream(".", Name(tunnel), PipeDirection.InOut, PipeOptions.Asynchronous);
             await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
-            await client.WriteAsync(Encoding.UTF8.GetBytes(OpDnsListener + "\n"), deadline.Token).ConfigureAwait(false);
+            await client.WriteAsync(Encoding.UTF8.GetBytes(operation + "\n"), deadline.Token).ConfigureAwait(false);
             await client.FlushAsync(deadline.Token).ConfigureAwait(false);
             using var reader = new StreamReader(client, Encoding.UTF8);
             var reply = await reader.ReadToEndAsync(deadline.Token).ConfigureAwait(false);
-            return System.Text.Json.JsonSerializer.Deserialize<DnsListenerStatus>(reply);
+            return System.Text.Json.JsonSerializer.Deserialize<T>(reply);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -221,7 +232,7 @@ internal static class RuntimeSnapshotPipe
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            logger.LogDebug(ex, "DNS listener state could not be read for {Tunnel}", tunnel);
+            logger.LogDebug(ex, "{Operation} could not be read for {Tunnel}", operation, tunnel);
             return null;
         }
     }

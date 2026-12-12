@@ -186,6 +186,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private void OnCultureChanged()
     {
+        RefreshVpnPriorities(force: true);
         foreach (var row in Configs)
         {
             row.RefreshTransportProxyWords();
@@ -743,6 +744,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     public virtual void Apply(StatusSnapshot snapshot)
     {
+        _multiServer = snapshot.MultiServer;
         _transportProxies = snapshot.TransportProxies ?? _transportProxies;
         Apply(snapshot.Configs);
         SectionTransport?.ApplyProxyCatalog(_transportProxies, null, false);
@@ -868,6 +870,7 @@ internal partial class ConfigViewModel : ViewModelBase
         WatchStale();
 
         RefreshOpenTransportFront();
+        RefreshVpnPriorities();
         ReconcileConfigOptions();
         EnsurePickedCard();
 
@@ -1126,6 +1129,7 @@ internal partial class ConfigViewModel : ViewModelBase
         try
         {
             await Ask(new IpcCommand(IpcContract.OpRefreshSubscription, []));
+            RefreshVpnPriorities(force: true);
             await LoadSubscriptionsAsync();
         }
         finally
@@ -1178,6 +1182,10 @@ internal partial class ConfigViewModel : ViewModelBase
             await Task.WhenAll(asked, Task.Delay(RefreshSpin));
             var ack = await asked;
             item.LastError = ack is { Ok: false } ? ack.Message : string.Empty;
+            if (OpenConfigSubscription?.Name == item.Name)
+            {
+                RefreshVpnPriorities(force: true);
+            }
             await LoadSubscriptionsAsync();
         }
         finally
@@ -1256,6 +1264,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnOpenConfigChanged(string? value)
     {
+        RefreshVpnPriorities();
         NotifyConfigurationUpdate();
         ConfigurationUpdateError = string.Empty;
         ConfigCacheResetStatus = string.Empty;
@@ -1888,6 +1897,7 @@ internal partial class ConfigViewModel : ViewModelBase
                 return;
             }
 
+            RefreshVpnPriorities(force: true);
             if (IsRunningConfig(OpenConfig))
             {
                 _host.ArmReconnectPrompt();

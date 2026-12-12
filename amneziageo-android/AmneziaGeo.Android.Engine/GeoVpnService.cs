@@ -299,6 +299,7 @@ public sealed class GeoVpnService : VpnService
     private readonly object _dialGate = new();
     private Task _dialing = Task.CompletedTask;
     private VpnRequest? _dialRequest;
+    private string? _activeVpnId;
     private bool _dialRepair;
     private readonly object _releaseGate = new();
 
@@ -482,7 +483,7 @@ public sealed class GeoVpnService : VpnService
             return StartCommandResult.NotSticky;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault)
+        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
         {
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
             return StartCommandResult.NotSticky;
@@ -836,7 +837,7 @@ public sealed class GeoVpnService : VpnService
             return false;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault)
+        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
         {
             Interlocked.Exchange(ref _reraising, 0);
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
@@ -881,9 +882,10 @@ public sealed class GeoVpnService : VpnService
                 var named = TunnelSignal.Of(request.SignalPort, request.SignalFrom ?? [], request.Config, request.Ipv6);
                 var signal = named is null ? null : named with { AllowDisconnect = request.AllowSignalDisconnect };
                 var pathFailures = 0;
+                var failedId = repair && _recovery.Repairing ? _activeVpnId : null;
                 var steps = new DialSteps(
                     () => AndroidNetworks.Read(this).Under != NetworkSnapshot.NoNetwork,
-                    token => BringUpRequestAsync(plan, request, signal, repair, token),
+                    token => BringUpRequestAsync(plan, request, signal, repair, failedId, token),
                     PauseAsync,
                     () => Tell($"this device is on no network, so {request.Name} is not dialled; it is dialled as soon as one is there"),
                     () => Tell($"a network is there, so {request.Name} is dialled"),
@@ -995,18 +997,95 @@ public sealed class GeoVpnService : VpnService
         return [DialProbeTarget.FromConfig(request.Config, request.TransportProxy)];
     }
 
-    private Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
-        bool repair, CancellationToken ct)
+    private async Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
+        bool repair, string? failedId, CancellationToken ct)
     {
-        return request.ProxyCandidates is { } candidates
-            ? ProxyFailover.RunAsync(candidates, RotateAsync, (candidate, outcome) => Tell(
-                $"{request.Name}: proxy {candidate.Record.Reference.Source}/{candidate.Record.Reference.Id} failed with {outcome.Reason}"), ct)
-            : BringUpSelectedAsync(request.TransportProxy, ct);
+        if (repair && VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
+        {
+            request = request with { Linked = current.Linked };
+        }
+
+        var nodes = LinkedVpn.List(request.Linked, request.Config);
+        if (nodes.Length < 2)
+        {
+            _activeVpnId = null;
+            return await OriginalAsync(ct).ConfigureAwait(false);
+        }
+
+        var result = await LinkedVpnDial.RunAsync(nodes, AttemptAsync, ct, failedId).ConfigureAwait(false);
+        return _hold.Active && result.Reason == ConnectFailureReason.NoVpnNode
+            ? DialOutcome.Failed(ConnectFailureReason.NoHandshake, "No available VPN server")
+            : result;
+
+        async Task<DialOutcome> AttemptAsync(LinkedVpnNode node, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var outcome = node.Original
+                ? await OriginalAsync(token).ConfigureAwait(false)
+                : await AlternateAsync(node, token).ConfigureAwait(false);
+            if (outcome.Up)
+            {
+                _activeVpnId = node.Id;
+            }
+            else if (IsCurrentSession(request.SessionId))
+            {
+                Release();
+            }
+
+            return outcome;
+        }
+
+        async Task<DialOutcome> AlternateAsync(LinkedVpnNode node, CancellationToken token)
+        {
+            var text = await LinkedVpn.ResolveAsync(request.Linked, request.Config, node.Id, token, OpenAsync).ConfigureAwait(false);
+            if (text is null)
+            {
+                return DialOutcome.Failed(ConnectFailureReason.UnderlayUnreachable);
+            }
+
+            var transport = new ConfigTransport(request.Name, false) { Ipv6Mode = request.LinkedIpv6 };
+            var dns = VpnDns.Pick(request.LinkedDns, null, WgConfigEditor.GetDns(text));
+            return await BringUpAsync(plan, text, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
+                Ipv6Plan.Enabled(transport, text), null, 0, false, request.EngineLog, request.DirectTcp, request.ExcludeRoutes,
+                request.BypassApps, request.LocalInTunnel, null, false, token, [.. dns.Servers], dns.Network, null,
+                request.SessionId).ConfigureAwait(false);
+        }
+
+        async ValueTask<Stream> OpenAsync(System.Net.Http.SocketsHttpConnectionContext context, CancellationToken token)
+        {
+            foreach (var address in ResolvePhysical(context.DnsEndPoint.Host))
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    return await PastTunnelAsync(context, address, token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
+                {
+                    global::Android.Util.Log.Warn("GeoVpnService", "VPN service unreachable", ex);
+                }
+            }
+
+            throw new IOException("VPN service unreachable");
+        }
+
+        Task<DialOutcome> OriginalAsync(CancellationToken token)
+        {
+            if (request.TransportProxyFault is { Length: > 0 } fault)
+            {
+                return Task.FromResult(DialOutcome.Failed(ConnectFailureReason.TransportRejected, fault));
+            }
+
+            return request.ProxyCandidates is { } candidates
+                ? ProxyFailover.RunAsync(candidates, RotateAsync, (candidate, outcome) => Tell(
+                    $"{request.Name}: proxy {candidate.Record.Reference.Source}/{candidate.Record.Reference.Id} failed with {outcome.Reason}"), token)
+                : BringUpSelectedAsync(request.TransportProxy, token);
+        }
 
         Task<DialOutcome> BringUpSelectedAsync(ResolvedTransportProxy? candidate, CancellationToken token) =>
             BringUpAsync(plan, request.Config, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
                 request.Ipv6, request.WsHost, request.WsPort, request.WsOffered, request.EngineLog, request.DirectTcp,
-                request.ExcludeRoutes, request.BypassApps, request.LocalInTunnel, signal, repair, token,
+                request.ExcludeRoutes, request.BypassApps, request.LocalInTunnel, signal, repair && nodes.Length < 2, token,
                 request.VpnDns, request.VpnDnsNetwork, candidate, request.SessionId);
 
         async Task<DialOutcome> RotateAsync(ResolvedTransportProxy candidate, CancellationToken token)
@@ -1169,7 +1248,7 @@ public sealed class GeoVpnService : VpnService
             return;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault)
+        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
         {
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
             return;

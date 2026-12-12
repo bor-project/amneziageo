@@ -73,7 +73,8 @@ type Host struct {
 	stop                sync.Once
 	peerMu              sync.Mutex
 	peer                *net.UDPAddr
-	connections         atomic.Int32
+	connMu              sync.Mutex
+	connections         map[*trackedConn]struct{}
 	fault               error
 	dropped             atomic.Uint64
 	pressure            *udppressure.Reporter
@@ -83,14 +84,44 @@ type Host struct {
 
 type trackedConn struct {
 	net.Conn
-	count *atomic.Int32
+	owner *Host
 	once  sync.Once
 }
 
 func (c *trackedConn) Close() error {
-	err := c.Conn.Close()
-	c.once.Do(func() { c.count.Add(-1) })
+	var err error
+	c.once.Do(func() {
+		err = c.Conn.Close()
+		c.owner.connMu.Lock()
+		delete(c.owner.connections, c)
+		c.owner.connMu.Unlock()
+	})
 	return err
+}
+
+func (h *Host) track(connection net.Conn) (net.Conn, error) {
+	h.connMu.Lock()
+	if err := h.ctx.Err(); err != nil {
+		h.connMu.Unlock()
+		connection.Close()
+		return nil, err
+	}
+	tracked := &trackedConn{Conn: connection, owner: h}
+	h.connections[tracked] = struct{}{}
+	h.connMu.Unlock()
+	return tracked, nil
+}
+
+func (h *Host) closeConnections() {
+	h.connMu.Lock()
+	pending := make([]*trackedConn, 0, len(h.connections))
+	for conn := range h.connections {
+		pending = append(pending, conn)
+	}
+	h.connMu.Unlock()
+	for _, conn := range pending {
+		conn.Close()
+	}
 }
 
 func InstallProtector(protect func(int) bool) bool {
@@ -135,6 +166,7 @@ func StartWithDiagnostics(data []byte, sink udppressure.Sink, reporter func(stri
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Host{ctx: ctx, cancel: cancel, socket: socket, method: outbound.Stream.XHTTP.Extra.Method, ready: make(chan struct{}), credential: outbound.Settings.ID, authentication: authState,
+		connections:         make(map[*trackedConn]struct{}),
 		authorizationHeader: outbound.Stream.XHTTP.Extra.AuthorizationHeader,
 		targetHost:          inbound.Settings.Address, targetPort: inbound.Settings.Port,
 		session: hex.EncodeToString(random[:]), queue: make(chan []byte, uploadQueuePackets), done: make(chan struct{}), diagnostic: reporter}
@@ -181,8 +213,7 @@ func StartWithDiagnostics(data []byte, sink udppressure.Sink, reporter func(stri
 			if err != nil {
 				return nil, err
 			}
-			h.connections.Add(1)
-			return &trackedConn{Conn: connection, count: &h.connections}, nil
+			return h.track(connection)
 		}}
 	h.client = &http.Client{Transport: h.transport, Timeout: requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -197,6 +228,7 @@ func (h *Host) request(ctx context.Context, operation string, values url.Values,
 func (h *Host) run() {
 	defer close(h.done)
 	defer func() { h.pressureOwner.close(); h.pressure.Close(); <-h.pressure.Done() }()
+	defer h.closeConnections()
 	defer h.transport.CloseIdleConnections()
 	defer h.socket.Close()
 	defer h.cancel()
@@ -370,8 +402,12 @@ func (h *Host) Stop(ctx context.Context) error {
 	}
 }
 func (h *Host) IsRunning() bool { return h.ctx.Err() == nil }
-func (h *Host) PoolCount() int  { return int(h.connections.Load()) }
-func (h *Host) Wait() error     { <-h.done; return h.fault }
+func (h *Host) PoolCount() int {
+	h.connMu.Lock()
+	defer h.connMu.Unlock()
+	return len(h.connections)
+}
+func (h *Host) Wait() error { <-h.done; return h.fault }
 
 func (h *Host) reportFault(err error) {
 	h.fault = err

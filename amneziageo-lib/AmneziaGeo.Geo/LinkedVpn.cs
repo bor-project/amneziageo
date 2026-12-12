@@ -27,9 +27,17 @@ public static class LinkedVpn
             FormattableString.Invariant($"{Nodes.Issuer:N}:{Nodes.Member}:{Nodes.ClientKey}"))));
     }
 
-    public static async Task<LinkedVpnNode[]> ListAsync(IStateStore store, string name, string text, CancellationToken ct)
+    public static Task<LinkedVpnNode[]> ListAsync(IStateStore store, string name, string text, CancellationToken ct) =>
+        ListAsync(store, name, text, ct, forDial: false);
+
+    public static Task<LinkedVpnNode[]> DialNodesAsync(IStateStore store, string name, string text, CancellationToken ct) =>
+        ListAsync(store, name, text, ct, forDial: true);
+
+    private static async Task<LinkedVpnNode[]> ListAsync(IStateStore store, string name, string text, CancellationToken ct, bool forDial)
     {
-        var verified = await ReadAsync(store, name, text, ct).ConfigureAwait(false);
+        var verified = forDial
+            ? await ReadForDialAsync(store, name, text, ct).ConfigureAwait(false)
+            : await ReadAsync(store, name, text, ct).ConfigureAwait(false);
         var order = await OrderAsync(store, verified, ct).ConfigureAwait(false);
         return Ordered(text, verified, order);
     }
@@ -39,7 +47,7 @@ public static class LinkedVpn
 
     public static async Task<LinkedVpnPlan?> ExportAsync(IStateStore store, string name, string text, CancellationToken ct)
     {
-        var verified = await ReadAsync(store, name, text, ct).ConfigureAwait(false);
+        var verified = await ReadForDialAsync(store, name, text, ct).ConfigureAwait(false);
         if (verified is not { Choices.Length: > 0 })
         {
             return null;
@@ -100,6 +108,18 @@ public static class LinkedVpn
             var position = Array.IndexOf(order, id);
             return position < 0 ? int.MaxValue : position;
         }
+    }
+
+    private static async Task<Verified?> ReadForDialAsync(IStateStore store, string name, string text, CancellationToken ct)
+    {
+        var verified = await ReadAsync(store, name, text, ct).ConfigureAwait(false);
+        if (verified is not { Choices.Length: > 0 })
+        {
+            return null;
+        }
+
+        var selection = await TransportProxyCatalog.For(store).SelectionAsync(name, ct).ConfigureAwait(false);
+        return selection.Enabled && (selection.Reference is not null || selection.Automatic) ? null : verified;
     }
 
     private static async Task<Verified?> ReadAsync(IStateStore store, string name, string text, CancellationToken ct)
@@ -214,7 +234,7 @@ public static class LinkedVpn
 
     internal static Task<string?> ResolveWithAsync(IStateStore store, string name, string text, string id, CancellationToken ct,
         Func<ServiceTarget, JsonElement, CancellationToken, Task<JsonElement?>> ask) =>
-        ResolveAsync(() => ReadAsync(store, name, text, ct), text, id, ct, ask);
+        ResolveAsync(() => ReadForDialAsync(store, name, text, ct), text, id, ct, ask);
 
     private static async Task<string?> ResolveAsync(Func<Task<Verified?>> read, string text, string id, CancellationToken ct,
         Func<ServiceTarget, JsonElement, CancellationToken, Task<JsonElement?>> ask)

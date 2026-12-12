@@ -31,16 +31,67 @@ public sealed partial class SubscriptionRefreshTests
         return (node, new VpnEntry(node.Server, node.Id, profile with { Proof = remote.Sign(stamp) }));
     }
 
-    private Task KeepVpnAsync(LinkedNodes nodes, params VpnEntry[] entries)
+    private async Task KeepVpnAsync(LinkedNodes nodes, params VpnEntry[] entries)
     {
+        var ct = TestContext.Current.CancellationToken;
+        if (await _store.GetConfigTextAsync("one", ct).ConfigureAwait(false) is null)
+        {
+            await _store.SaveConfigAsync("one", VpnText, ct).ConfigureAwait(false);
+        }
+
         var features = new Dictionary<string, JsonElement>
         {
             [LinkedNodes.Feature] = JsonSerializer.SerializeToElement(nodes, Wire),
             [LinkedNodes.VpnFeature] = JsonSerializer.SerializeToElement(new VpnEntries(nodes.Revision, entries), Wire),
         };
 
-        return ServerOfferStore.WriteAsync(_store, "one", ConfigServices.Target(VpnText)!,
-            new ServerOffer("1", "one", features), DateTimeOffset.UtcNow, TestContext.Current.CancellationToken);
+        await ServerOfferStore.WriteAsync(_store, "one", ConfigServices.Target(VpnText)!,
+            new ServerOffer("1", "one", features), DateTimeOffset.UtcNow, ct).ConfigureAwait(false);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LinkedVpnKeepsTheProxyPathEvenWhenABackupHasPriority(bool automatic)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        await KeepVpnAsync(owner.Catalog(2, "one") with { Nodes = [node] }, entry).ConfigureAwait(false);
+        var original = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        var backup = original.Single(one => !one.Original);
+        Assert.True(await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, backup.Id, 0, ct).ConfigureAwait(false));
+        var catalog = TransportProxyCatalog.For(_store);
+        var proxy = ProxyTransportModesTests.Http("GET", true);
+        var first = await catalog.SaveLocalAsync(null, proxy, ct).ConfigureAwait(false);
+        if (automatic)
+        {
+            var second = await catalog.SaveLocalAsync(null, proxy with { Host = "second.example.net" }, ct).ConfigureAwait(false);
+            var plan = new ProxyFailoverPlan(true, true, [first, second], [], [first, second]);
+            await catalog.ConfigureFailoverAsync("one", plan, ct).ConfigureAwait(false);
+            Assert.Equal([first, second], await catalog.FailoverAsync("one", ct).ConfigureAwait(false));
+        }
+        else
+        {
+            await catalog.SelectAsync("one", first, ct).ConfigureAwait(false);
+            Assert.Null(await catalog.FailoverAsync("one", ct).ConfigureAwait(false));
+        }
+
+        Assert.Equal(backup, (await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false))[0]);
+        Assert.True(Assert.Single(await LinkedVpn.DialNodesAsync(_store, "one", VpnText, ct).ConfigureAwait(false)).Original);
+        Assert.Null(await LinkedVpn.ExportAsync(_store, "one", VpnText, ct).ConfigureAwait(false));
+        Assert.Null(await LinkedVpn.ResolveWithAsync(_store, "one", VpnText, backup.Id, ct,
+            (_, _, _) => throw new InvalidOperationException("Unexpected direct request")).ConfigureAwait(false));
+
+        await catalog.SelectAsync("one", first, ct, enabled: false).ConfigureAwait(false);
+        Assert.Equal(backup, (await LinkedVpn.DialNodesAsync(_store, "one", VpnText, ct).ConfigureAwait(false))[0]);
+        Assert.NotNull(await LinkedVpn.ExportAsync(_store, "one", VpnText, ct).ConfigureAwait(false));
+        Assert.Null(await LinkedVpn.ResolveWithAsync(_store, "one", VpnText, backup.Id, ct, async (_, claim, token) =>
+        {
+            await catalog.SelectAsync("one", first, token).ConfigureAwait(false);
+            return Transport(claim, ClientKey("newpsk"));
+        }).ConfigureAwait(false));
     }
 
     [Fact]

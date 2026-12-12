@@ -909,8 +909,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var selectedProxy = candidates is null ? await SelectedProxyAsync(configName).ConfigureAwait(false)
             : (Proxy: candidates.FirstOrDefault(), Fault: candidates.Count == 0 ? "proxy-missing" : "");
         ct.ThrowIfCancellationRequested();
-        var linked = await LinkedVpn.ExportAsync(_store, configName, configText, ct).ConfigureAwait(false);
-        if (selectedProxy.Fault.Length > 0 && linked is null)
+        if (selectedProxy.Fault.Length > 0)
         {
             _active = live;
             _boundTarget = live ? beforeTarget : configName;
@@ -955,6 +954,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var words = await NoticeWordsAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         _downNotice = DownKey(configName, words);
+        var linked = selectedProxy.Proxy is null && candidates is null
+            ? await LinkedVpn.ExportAsync(_store, configName, configText, ct).ConfigureAwait(false)
+            : null;
         var front = selectedProxy.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy.Proxy) : (WsEndpoint?)null;
         var preference = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
         var dns = VpnDns.Pick(preference, offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));

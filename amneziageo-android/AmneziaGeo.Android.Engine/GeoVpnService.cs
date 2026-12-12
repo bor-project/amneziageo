@@ -483,7 +483,7 @@ public sealed class GeoVpnService : VpnService
             return StartCommandResult.NotSticky;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
+        if (request.TransportProxyFault is { Length: > 0 } fault)
         {
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
             return StartCommandResult.NotSticky;
@@ -837,7 +837,7 @@ public sealed class GeoVpnService : VpnService
             return false;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
+        if (request.TransportProxyFault is { Length: > 0 } fault)
         {
             Interlocked.Exchange(ref _reraising, 0);
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
@@ -1005,7 +1005,9 @@ public sealed class GeoVpnService : VpnService
             request = request with { Linked = current.Linked };
         }
 
-        var nodes = LinkedVpn.List(request.Linked, request.Config);
+        var direct = request.TransportProxy is null && request.ProxyCandidates is null
+            && string.IsNullOrEmpty(request.WsHost) && string.IsNullOrEmpty(request.TransportProxyFault);
+        var nodes = LinkedVpn.List(direct ? request.Linked : null, request.Config);
         if (nodes.Length < 2)
         {
             _activeVpnId = null;
@@ -1248,7 +1250,7 @@ public sealed class GeoVpnService : VpnService
             return;
         }
 
-        if (request.TransportProxyFault is { Length: > 0 } fault && LinkedVpn.List(request.Linked, request.Config).Length < 2)
+        if (request.TransportProxyFault is { Length: > 0 } fault)
         {
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
             return;

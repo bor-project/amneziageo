@@ -31,7 +31,7 @@ internal sealed partial class ConfigRunner
         }
 
         var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
-        return await LinkedVpn.ListAsync(store, name, text, ct).ConfigureAwait(false);
+        return await LinkedVpn.DialNodesAsync(store, name, text, ct).ConfigureAwait(false);
     }
 
     private async Task<bool> HasAlternativeAsync(string name, CancellationToken ct)

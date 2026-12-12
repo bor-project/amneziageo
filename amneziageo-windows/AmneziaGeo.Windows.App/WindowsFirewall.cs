@@ -596,13 +596,63 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _otherServers.Clear();
         _offTunnel.Clear();
         _tunnelLuid = 0;
-        logger.LogInformation("leak protection is off; traffic is no longer restricted to the tunnel");
+        logger.LogInformation("Removed this session's traffic filters");
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
         Disable();
+    }
+
+    public static WindowsFirewall? HoldAcrossDial(ILogger<WindowsFirewall> log)
+    {
+        var guard = new WindowsFirewall(log) { SublayerKey = Guid.NewGuid() };
+        if (guard.HoldOutbound())
+        {
+            return guard;
+        }
+
+        guard.Dispose();
+        return null;
+    }
+
+    private bool HoldOutbound()
+    {
+        var session = new FWPM_SESSION0 { flags = SessionFlagDynamic };
+        var code = FwpmEngineOpen0(IntPtr.Zero, RpcCAuthnWinnt, IntPtr.Zero, ref session, out var engine);
+        if (code != 0)
+        {
+            logger.LogWarning("Cannot hold traffic for the VPN switch (0x{Code:X8})", code);
+            return false;
+        }
+
+        try
+        {
+            CreateSublayer(engine);
+            PermitApp(engine);
+            foreach (var path in new[] { TunnelPaths.WsTunnelExe(), AmneziaGeo.Ipc.XHttpProcess.ExecutablePath })
+            {
+                if (File.Exists(path))
+                {
+                    PermitExe(engine, path, "Permit VPN transport");
+                }
+            }
+
+            PermitLoopback(engine);
+            PermitDhcpV4(engine);
+            PermitNeighborDiscovery(engine);
+            Add(engine, LayerAleAuthConnectV4, WeightBlock, ActionBlock, 0, [], "Hold IPv4 until VPN switch");
+            Add(engine, LayerAleAuthConnectV6, WeightBlock, ActionBlock, 0, [], "Hold IPv6 until VPN switch");
+            _engine = engine;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            FwpmEngineClose0(engine);
+            logger.LogWarning(ex, "Cannot hold traffic for the VPN switch");
+            return false;
+        }
     }
 
     private void CreateSublayer(IntPtr engine)
@@ -1412,7 +1462,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // ---- interop ------------------------------------------------------------------------------
 
-    private static readonly Guid SublayerKey = new("c3a4f1d2-8b6e-4a2f-9c5d-1e7a3b9f4d80");
+    private Guid SublayerKey { get; init; } = new("c3a4f1d2-8b6e-4a2f-9c5d-1e7a3b9f4d80");
 
     // Base of the per-adapter group holding the inbound block.
     private static readonly Guid InboundSublayerBase = new("5f2d7c14-9a3e-4b6d-8f21-0c4e9a7b35d0");

@@ -304,6 +304,8 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpAddSubscription => await AskNewServersAsync(await AddSubscriptionAsync(command.Args, ct), ct),
                 IpcContract.OpListSubscriptions => await ListSubscriptionsAsync(ct),
                 IpcContract.OpApplyConfigUpdate => await ApplyConfigurationUpdateAsync(command.Args, ct),
+                IpcContract.OpListVpnNodes or IpcContract.OpPrioritizeVpnNode =>
+                    await VpnPriorityCommands.ExecuteAsync(store, command, ct).ConfigureAwait(false),
                 IpcContract.OpResetHelloCache => await ResetHelloCacheAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpRefreshSubscription => await AskNewServersAsync(await RefreshSubscriptionAsync(command.Args, ct), ct),
                 IpcContract.OpRemoveSubscription => await RemoveSubscriptionAsync(command.Args, ct),

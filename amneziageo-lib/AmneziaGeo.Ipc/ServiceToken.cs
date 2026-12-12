@@ -97,12 +97,14 @@ public static class ServiceToken
     /// <summary>
     /// Returns the JSON a hello carries: the token and what the device says about itself, sealed under its keys.
     /// </summary>
-    public static string Hello(ServiceProof token, ServiceTarget point)
+    public static string Hello(ServiceProof token, ServiceTarget point) => Hello(token, point, null);
+
+    internal static string Hello(ServiceProof token, ServiceTarget point, JsonElement? transport)
     {
         ArgumentNullException.ThrowIfNull(token);
         ArgumentNullException.ThrowIfNull(point);
 
-        var said = Seal(point.PrivateKey, point.ServerKey, token.Nonce, Says(point), SaysContext);
+        var said = Seal(point.PrivateKey, point.ServerKey, token.Nonce, Says(point, transport), SaysContext);
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
@@ -122,7 +124,7 @@ public static class ServiceToken
     }
 
     // Renders what a device says about itself to the services of its server.
-    private static byte[] Says(ServiceTarget point)
+    private static byte[] Says(ServiceTarget point, JsonElement? transport)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -130,6 +132,12 @@ public static class ServiceToken
             writer.WriteStartObject();
             writer.WriteBoolean("disconnect", point.TakesSignal);
             writer.WriteBoolean("takesRoutingSignal", point.TakesRoutingSignal);
+            if (transport is { } claim)
+            {
+                writer.WritePropertyName("vpnTransport");
+                claim.WriteTo(writer);
+            }
+
             writer.WriteEndObject();
         }
 

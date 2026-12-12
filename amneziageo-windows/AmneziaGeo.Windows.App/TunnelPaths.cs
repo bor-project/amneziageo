@@ -49,6 +49,8 @@ internal static class TunnelPaths
     /// </summary>
     public static string DialEndpointKey(string name) => $"dial-endpoint:{name}";
 
+    public static string VpnNodeKey(string name) => $"dial-vpn-node:{name}";
+
     /// <summary>
     /// Settings key carrying what a tunnel is on the hook for while several of them are up.
     /// </summary>

@@ -1691,6 +1691,7 @@ internal partial class ConnectionViewModel : ViewModelBase
             "ServiceLaunchFailed" => "MainVm_NoticeConnectFailed_ServiceLaunchFailed",
             "UnderlayUnreachable" => "MainVm_NoticeConnectFailed_UnderlayUnreachable",
             "AdapterStartFailed" => "MainVm_NoticeConnectFailed_AdapterStartFailed",
+            "NoVpnNode" => "MainVm_NoticeConnectFailed_NoVpnNode",
             "NoHandshake" or "SwitchNoHandshake" => "MainVm_NoticeConnectFailed_NoHandshake",
             "TransportRejected" => "MainVm_NoticeConnectFailed_TransportRejected",
             "Timeout" => "MainVm_NoticeConnectFailed_Timeout",

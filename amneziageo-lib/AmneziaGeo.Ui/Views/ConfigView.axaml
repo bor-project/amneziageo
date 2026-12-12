@@ -10,6 +10,7 @@
              x:CompileBindings="True"
              x:DataType="vm:ConfigViewModel">
   <UserControl.Resources>
+    <StreamGeometry x:Key="AgRoleCaretGeometry">M7,10L12,15L17,10Z</StreamGeometry>
     <StreamGeometry x:Key="AgPlusGeometry">M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z</StreamGeometry>
     <StreamGeometry x:Key="AgCopyGeometry">M19,21H8V7H19M19,5H8A2,2 0 0,0 6,7V21A2,2 0 0,0 8,23H19A2,2 0 0,0 21,21V7A2,2 0 0,0 19,5M16,1H4A2,2 0 0,0 2,3V17H4V3H16V1Z</StreamGeometry>
     <StreamGeometry x:Key="AgDownloadGeometry">M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z</StreamGeometry>
@@ -296,6 +297,29 @@
             </StackPanel>
 
             <Border Classes="rowsep" />
+
+            <StackPanel Spacing="8" IsVisible="{Binding HasVpnPriorities}">
+              <TextBlock Text="{l:Tr Main_VpnPriority}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
+              <ItemsControl ItemsSource="{Binding VpnPriorities}" IsEnabled="{Binding !VpnPriorityBusy}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:VpnPriorityRow">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2">
+                      <TextBlock Text="{Binding Address}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
+                              Click="OnVpnPriority" VerticalAlignment="Center" AutomationProperties.Name="{Binding Address}">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                          <TextBlock Text="{Binding Slot.Text}" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center" />
+                          <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />
+                        </StackPanel>
+                      </Button>
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock Text="{l:Tr Main_VpnPriorityFailed}" IsVisible="{Binding VpnPriorityFailed}"
+                         Classes="fieldwarn" TextWrapping="Wrap" />
+              <Border Classes="rowsep" />
+            </StackPanel>
 
             <!-- Proxy (WebSocket). -->
             <views:ConfigTransportView DataContext="{Binding ConfigTransport}" />

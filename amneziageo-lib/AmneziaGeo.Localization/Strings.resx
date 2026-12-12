@@ -1405,6 +1405,9 @@
   <data name="MainVm_NoticeConnectFailed_AdapterStartFailed" xml:space="preserve">
     <value>Could not bring up the tunnel network adapter.</value>
   </data>
+  <data name="MainVm_NoticeConnectFailed_NoVpnNode" xml:space="preserve">
+    <value>None of the available VPN servers responded. Try again later.</value>
+  </data>
   <data name="MainVm_NoticeConnectFailed_NoHandshake" xml:space="preserve">
     <value>The server did not answer: it is unreachable or rejected the key.</value>
   </data>
@@ -2593,6 +2596,12 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   </data>
   <data name="Main_CardReorder" xml:space="preserve">
     <value>Move</value>
+  </data>
+  <data name="Main_VpnPriority" xml:space="preserve">
+    <value>VPN server priority</value>
+  </data>
+  <data name="Main_VpnPriorityFailed" xml:space="preserve">
+    <value>Could not save server priority</value>
   </data>
   <data name="Main_RolePrimary" xml:space="preserve">
     <value>Primary</value>

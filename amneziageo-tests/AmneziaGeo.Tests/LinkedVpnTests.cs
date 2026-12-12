@@ -1,0 +1,222 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using AmneziaGeo.Dal;
+using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
+using Xunit;
+
+#pragma warning disable xUnit1030
+
+namespace AmneziaGeo.Tests;
+
+public sealed partial class SubscriptionRefreshTests
+{
+    private static readonly string VpnText = Publisher.Text("one");
+
+    private static (LinkedNode Node, VpnEntry Entry) Reserve(Publisher remote, string host = "remote.example.net",
+        string? psk = null, long? revision = null)
+    {
+        var source = remote.Catalog(4, "one");
+        var node = new LinkedNode(source.Issuer, "amnezia", "7", host, 54123, "amneziawg", true, remote.Key,
+            remote.Now.AddHours(1).UtcTicks);
+        var profile = new LinkedProfile(4, source.ClientKey, Curve25519.PublicOf(ClientKey(host)), host, node.Port,
+            ["10.10.0.4/32"], ["0.0.0.0/0"], ["10.10.0.1"], 1370, 15);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(profile, Wire)));
+        var shared = Curve25519.Product(Curve25519.Bytes(ClientKey("one")), Curve25519.Bytes(profile.ServerPublicKey));
+        var binding = HMACSHA256.HashData(shared, Encoding.UTF8.GetBytes("profile-keys-v1:" + (psk ?? ClientKey("newpsk"))));
+        var stamp = new ProfileStamp("profile-v1", source.Issuer, source.Subscription, 4, 7,
+            revision ?? remote.Now.UtcTicks, "amnezia", digest, Convert.ToHexStringLower(binding));
+        return (node, new VpnEntry(node.Server, node.Id, profile with { Proof = remote.Sign(stamp) }));
+    }
+
+    private Task KeepVpnAsync(LinkedNodes nodes, params VpnEntry[] entries)
+    {
+        var features = new Dictionary<string, JsonElement>
+        {
+            [LinkedNodes.Feature] = JsonSerializer.SerializeToElement(nodes, Wire),
+            [LinkedNodes.VpnFeature] = JsonSerializer.SerializeToElement(new VpnEntries(nodes.Revision, entries), Wire),
+        };
+
+        return ServerOfferStore.WriteAsync(_store, "one", ConfigServices.Target(VpnText)!,
+            new ServerOffer("1", "one", features), DateTimeOffset.UtcNow, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task LinkedVpnPriorityFollowsNodeIdentityAcrossRestartAndCatalogChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var b = new Publisher();
+        using var c = new Publisher();
+        var first = Reserve(b);
+        var second = Reserve(c, "second.example.net");
+        var nodes = owner.Catalog(2, "one") with { Nodes = [first.Node, second.Node] };
+        await KeepVpnAsync(nodes, first.Entry, second.Entry).ConfigureAwait(false);
+        var initial = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.Equal(3, initial.Length);
+        Assert.True(initial[0].Original);
+        Assert.True(await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, initial[2].Id, 0, ct).ConfigureAwait(false));
+        Assert.False(await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, "unknown", 0, ct).ConfigureAwait(false));
+        Assert.False(await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, initial[0].Id, 3, ct).ConfigureAwait(false));
+
+        _store.ClearPool();
+        _store = new SqliteStateStore(_dbPath);
+        await _store.InitializeAsync().ConfigureAwait(false);
+        var plan = await LinkedVpn.ExportAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.NotNull(plan);
+        Assert.Equal([initial[2], initial[0], initial[1]], LinkedVpn.List(plan, VpnText));
+        Assert.True(Assert.Single(LinkedVpn.List(plan, Publisher.Text("another"))).Original);
+        Assert.DoesNotContain(ClientKey("one"), JsonSerializer.Serialize(plan));
+        Assert.DoesNotContain(ClientKey("newpsk"), JsonSerializer.Serialize(plan));
+        var moved = Reserve(c, "moved.example.net");
+        await KeepVpnAsync(nodes with { Revision = nodes.Revision + 1, Nodes = [moved.Node] }, moved.Entry).ConfigureAwait(false);
+        var current = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.Equal([initial[2] with { Host = moved.Node.Host }, initial[0]], current);
+        await KeepVpnAsync(nodes, first.Entry, second.Entry).ConfigureAwait(false);
+        Assert.Equal(current, await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false));
+        await KeepVpnAsync(nodes with { Revision = nodes.Revision + 2, Nodes = [] }).ConfigureAwait(false);
+        Assert.True(Assert.Single(await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false)).Original);
+        Assert.Null(await LinkedVpn.ResolveAsync(_store, "one", VpnText, initial[2].Id, ct).ConfigureAwait(false));
+        Assert.Equal(VpnText, await LinkedVpn.ResolveAsync(_store, "one", VpnText, initial[0].Id, ct).ConfigureAwait(false));
+    }
+
+    [Fact]
+    public async Task LinkedVpnRequiresOneCatalogRevisionAndHonorsCancellation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        await KeepVpnAsync(nodes, entry).ConfigureAwait(false);
+        var plan = await LinkedVpn.ExportAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.NotNull(plan);
+        var stale = JsonSerializer.Serialize(new VpnEntries(nodes.Revision - 1, [entry]), Wire);
+        Assert.True(Assert.Single(LinkedVpn.List(plan with { Profiles = stale }, VpnText)).Original);
+        var id = LinkedVpn.List(plan, VpnText)[1].Id;
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LinkedVpn.ResolveWithAsync(_store, "one", VpnText, id, source.Token, (_, claim, _) =>
+            {
+                source.Cancel();
+                return Task.FromResult<JsonElement?>(Transport(claim, ClientKey("newpsk")));
+            })).ConfigureAwait(false);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LinkedVpn.ResolveAsync(plan, VpnText, id, source.Token)).ConfigureAwait(false);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LinkedVpnBuildsOnlyTheSelectedProfileAndSealsTheClaim(bool hasPsk)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var psk = hasPsk ? ClientKey("newpsk") : "";
+        var (node, entry) = Reserve(remote, psk: psk);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        await KeepVpnAsync(nodes, entry).ConfigureAwait(false);
+        var choices = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        var result = await LinkedVpn.ResolveWithAsync(_store, "one", VpnText, choices[1].Id, ct, (point, claim, _) =>
+        {
+            Assert.Equal(entry.Profile.ServerPublicKey, point.ServerKey);
+            Assert.Equal(node.Host, point.Host);
+            Assert.Equal(node.Port, point.Port);
+            Assert.Empty(point.Origin);
+            Assert.Empty(point.TlsPin);
+            Assert.Equal(nodes.Issuer, claim.GetProperty("issuer").GetGuid());
+            Assert.Equal(entry.Profile.MemberId, claim.GetProperty("member").GetInt64());
+            Assert.Equal(entry.Profile.Proof, claim.GetProperty("proof").Deserialize<SignedProfileData>(Wire));
+
+            var proof = ServiceToken.Make(point.PrivateKey, point.ServerKey, 1);
+            var body = ServiceToken.Hello(proof, point, claim);
+            Assert.DoesNotContain("vpnTransport", body);
+            Assert.DoesNotContain(point.PrivateKey, body);
+            using var request = JsonDocument.Parse(body);
+            var says = request.RootElement.GetProperty("says");
+            var opened = ServiceToken.Open(ClientKey(node.Host), nodes.ClientKey, proof.Nonce,
+                says.GetProperty("iv").GetString()!, says.GetProperty("data").GetString()!, ServiceToken.SaysContext);
+            Assert.NotNull(opened);
+            using var decrypted = JsonDocument.Parse(opened);
+            Assert.True(JsonElement.DeepEquals(claim, decrypted.RootElement.GetProperty("vpnTransport")));
+            return Task.FromResult<JsonElement?>(Transport(claim, psk));
+        }).ConfigureAwait(false);
+        Assert.NotNull(result);
+        Assert.Contains("PrivateKey = " + ClientKey("one"), result);
+        Assert.Contains("PublicKey = " + entry.Profile.ServerPublicKey, result);
+        Assert.Contains("Endpoint = remote.example.net:54123", result);
+        Assert.Contains("DNS = 10.10.0.1", result);
+        Assert.Contains("Address = 10.10.0.4/32", result);
+        Assert.Contains("Jc = 3", result);
+        Assert.DoesNotContain("Jc = 6", result);
+        Assert.DoesNotContain(ServerKey, result);
+        Assert.DoesNotContain(ClientKey("psk-one"), result);
+        Assert.Equal(hasPsk, result.Contains("PresharedKey", StringComparison.Ordinal));
+        var persisted = await _store.GetSettingAsync(ServerOfferStore.Key("one"), ct).ConfigureAwait(false);
+        Assert.DoesNotContain(ClientKey("newpsk"), persisted);
+        Assert.DoesNotContain(ClientKey("one"), persisted);
+    }
+
+    private static JsonElement Transport(JsonElement claim, string psk, string field = "Jc", string value = "3") =>
+        JsonSerializer.SerializeToElement(new
+        {
+            digest = claim.GetProperty("digest").GetString(),
+            presharedKey = psk,
+            obfuscation = new Dictionary<string, string> { [field] = value },
+        }, Wire);
+
+    [Fact]
+    public async Task LinkedVpnRejectsStaleAndUnboundProfilesAndPreservesOriginal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        var revision = nodes.Revision;
+        foreach (var invalid in new[]
+        {
+            Reserve(remote, revision: remote.Now.AddDays(-2).UtcTicks).Entry,
+            Reserve(remote, revision: remote.Now.AddHours(2).UtcTicks).Entry,
+            entry with { Profile = entry.Profile with { Proof = owner.Sign("forged") } },
+            entry with { Profile = entry.Profile with { ServerPublicKey = ServerKey } },
+            entry with { Profile = entry.Profile with { Dns = ["10.0.0.2"] } },
+            entry with { Profile = entry.Profile with { ClientPublicKey = ClientKey("alien") } },
+            entry with { Id = "123" },
+        })
+        {
+            await KeepVpnAsync(nodes with { Revision = ++revision }, invalid).ConfigureAwait(false);
+            Assert.True(Assert.Single(await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false)).Original);
+        }
+
+        await KeepVpnAsync(nodes with { Revision = ++revision }, entry, entry).ConfigureAwait(false);
+        Assert.True(Assert.Single(await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false)).Original);
+    }
+
+    [Fact]
+    public async Task LinkedVpnRejectsRevocationDuringDialAndUntrustedTransportFields()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        await KeepVpnAsync(nodes, entry).ConfigureAwait(false);
+        var id = (await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false))[1].Id;
+        Task<string?> Resolve(Func<JsonElement, JsonElement?> reply) => LinkedVpn.ResolveWithAsync(_store, "one", VpnText, id, ct,
+            (_, claim, _) => Task.FromResult(reply(claim)));
+        Assert.Null(await Resolve(_ => null).ConfigureAwait(false));
+        Assert.Null(await Resolve(claim => Transport(claim, ClientKey("wrong"))).ConfigureAwait(false));
+        Assert.Null(await Resolve(claim => Transport(claim, ClientKey("newpsk"), "PostUp", "command")).ConfigureAwait(false));
+        Assert.Null(await Resolve(claim => Transport(claim, ClientKey("newpsk"), "I1", "ok\nPostUp=command")).ConfigureAwait(false));
+        Assert.Null(await Resolve(claim => Transport(claim, ClientKey("newpsk"), "I1", "#ignore")).ConfigureAwait(false));
+        Assert.Null(await LinkedVpn.ResolveWithAsync(_store, "one", VpnText, id, ct, async (_, claim, _) =>
+        {
+            await KeepVpnAsync(nodes with { Revision = nodes.Revision + 1, Nodes = [] }).ConfigureAwait(false);
+            return Transport(claim, ClientKey("newpsk"));
+        }).ConfigureAwait(false));
+    }
+}

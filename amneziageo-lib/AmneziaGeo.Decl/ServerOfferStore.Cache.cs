@@ -83,7 +83,7 @@ public static partial class ServerOfferStore
         await ClearCacheAsync(store, config, Cache(store, config), CancellationToken.None).ConfigureAwait(false);
         if (ConfigServices.Target(text) is { } point)
         {
-            var retained = offer.Features.Where(pair => pair.Key is LinkedNodes.Feature or LinkedNodes.Access
+            var retained = offer.Features.Where(pair => pair.Key is LinkedNodes.Feature or LinkedNodes.Access or LinkedNodes.VpnFeature
                 or ServerOffer.SubscriptionFeature).ToDictionary(StringComparer.Ordinal);
             await WriteAsync(store, config, point, new ServerOffer(offer.Version, offer.Client, retained),
                 DateTimeOffset.UnixEpoch, CancellationToken.None).ConfigureAwait(false);

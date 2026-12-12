@@ -5,6 +5,7 @@ using Android.App;
 using Android.Content;
 using Android.OS;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Routing;
 
@@ -42,7 +43,10 @@ public sealed record VpnRequest(
     string TransportProxyFault = "",
     bool StartClaimed = false,
     IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null,
-    bool AllowSignalDisconnect = true);
+    bool AllowSignalDisconnect = true,
+    LinkedVpnPlan? Linked = null,
+    ConfigDns? LinkedDns = null,
+    Ipv6Mode LinkedIpv6 = Ipv6Mode.Auto);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that

@@ -49,11 +49,31 @@ public static class ServerHello
     /// Asks the services of a config what they offer it, over connections opened the way given, each step waited
     /// for as long as given.
     /// </summary>
-    public static async Task<HelloReply> AskAsync(
+    public static Task<HelloReply> AskAsync(
         ServiceTarget point,
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
         TimeSpan timeout,
-        CancellationToken ct)
+        CancellationToken ct) => AskAsync(point, connect, timeout, null, ct);
+
+    /// <summary>
+    /// Запрашивает параметры соединения у выбранного VPN-узла.
+    /// </summary>
+    public static async Task<JsonElement?> AskVpnAsync(ServiceTarget point, JsonElement claim,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(point);
+        if (point.InsideTunnel || point.Origin.Length > 0 || claim.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var reply = await AskAsync(point, connect, _timeout, claim, ct).ConfigureAwait(false);
+        return reply.Offer is { Ours: true, Features.Count: 1 } offer ? offer.Arguments("vpnTransport") : null;
+    }
+
+    private static async Task<HelloReply> AskAsync(ServiceTarget point,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
+        TimeSpan timeout, JsonElement? claim, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(point);
 
@@ -99,6 +119,11 @@ public static class ServerHello
             },
         };
         using var client = new HttpClient(handler) { Timeout = timeout };
+        if (claim is not null)
+        {
+            client.MaxResponseContentBufferSize = 128 * 1024;
+        }
+
         var heard = false;
         try
         {
@@ -106,7 +131,7 @@ public static class ServerHello
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 var token = ServiceToken.Make(point.PrivateKey, point.ServerKey, time);
-                using var body = new StringContent(ServiceToken.Hello(token, point), Encoding.UTF8, "application/json");
+                using var body = new StringContent(ServiceToken.Hello(token, point, claim), Encoding.UTF8, "application/json");
                 using var response = await client.PostAsync(address, body, ct).ConfigureAwait(false);
                 if ((int)response.StatusCode >= 500)
                 {
@@ -118,6 +143,11 @@ public static class ServerHello
                 if (response.IsSuccessStatusCode)
                 {
                     var offer = Opened(point, token, bytes);
+                    if (claim is null && offer?.Features.ContainsKey("vpnTransport") == true)
+                    {
+                        return new HelloReply(null, true, "hello-bad-answer");
+                    }
+
                     return new HelloReply(offer, true, offer is { Ours: true } ? "" : "hello-bad-answer");
                 }
 

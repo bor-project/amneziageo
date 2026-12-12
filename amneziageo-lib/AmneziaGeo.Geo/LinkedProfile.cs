@@ -181,7 +181,7 @@ internal static class LinkedProfileReader
         }
     }
 
-    private static bool Valid(LinkedProfile profile) =>
+    internal static bool Valid(LinkedProfile profile) =>
         profile.Host is { Length: > 0 and <= 253 } && !profile.Host.Any(value => value is '%' or '[' or ']' || char.IsWhiteSpace(value))
         && Uri.CheckHostName(profile.Host) != UriHostNameType.Unknown
         && profile.Port is > 0 and <= 65535 && profile.Mtu is >= 0 and <= 65535 && profile.Keepalive is >= 0 and <= 65535

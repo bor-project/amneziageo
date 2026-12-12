@@ -1405,6 +1405,9 @@
   <data name="MainVm_NoticeConnectFailed_AdapterStartFailed" xml:space="preserve">
     <value>Не удалось включить сетевой адаптер туннеля.</value>
   </data>
+  <data name="MainVm_NoticeConnectFailed_NoVpnNode" xml:space="preserve">
+    <value>Ни один из доступных VPN-серверов не ответил. Повторите попытку позже.</value>
+  </data>
   <data name="MainVm_NoticeConnectFailed_NoHandshake" xml:space="preserve">
     <value>Сервер не ответил: он недоступен или не принял ключ.</value>
   </data>
@@ -2593,6 +2596,12 @@
   </data>
   <data name="Main_CardReorder" xml:space="preserve">
     <value>Переместить</value>
+  </data>
+  <data name="Main_VpnPriority" xml:space="preserve">
+    <value>Приоритет VPN-серверов</value>
+  </data>
+  <data name="Main_VpnPriorityFailed" xml:space="preserve">
+    <value>Не удалось сохранить приоритет серверов</value>
   </data>
   <data name="Main_RolePrimary" xml:space="preserve">
     <value>Основной</value>

@@ -13,7 +13,7 @@ namespace AmneziaGeo.Windows.App;
 /// <summary>
 /// Runs the selected config and re-runs on each change.
 /// </summary>
-internal sealed class ConfigRunner(
+internal sealed partial class ConfigRunner(
     ServiceManager serviceManager,
     UapiClient uapi,
     NetworkReconciler reconciler,
@@ -25,6 +25,8 @@ internal sealed class ConfigRunner(
     AgentStatusBroker broker,
     RouteManager routes,
     SessionBook sessions,
+    DnsConfigurator dns,
+    ILogger<WindowsFirewall> guardLogger,
     ILogger<ConfigRunner> logger)
 {
     private IStateStore store => activeScope.Store;
@@ -115,6 +117,7 @@ internal sealed class ConfigRunner(
         }
         finally
         {
+            EndHandoff();
             await LeaveAsync().ConfigureAwait(false);
         }
     }
@@ -160,6 +163,7 @@ internal sealed class ConfigRunner(
 
                 if (!control.Running)
                 {
+                    EndHandoff();
                     await TeardownForDisconnectAsync(config);
                     await IdleAsync(linked.Token);
                     continue;
@@ -261,8 +265,9 @@ internal sealed class ConfigRunner(
         _launchStreak = 0;
         await SetStateAsync("connecting");
         broker.RefreshConnectedOffer(config, ct);
-        var offeredSignal = await SignalForAsync(config, ct).ConfigureAwait(false);
-        var dialled = await ConnectWithRetryAsync(config, ct);
+        _linkedPeer = null;
+        _failedNode = null;
+        var dialled = await ConnectWithRetryAsync(config, ct).ConfigureAwait(false);
         if (!dialled.Ok)
         {
             return;
@@ -280,10 +285,7 @@ internal sealed class ConfigRunner(
         _recovery = new LinkRecovery(_ladder, _settings.DeadThresholdSeconds);
         _hold.Raised();
         _ = KeepBasesAsync(ct);
-        await StartLossProbeAsync(config, ct);
-        StartSignal(config, offeredSignal, ct);
-        var connected = config;
-        broker.RefreshConnectedOffer(connected, ct, () => FollowSignalAsync(connected, offeredSignal, ct));
+        await MonitorPeerAsync(config, ct).ConfigureAwait(false);
 
         try
         {
@@ -329,11 +331,28 @@ internal sealed class ConfigRunner(
                 }
 
                 var gone = repair != RecoveryStep.Restart && await FrontGoneAsync(config, ct).ConfigureAwait(false);
-                if (repair != RecoveryStep.Restart && !gone)
+                var switchNode = (repair == RecoveryStep.Restart || gone || _recovery.Stuck)
+                    && await HasAlternativeAsync(config, ct).ConfigureAwait(false);
+                if (repair != RecoveryStep.Restart && !gone && !switchNode)
                 {
-                    await RepairAsync(config, repair, ct);
+                    await RepairAsync(config, repair, ct).ConfigureAwait(false);
                     continue;
                 }
+
+                if (switchNode && _hold.Active)
+                {
+                    _handoff = WindowsFirewall.HoldAcrossDial(guardLogger);
+                    if (_handoff is null && !_serviceLost)
+                    {
+                        await RepairAsync(config, repair, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                _failedNode = _linkedPeer?.Id ?? LinkedVpn.Original;
+                StopSignal();
+                StopLossProbe();
+                _linkedPeer = null;
 
                 if (gone)
                 {
@@ -366,8 +385,7 @@ internal sealed class ConfigRunner(
                     config = current;
                 }
 
-                var redialSignal = await SignalForAsync(config, ct).ConfigureAwait(false);
-                var redialled = await ConnectWithRetryAsync(config, ct);
+                var redialled = await ConnectWithRetryAsync(config, ct).ConfigureAwait(false);
                 if (!redialled.Ok)
                 {
                     return;
@@ -381,19 +399,16 @@ internal sealed class ConfigRunner(
                 _lastTxBytes = -1;
                 _hold.Raised();
                 _ = KeepBasesAsync(ct);
-                StartSignal(config, redialSignal, ct);
-                var reconnected = config;
-                broker.RefreshConnectedOffer(reconnected, ct, () => FollowSignalAsync(reconnected, redialSignal, ct));
+                await MonitorPeerAsync(config, ct).ConfigureAwait(false);
 
                 // The session that follows is a new one: it is judged from the bottom of the ladder again.
                 _recovery.Reset();
-                _loss?.Reset();
             }
         }
         finally
         {
             StopSignal();
-            control.SetProbe(null);
+            StopLossProbe();
             sessions.Of(config).Closed();
 
             // A user disconnect announces "disconnecting", then tears down and reports the outcome (clean, or a
@@ -472,10 +487,15 @@ internal sealed class ConfigRunner(
             var network = default(NetworkTarget);
             var cacheStore = store;
             var generation = ServerOfferStore.CacheGeneration(cacheStore, config);
+            var nodes = await VpnNodesAsync(config, ct).ConfigureAwait(false);
             try
             {
-                candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
-                network = await WaitForNetworkAsync(config, ct, automatic: candidates is not null).ConfigureAwait(false);
+                if (nodes.Length < 2)
+                {
+                    candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
+                }
+
+                network = await WaitForNetworkAsync(config, ct, automatic: nodes.Length > 1 || candidates is not null).ConfigureAwait(false);
                 if (network is null)
                 {
                     return (false, config);
@@ -495,11 +515,14 @@ internal sealed class ConfigRunner(
                 continue;
             }
 
-            var outcome = candidates is null
-                ? await TryAddressesAsync(config, network, cacheStore, generation, ct).ConfigureAwait(false)
-                : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
+            var outcome = nodes.Length > 1
+                ? await TryVpnNodesAsync(config, nodes, cacheStore, generation, ct).ConfigureAwait(false)
+                : candidates is null
+                    ? await TryAddressesAsync(config, network, cacheStore, generation, ct).ConfigureAwait(false)
+                    : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
             if (outcome.Ok)
             {
+                EndHandoff();
                 control.ClearRetry();
                 _launchStreak = 0;
                 return (true, config);
@@ -511,7 +534,7 @@ internal sealed class ConfigRunner(
             }
 
             _launchStreak = outcome.Reason == ConnectFailureReason.ServiceLaunchFailed ? _launchStreak + 1 : 0;
-            if (!ConnectRetry.IsTransient(outcome.Reason) || _launchStreak > LaunchStreakLimit)
+            if (_handoff is null && (!ConnectRetry.IsTransient(outcome.Reason) || _launchStreak > LaunchStreakLimit))
             {
                 logger.LogWarning("could not connect through {Config}: {Reason} {Detail}; a retry does not get past this, so dialling stops here", config, outcome.Reason, outcome.Detail);
                 Stop(config);
@@ -615,7 +638,7 @@ internal sealed class ConfigRunner(
 
     // Resolves the network destination of the member's transport.
     private Task<NetworkTarget> ServerAddressAsync(string member, CancellationToken ct) =>
-        NetworkTargetAsync(store, member, TunnelEndpoint.ResolveAsync, ct);
+        NetworkTargetAsync(store, member, ResolveDialAsync, ct);
 
     /// <summary>
     /// Resolves the selected carrier or the direct UDP destination.
@@ -806,7 +829,7 @@ internal sealed class ConfigRunner(
             return unnamed;
         }
 
-        var network = target.Addresses.Count > 1 ? UnderlaySignature() : string.Empty;
+        var network = _dialNode is null && target.Addresses.Count > 1 ? UnderlaySignature() : string.Empty;
         var remembered = ServerOfferStore.ReadAddressHint(cacheStore, member) is { } last && network.Length > 0 && last.Network == network
             && string.Equals(last.Host, target.Host, StringComparison.OrdinalIgnoreCase) && last.Proxied == target.Proxied
                 ? last.Address
@@ -820,7 +843,10 @@ internal sealed class ConfigRunner(
             outcome = await TryConnectAsync(member, TunnelEndpoint.Write(target.Host, address), ct, rotate).ConfigureAwait(false);
             if (outcome.Ok)
             {
-                await RememberEndpointAsync(member, target, network, address, cacheStore, generation, ct).ConfigureAwait(false);
+                if (_dialNode is null)
+                {
+                    await RememberEndpointAsync(member, target, network, address, cacheStore, generation, ct).ConfigureAwait(false);
+                }
 
                 return outcome;
             }
@@ -886,7 +912,7 @@ internal sealed class ConfigRunner(
             var generation = ServerOfferStore.CacheGeneration(cacheStore, member);
             var candidate = await catalog.ResolveCandidateAsync(member, reference, token).ConfigureAwait(false);
             var host = candidate.Record.Proxy.Host;
-            var addresses = TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, token).ConfigureAwait(false));
+            var addresses = TunnelEndpoint.Ordered(await ResolveDialAsync(host, token).ConfigureAwait(false));
             await store.SetSettingAsync(key, JsonSerializer.Serialize(reference), token).ConfigureAwait(false);
             var raised = false;
             try
@@ -921,6 +947,15 @@ internal sealed class ConfigRunner(
         await store.SetSettingAsync(TunnelPaths.ConnectMessageKey(member), string.Empty, ct);
         await store.SetSettingAsync(TunnelPaths.ConnectReasonKey(member), string.Empty, ct);
         await store.SetSettingAsync(TunnelPaths.DialEndpointKey(member), dialEndpoint, ct).ConfigureAwait(false);
+        var nodeKey = TunnelPaths.VpnNodeKey(member);
+        if (_dialNode is { } linked)
+        {
+            await store.SetSettingAsync(nodeKey, linked.Id, ct).ConfigureAwait(false);
+        }
+        else if (await store.GetSettingAsync(nodeKey, ct).ConfigureAwait(false) is not null)
+        {
+            await store.RemoveSettingAsync(nodeKey, ct).ConfigureAwait(false);
+        }
 
         // Hand the tunnel what it is on the hook for; it reads this at bring-up. The only tunnel on a machine
         // holds every duty, which is what it has always done.
@@ -997,6 +1032,13 @@ internal sealed class ConfigRunner(
                     member, LastHandshake(status.HandshakeSec), status.TxBytes, status.RxBytes, elapsed);
                 if (status.HandshakeSec >= startedAt)
                 {
+                    if ((_dialNode is not null || _handoff is not null)
+                        && !await AcceptVpnPeerAsync(member, ct).ConfigureAwait(false))
+                    {
+                        Halt(member);
+                        return new ConnectOutcome(false, ConnectFailureReason.UnderlayUnreachable, "VPN switch was not confirmed.");
+                    }
+
                     logger.LogInformation("{Member}: the server answered after {Ms} ms, the tunnel is up", member, elapsed);
                     return ConnectOutcome.Success;
                 }
@@ -1275,9 +1317,10 @@ internal sealed class ConfigRunner(
             return rebound;
         }
 
-        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
-        var declared = WgConfigEditor.GetEndpoint(text);
-        var key = WgConfigEditor.GetPeerPublicKey(text);
+        var peer = _linkedPeer;
+        var text = peer is null ? await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty : string.Empty;
+        var declared = peer is null ? WgConfigEditor.GetEndpoint(text) : peer.Endpoint;
+        var key = peer is null ? WgConfigEditor.GetPeerPublicKey(text) : peer.PublicKey;
         if (string.IsNullOrEmpty(declared) || string.IsNullOrEmpty(key))
         {
             return false;
@@ -1322,14 +1365,15 @@ internal sealed class ConfigRunner(
     {
         try
         {
+            var linked = _linkedPeer;
             var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
             var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-            var front = transport?.UseWebSocket == true
+            var front = linked is null && transport?.UseWebSocket == true
                 ? WsEndpoint.Of(text, await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false), transport)
                 : null;
             var server = front is { } carrier
                 ? await AddressAsync(carrier.Host, ct).ConfigureAwait(false)
-                : Dialled(config) ?? (await ServerAddressAsync(config, ct).ConfigureAwait(false)).Address;
+                : Dialled(config) ?? (linked is null ? (await ServerAddressAsync(config, ct).ConfigureAwait(false)).Address : null);
             var age = uapi.TryGetPeerStatus(config) is { HandshakeSec: > 0 } peer
                 ? (int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - peer.HandshakeSec)
                 : -1;
@@ -1337,7 +1381,7 @@ internal sealed class ConfigRunner(
                 PhysicalPath.InterfaceIndex() is not null,
                 PhysicalPath.Gateway(server?.ToString()),
                 server,
-                front?.Port ?? ConfigServices.Target(text)?.Port ?? 0,
+                front?.Port ?? TunnelEndpoint.Parse(linked?.Endpoint)?.Port ?? ConfigServices.Target(text)?.Port ?? 0,
                 _bases,
                 age,
                 PhysicalPath.Bypass());
@@ -1449,21 +1493,45 @@ internal sealed class ConfigRunner(
     // Starts this session's loss probe: a target inside the tunnel is echoed every few seconds, and what fails to come
     // back is the loss the screen shows. The resolvers follow the peer, which a configuration carving out the
     // local networks routes out of the tunnel: nothing answers there, and the session then measures nothing at all.
-    private async Task StartLossProbeAsync(string config, CancellationToken ct)
+    private async Task MonitorPeerAsync(string config, CancellationToken ct)
     {
-        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
-        // The config's own rekey schedule sets the handshake rate its session is judged by.
-        _meter.ChurnPerMinute = LinkHealth.ChurnPerMinuteFor(WgConfigEditor.GetRekeyAfterSeconds(text));
-        var probe = new LinkLossProbe(LinkLossProbe.Targets(WgConfigEditor.GetAddresses(text), WgConfigEditor.GetDns(text)), echo: TunnelEcho.From(WgConfigEditor.GetAddresses(text)));
+        var peer = _linkedPeer;
+        var place = await SignalForAsync(config, ct).ConfigureAwait(false);
+        var text = peer is null ? await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty : string.Empty;
+        var addresses = peer?.Addresses ?? WgConfigEditor.GetAddresses(text);
+        var servers = peer?.Dns ?? WgConfigEditor.GetDns(text);
+        _meter.ChurnPerMinute = LinkHealth.ChurnPerMinuteFor(peer?.RekeySeconds ?? WgConfigEditor.GetRekeyAfterSeconds(text));
+        var probe = new LinkLossProbe(LinkLossProbe.Targets(addresses, servers), echo: TunnelEcho.From(addresses));
+        _lossRun = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var token = _lossRun.Token;
         _loss = probe;
         control.SetProbe(probe);
-        _ = Task.Run(() => probe.RunAsync(ct), ct);
+        _ = Task.Run(() => probe.RunAsync(token), token);
+        if (peer is null)
+        {
+            StartSignal(config, place, token);
+            broker.RefreshConnectedOffer(config, token, () => FollowSignalAsync(config, place, token));
+        }
+    }
+
+    private void StopLossProbe()
+    {
+        _lossRun?.Cancel();
+        _lossRun?.Dispose();
+        _lossRun = null;
+        _loss = null;
+        control.SetProbe(null);
     }
 
     // Listens for the signal of the server of this session to disconnect, at the addresses the tunnel gave the
     // machine.
     private async Task<SignalPlace?> SignalForAsync(string config, CancellationToken ct)
     {
+        if (_linkedPeer is not null)
+        {
+            return null;
+        }
+
         var scoped = store;
         var text = await scoped.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
         var offer = await ServerOfferStore.ReadAsync(scoped, config, text, ct).ConfigureAwait(false);

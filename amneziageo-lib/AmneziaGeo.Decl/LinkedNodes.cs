@@ -47,6 +47,7 @@ public sealed record LinkedNodes(int Version, Guid Issuer, string SigningKey, st
 {
     public const string Feature = "linkedNodes";
     public const string Access = "linkedProfileAccess";
+    public const string VpnFeature = "linkedVpn";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         RespectNullableAnnotations = true,
@@ -122,6 +123,7 @@ public sealed record LinkedNodes(int Version, Guid Issuer, string SigningKey, st
         ArgumentNullException.ThrowIfNull(incoming);
         ArgumentNullException.ThrowIfNull(point);
         if (!incoming.Ours || (!incoming.Features.ContainsKey(Feature) && !incoming.Features.ContainsKey(Access)
+            && !incoming.Features.ContainsKey(VpnFeature)
             && previous?.Features.ContainsKey(Feature) != true))
         {
             return incoming;
@@ -139,12 +141,18 @@ public sealed record LinkedNodes(int Version, Guid Issuer, string SigningKey, st
         var features = new Dictionary<string, JsonElement>(incoming.Features, StringComparer.Ordinal);
         features.Remove(Feature);
         features.Remove(Access);
+        features.Remove(VpnFeature);
         if (held is not null && held.ServerKey == point.ServerKey && (clientKey is null || held.ClientKey == clientKey))
         {
             features[Feature] = previous!.Features[Feature];
             if (previous.Features.TryGetValue(Access, out var access))
             {
                 features[Access] = access;
+            }
+
+            if (previous.Features.TryGetValue(VpnFeature, out var vpn))
+            {
+                features[VpnFeature] = vpn;
             }
         }
 

@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Controls;
+using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 
@@ -150,6 +151,15 @@ internal sealed partial class ConfigView : UserControl
             () => this.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(box => box.Name == "SectionConfigNameBox")
                 ?.Focus(UiPlatform.IsTelevision ? NavigationMethod.Directional : NavigationMethod.Unspecified),
             DispatcherPriority.Loaded);
+    }
+
+    private void OnVpnPriority(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: VpnPriorityRow row } anchor)
+        {
+            TunnelSlotMenu.Present(anchor, row.Choices, row.SetSlotCommand);
+            e.Handled = true;
+        }
     }
 
     // Способы экспорта: экран QR, ссылка в буфер и файл конфигурации.

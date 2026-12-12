@@ -29,6 +29,10 @@ internal partial class ConfigViewModel
         }
 
         ConfigCacheResetFailed = ack is not { Ok: true };
+        if (!ConfigCacheResetFailed)
+        {
+            RefreshVpnPriorities(force: true);
+        }
         ConfigCacheResetStatus = Loc.Instance.Get(ConfigCacheResetFailed ? "Main_ServerCacheResetFailed" : "Main_ServerCacheResetDone");
     }
 }

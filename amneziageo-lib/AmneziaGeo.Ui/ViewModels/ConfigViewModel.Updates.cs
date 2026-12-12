@@ -66,6 +66,7 @@ internal partial class ConfigViewModel
                 }
                 if (OpenConfig == name)
                 {
+                    RefreshVpnPriorities(force: true);
                     if (ConfigExport is { } export)
                     {
                         await export.LoadAsync();

@@ -124,12 +124,19 @@ internal sealed class DnsHealthService(
         var first = await local4.ConfigureAwait(false);
         var second = await local6.ConfigureAwait(false);
         var directed = await service.ConfigureAwait(false);
-        var failure = DnsFailure.From(listener, first?.Served == true || second?.Served == true || directed?.Served == true);
-        var (adapters, loopback) = AdapterDns();
-        logger.LogWarning("DNS check failed for {Tunnel}: reason {Reason}; Windows resolver {System}; local IPv4 {Ipv4} result {Local4}; local IPv6 {Ipv6} result {Local6}; directed Windows DNS Client {Service}; local DoH {Encrypted}; conflict owner {Owner}; active adapter DNS servers {Adapters}; observed UDP owners on configured loopback resolvers {Observed}",
-            target, failure.Reason, system, v4, first, v6, second, directed, listener?.Encrypted,
-            failure.Process ?? "(unidentified)", adapters, loopback);
+        var failure = RecordFailure(logger, target, listener, system, first, second, directed, AdapterDns(listener?.PortInUse == true));
         await ReportAsync(failure, ct).ConfigureAwait(false);
+    }
+
+    internal static DnsFailure RecordFailure(ILogger<DnsHealthService> logger, string target, DnsListenerStatus? listener,
+        DnsHealthResult system, DnsHealthResult? local4, DnsHealthResult? local6, DnsHealthResult? directed,
+        (string Adapters, string Loopback) dns)
+    {
+        var failure = DnsFailure.From(listener, local4?.Served == true || local6?.Served == true || directed?.Served == true);
+        logger.LogError("DNS check failed for {Tunnel}: reason {Reason}; Windows resolver {System}; local IPv4 {Ipv4} result {Local4}; local IPv6 {Ipv6} result {Local6}; directed Windows DNS Client {Service}; local DoH {Encrypted}; conflict owner {Owner}; active adapter DNS servers {Adapters}; observed loopback UDP 53 owners {Observed}",
+            target, failure.Reason, system, listener?.Ipv4, local4, listener?.Ipv6, local6, directed, listener?.Encrypted,
+            failure.Process ?? "(unidentified)", dns.Adapters, dns.Loopback);
+        return failure;
     }
 
     private bool Current(AgentControl holder, string target) =>
@@ -142,7 +149,7 @@ internal sealed class DnsHealthService(
     private async Task<DnsHealthResult?> CheckServiceAsync(IPAddress? address, CancellationToken ct) =>
         address is null ? null : await DnsHealthProbe.CheckServiceAsync(address, ProbeTimeoutMs, ct, logger).ConfigureAwait(false);
 
-    private (string Adapters, string Loopback) AdapterDns()
+    private (string Adapters, string Loopback) AdapterDns(bool portInUse)
     {
         try
         {
@@ -150,7 +157,7 @@ internal sealed class DnsHealthService(
                 .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up)
                 .Take(16);
             var adapters = new List<string>();
-            var loopback = new HashSet<IPAddress>();
+            var loopback = portInUse ? new HashSet<IPAddress>(DnsProxy.V4Candidates) : new HashSet<IPAddress>();
             foreach (var adapter in interfaces)
             {
                 try

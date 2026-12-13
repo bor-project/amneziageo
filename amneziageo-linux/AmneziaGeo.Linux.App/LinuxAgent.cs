@@ -160,6 +160,7 @@ internal sealed class LinuxAgent : IDisposable
             ServerAskedDown = ServerAskedDownAsync,
             ServerRoutingChanged = ServerRoutingChangedAsync,
             FrontGone = FrontGoneAsync,
+            DnsChanged = PushAsync,
         };
         _bundles = new BundleCommands(_store, _geo);
         _updater = new LinuxUpdater(_httpClient, log, PushAsync, _store, UpdateServersAsync);
@@ -595,6 +596,7 @@ internal sealed class LinuxAgent : IDisposable
             retryPath = null;
         }
 
+        var dnsFailure = _boundStatus == ConnectionStatus.Connected && _tunnel.Running ? _tunnel.DnsFailure : null;
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
             BoundTarget: _boundTarget,
@@ -670,6 +672,9 @@ internal sealed class LinuxAgent : IDisposable
             HotspotMaxClients: LinuxHotspot.MaxClients,
             NameTransport: _tunnel.Running ? _tunnel.NameTransport : string.Empty,
             DnsTransport: _dnsTransport,
+            DnsUnreachable: dnsFailure is not null,
+            DnsFailureReason: dnsFailure?.Reason,
+            DnsConflictProcess: dnsFailure?.Process,
             ServerListsOf: limit?.Config ?? string.Empty,
             ServerLists: limit?.Lists,
             FoundApps: await AppFinds.ReadAsync(_store, ct).ConfigureAwait(false),

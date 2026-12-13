@@ -598,11 +598,16 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool ShowRetry => RetryAttempt >= 1;
 
     // "Attempt N" label; N counts the attempt now in flight (retries past the first).
-    public string RetryText => ShowRetry ? Loc.Instance.Get("MainVm_ConnectAttempt", RetryAttempt + 1) : string.Empty;
+    public string RetryText => AttemptText(RetryAttempt);
+
+    internal static string AttemptText(int failures) =>
+        failures > 0 ? Loc.Instance.Get("MainVm_ConnectAttempt", failures + 1) : string.Empty;
 
     public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
 
-    public string RetryPathErrorText => RetryPathIssue switch
+    public string RetryPathErrorText => PathErrorText(RetryPathIssue);
+
+    internal static string PathErrorText(DialPathIssue issue) => issue switch
     {
         DialPathIssue.Server => Loc.Instance.Get("MainVm_ConnectServerNoReply"),
         DialPathIssue.Proxy => Loc.Instance.Get("MainVm_ConnectProxyNoReply"),
@@ -713,7 +718,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         IsReady = true;
         BoundTarget = snapshot.BoundTarget;
         BoundStatus = snapshot.BoundStatus;
-        RetryAttempt = snapshot.RetryAttempt;
+        RetryAttempt = _host.ShowHomeFleet ? 0 : snapshot.RetryAttempt;
         RestartPending = snapshot.RestartRequired;
         ApplyDnsWarning(snapshot);
         ApplyUpdateFault(snapshot);
@@ -856,7 +861,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         RetryPathIssue = !_clearingActive && _retryPathSelection is null && ActiveConfig is { } config
-            && snapshot.RetryAttempt >= DialPathProbe.FailedAttempts
+            && RetryAttempt >= DialPathProbe.FailedAttempts
             && string.Equals(snapshot.RetryPathTarget, config.Name, StringComparison.Ordinal)
             ? snapshot.RetryPathIssue : DialPathIssue.None;
     }

@@ -28,6 +28,20 @@
     <StreamGeometry x:Key="AgChevronGeometry">M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z</StreamGeometry>
     <!-- Caret glyph. -->
     <StreamGeometry x:Key="AgRoleCaretGeometry">M7,10L12,15L17,10Z</StreamGeometry>
+    <x:Double x:Key="HeaderActionWidth">30</x:Double>
+    <DataTemplate x:Key="CompactDownload" x:DataType="vm:GeneralViewModel">
+      <Grid ColumnDefinitions="*,Auto">
+        <ProgressBar Minimum="0" Maximum="100" Height="4" MinWidth="0" MinHeight="0"
+                     Margin="12,0" VerticalAlignment="Center"
+                     Value="{Binding UpdateDownloadPercent, Mode=OneWay}" />
+        <Button Classes="linkbtn" Padding="7,1" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                Content="{l:Tr Main_CancelButton}" Command="{Binding CancelDownloadCommand}" />
+        <TextBlock Grid.Column="1" Width="{StaticResource HeaderActionWidth}"
+                   Text="{Binding UpdateDownloadPercent, StringFormat='{}{0}%'}"
+                   TextAlignment="Center" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold"
+                   Foreground="{DynamicResource AgMutedBrush}" />
+      </Grid>
+    </DataTemplate>
   </UserControl.Resources>
 
   <Grid>
@@ -43,12 +57,16 @@
           <Panel>
             <Grid ColumnDefinitions="Auto,*,Auto">
               <Button Grid.Column="0" Classes="icon" Padding="6,4" VerticalAlignment="Center"
+                      Width="{StaticResource HeaderActionWidth}"
                       Command="{Binding NavSettingsCommand}" ToolTip.Tip="{l:Tr Main_SettingsTooltip}">
                 <PathIcon Data="{DynamicResource AgGearGeometry}" Width="18" Height="18"
                           Foreground="{DynamicResource AgMutedBrush}" />
               </Button>
+              <ContentControl Grid.Column="1" Grid.ColumnSpan="2" Content="{Binding General}"
+                              HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                              ContentTemplate="{StaticResource CompactDownload}" IsVisible="{Binding CenterHeaderDownload}" />
               <!-- Title over the whole row: centred on the window, moved aside when the buttons crowd it. -->
-              <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" KeepCentered="{Binding CenterHeaderDownload}">
+              <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" IsVisible="{Binding !CenterHeaderDownload}">
                 <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
                            VerticalAlignment="Center" HorizontalAlignment="Center"
                            TextTrimming="CharacterEllipsis"
@@ -400,6 +418,7 @@
                   <!-- Back: compact section detail steps back to the rail, otherwise home. Every screen autosaves, so
                        navigation is never locked; deletion is confirmed inline. -->
                   <Button Grid.Column="0" Classes="backbtn" VerticalAlignment="Center"
+                          Width="{StaticResource HeaderActionWidth}"
                           Click="OnBackClick"
                           ToolTip.Tip="{l:Tr Main_BackTooltip}">
                     <PathIcon Data="{DynamicResource AgBackGeometry}" Width="18" Height="18"
@@ -411,9 +430,12 @@
                     <controls:ConnectPill DataContext="{Binding Home}" />
                   </Panel>
 
+                  <ContentControl Grid.Column="1" Grid.ColumnSpan="2" Content="{Binding General}"
+                                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                                  ContentTemplate="{StaticResource CompactDownload}" IsVisible="{Binding CenterHeaderDownload}" />
                   <!-- App name of the wide layout and the running download centred on the window, moved aside when the
                        edges crowd them. -->
-                  <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" KeepCentered="{Binding CenterHeaderDownload}">
+                  <controls:HeaderCenter Grid.Column="0" Grid.ColumnSpan="3" IsVisible="{Binding !CenterHeaderDownload}">
                     <controls:HeaderTitle>
                       <TextBlock Text="AmneziaGeo" FontSize="15" FontWeight="SemiBold" IsHitTestVisible="False"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"

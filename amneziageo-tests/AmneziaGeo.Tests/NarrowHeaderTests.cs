@@ -101,6 +101,31 @@ public sealed class NarrowHeaderTests
         Assert.False(window.CenterHeaderDownload);
     }
 
+    [Theory]
+    [InlineData("home")]
+    [InlineData("settings")]
+    public void TheCompactDownload_TracksProgressUntilCompletionOrCancellation(string nav)
+    {
+        var window = Window(400, sectionOpen: false);
+        window.Nav = nav;
+        window.General.UpdateDownloading = true;
+
+        foreach (var percent in new[] { 0, 9, 10, 99 })
+        {
+            window.General.UpdateDownloadPercent = percent;
+            Assert.True(window.CenterHeaderDownload);
+            Assert.False(window.ShowHomeName);
+            Assert.False(window.ShowHeaderName);
+        }
+
+        window.General.UpdateDownloadPercent = 100;
+        Assert.False(window.CenterHeaderDownload);
+        window.General.UpdateDownloadPercent = 0;
+        Assert.True(window.CenterHeaderDownload);
+        window.General.UpdateDownloading = false;
+        Assert.False(window.CenterHeaderDownload);
+    }
+
     // The settings screen of a window of the given width, on the section list or inside a section.
     private static MainWindowViewModel Window(double width, bool sectionOpen)
     {

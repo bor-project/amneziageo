@@ -19,16 +19,12 @@ internal sealed class HeaderCenter : Panel
     public static readonly StyledProperty<double> GapProperty =
         AvaloniaProperty.Register<HeaderCenter, double>(nameof(Gap), 8d);
 
-    public static readonly StyledProperty<bool> KeepCenteredProperty =
-        AvaloniaProperty.Register<HeaderCenter, bool>(nameof(KeepCentered));
-
     /// <summary>
     /// ctor
     /// </summary>
     static HeaderCenter()
     {
         AffectsArrange<HeaderCenter>(GapProperty);
-        AffectsMeasure<HeaderCenter>(KeepCenteredProperty);
     }
 
     /// <summary>
@@ -38,12 +34,6 @@ internal sealed class HeaderCenter : Panel
     {
         get => GetValue(GapProperty);
         set => SetValue(GapProperty, value);
-    }
-
-    public bool KeepCentered
-    {
-        get => GetValue(KeepCenteredProperty);
-        set => SetValue(KeepCenteredProperty, value);
     }
 
     /// <summary>
@@ -70,7 +60,8 @@ internal sealed class HeaderCenter : Panel
     /// </summary>
     protected override Size ArrangeOverride(Size finalSize)
     {
-        var (left, right) = Insets();
+        var left = Inset(0);
+        var right = Inset(1);
         if (Math.Abs(left - _left) > 0.5 || Math.Abs(right - _right) > 0.5)
         {
             _left = left;
@@ -97,16 +88,7 @@ internal sealed class HeaderCenter : Panel
             return width;
         }
 
-        var (left, right) = Insets();
-        return Math.Max(0, width - left - right);
-    }
-
-    private (double Left, double Right) Insets()
-    {
-        var left = Inset(0);
-        var right = Inset(1);
-        var edge = Math.Max(left, right);
-        return KeepCentered ? (edge, edge) : (left, right);
+        return Math.Max(0, width - Inset(0) - Inset(1));
     }
 
     // Место, занятое крайней колонкой: 0 - левой, 1 - правой.

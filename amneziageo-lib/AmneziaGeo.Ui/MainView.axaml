@@ -243,8 +243,16 @@
                               </Button>
                             </StackPanel>
 
+                            <StackPanel Grid.Column="2" Spacing="2" MaxWidth="188"
+                                        VerticalAlignment="Center" IsVisible="{Binding ShowRetry}">
+                              <TextBlock Text="{Binding RetryText}" FontSize="12" FontWeight="SemiBold"
+                                         TextAlignment="Right" Foreground="{Binding CardStatusBrush}" />
+                              <TextBlock Text="{Binding RetryPathErrorText}" FontSize="12.5"
+                                         TextAlignment="Right" TextWrapping="Wrap" Foreground="#D64545"
+                                         IsVisible="{Binding ShowRetryPathError}" />
+                            </StackPanel>
                             <Grid Grid.Column="2" ColumnDefinitions="52,84,40" ColumnSpacing="6"
-                                  VerticalAlignment="Center">
+                                  VerticalAlignment="Center" IsVisible="{Binding !ShowRetry}">
                               <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="3"
                                     ToolTip.Tip="{Binding ProbeText}">
                                 <PathIcon Grid.Column="0" Data="{DynamicResource AgCardTimerGeometry}"

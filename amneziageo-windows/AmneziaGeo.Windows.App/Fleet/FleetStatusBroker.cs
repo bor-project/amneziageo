@@ -80,7 +80,7 @@ internal sealed class FleetStatusBroker(
         // The cards keep the order of the library: the priority the fallback walks is the place each server
         // holds in the set, and it rides the card rather than the arrangement.
         var library = snapshot.Configs.ToDictionary(entry => entry.Name, StringComparer.Ordinal);
-        var described = fleet.Describe([.. snapshot.Configs.Select(entry => entry.Name)]);
+        var described = DescribeRetries(fleet.Describe([.. snapshot.Configs.Select(entry => entry.Name)]), live);
         var configs = snapshot.Configs.Select(entry => Card(entry, states)).ToList();
         var selected = snapshot.SelectedTarget ?? string.Empty;
 
@@ -94,6 +94,7 @@ internal sealed class FleetStatusBroker(
         }
 
         var standing = selected.Length > 0 ? live.Of(selected) : null;
+        var retry = described.Servers.FirstOrDefault(entry => string.Equals(entry.Name, selected, StringComparison.Ordinal));
 
         // The header answers for the selected server alone: the machine may hold several, and the rest of the
         // set is neither connected nor disconnected by it.
@@ -114,11 +115,37 @@ internal sealed class FleetStatusBroker(
             ConnectFailDetail = standing?.ConnectFailed == true ? (standing.ConnectFailDetail ?? string.Empty) : string.Empty,
             DisconnectFailed = standing?.DisconnectFailed ?? false,
             DisconnectFailDetail = standing?.DisconnectFailed == true ? (standing.DisconnectFailDetail ?? string.Empty) : string.Empty,
-            RetryAttempt = standing?.RetryAttempt ?? 0,
-            RetryPathIssue = standing?.RetryPath is { Failures: >= DialPathProbe.FailedAttempts } path ? path.Issue : DialPathIssue.None,
-            RetryPathTarget = standing?.RetryPath?.Target,
+            RetryAttempt = retry?.RetryAttempt ?? 0,
+            RetryPathIssue = retry?.RetryPathIssue ?? DialPathIssue.None,
+            RetryPathTarget = retry is { RetryAttempt: > 0 } ? retry.Name : null,
             Fleet = described,
         };
+    }
+
+    internal static FleetSnapshot DescribeRetries(FleetSnapshot snapshot, FleetLive live)
+    {
+        return snapshot with { Servers = [.. snapshot.Servers.Select(WithRetry)] };
+
+        FleetEntry WithRetry(FleetEntry entry)
+        {
+            if (!entry.Wanted || live.Of(entry.Name) is not { Running: true, Connected: false, RetryPath: { } path } member
+                || !string.Equals(member.RunningTarget, entry.Name, StringComparison.Ordinal)
+                || !string.Equals(path.Target, entry.Name, StringComparison.Ordinal))
+            {
+                return entry;
+            }
+
+            var attempt = member.RetryAttempt;
+            var issue = attempt >= DialPathProbe.FailedAttempts && path.Failures >= DialPathProbe.FailedAttempts
+                ? path.Issue : DialPathIssue.None;
+            if (attempt == 0 || path.Cancelled || !ReferenceEquals(member.RetryPath, path)
+                || !ReferenceEquals(live.Of(entry.Name), member))
+            {
+                return entry;
+            }
+
+            return entry with { RetryAttempt = attempt, RetryPathIssue = issue };
+        }
     }
 
     // How long a role change is given to stand the set back up, and how often that is looked at.

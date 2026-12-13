@@ -60,7 +60,7 @@ internal sealed class DnsProxy
 
     // Loopback aliases the proxy may listen on: 127.0.0.1:53 is taken by another resolver, or by another tunnel
     // of the set, so every tunnel a machine keeps up gets one of its own.
-    private static readonly IPAddress[] V4Candidates = [.. Enumerable.Range(1, 8).Select(last => IPAddress.Parse($"127.0.0.{last}"))];
+    internal static IReadOnlyList<IPAddress> V4Candidates { get; } = [.. Enumerable.Range(1, 8).Select(last => IPAddress.Parse($"127.0.0.{last}"))];
 
     /// <summary>
     /// Name the liveness probe asks for. Answered here without an upstream, so a slow resolver never reads as a
@@ -223,7 +223,7 @@ internal sealed class DnsProxy
         if (BoundV4 is null)
         {
             _logger.LogWarning("DNS could not be bound on {Addresses}; {Occupied} of {Total} IPv4 addresses reported a conflict",
-                string.Join(", ", V4Candidates.Select(candidate => new IPEndPoint(candidate, 53))), occupied.Count, V4Candidates.Length);
+                string.Join(", ", V4Candidates.Select(candidate => new IPEndPoint(candidate, 53))), occupied.Count, V4Candidates.Count);
         }
         else if (!BoundV4.Equals(V4Candidates[0]))
         {
@@ -235,7 +235,7 @@ internal sealed class DnsProxy
             BoundV6 = IPAddress.IPv6Loopback;
         }
 
-        var portInUse = occupied.Count == V4Candidates.Length;
+        var portInUse = occupied.Count == V4Candidates.Count;
         var owner = portInUse && occupied[0] is { } first && occupied.All(other => other?.ProcessId == first.ProcessId)
             ? first : null;
         Listener = new DnsListenerStatus(BoundV4?.ToString(), BoundV6?.ToString(), portInUse,

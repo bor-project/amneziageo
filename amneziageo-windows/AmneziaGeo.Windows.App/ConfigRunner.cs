@@ -435,7 +435,7 @@ internal sealed partial class ConfigRunner(
     private async Task<(bool Ok, string Config)> ConnectWithRetryAsync(string config, CancellationToken ct)
     {
         using var probing = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var path = new AgentControl.RetryPathStatus(config);
+        var path = new AgentControl.RetryPathStatus(config, ct);
         control.RetryPath = path;
         var token = probing.Token;
         _ = Task.Run(() => MonitorRetryPathAsync(path, token), token);

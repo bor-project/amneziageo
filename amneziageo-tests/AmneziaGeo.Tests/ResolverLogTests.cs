@@ -1,6 +1,9 @@
+using System.IO.Compression;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Windows.App;
+using Microsoft.Extensions.Logging;
 using Serilog.Events;
+using Serilog.Extensions.Logging;
 using Serilog.Parsing;
 using Xunit;
 
@@ -38,6 +41,60 @@ public sealed class ResolverLogTests : IAsyncLifetime
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("port-in-use")]
+    [InlineData("proxy-no-response")]
+    [InlineData("system-resolver")]
+    public Task ConfirmedDnsFailureIsStoredAtTheDefaultLevel(string reason)
+    {
+        var level = new LogLevelController();
+        var recent = new RecentLog();
+        using var output = new Serilog.LoggerConfiguration()
+            .MinimumLevel.ControlledBy(level.Floor)
+            .Enrich.With(new LogSourceEnricher())
+            .WriteTo.Sink(new LogDbSink(_store, recent, level))
+            .CreateLogger();
+        using var factory = new SerilogLoggerFactory(output);
+        var logger = factory.CreateLogger<DnsHealthService>();
+        var portInUse = reason == "port-in-use";
+        var listener = new DnsListenerStatus(portInUse ? null : "127.0.0.1", null, portInUse, portInUse ? "dnsfilter" : null);
+        var timeout = new DnsHealthResult(DnsHealthOutcome.Timeout);
+        logger.LogWarning("unrelated warning");
+        var local = reason == "system-resolver" ? new DnsHealthResult(DnsHealthOutcome.OwnAnswer) : timeout;
+        DnsHealthService.RecordFailure(logger, "test", listener, timeout, portInUse ? null : local, null, null,
+            ("Ethernet #1: [192.0.2.1]", portInUse ? "127.0.0.1:53 PID 42 (dnsfilter)" : "(none observed)"));
+
+        return VerifyFailureAsync(reason, recent);
+    }
+
+    private async Task VerifyFailureAsync(string reason, RecentLog recent)
+    {
+        var row = Assert.Single(await RowsAsync(ResolverTable).ConfigureAwait(false));
+        Assert.Equal("ERR", row.Level);
+        Assert.Equal(nameof(DnsHealthService), row.Source);
+        Assert.Contains(reason, row.Message, StringComparison.Ordinal);
+        Assert.Contains("Timeout", row.Message, StringComparison.Ordinal);
+        Assert.Contains("192.0.2.1", row.Message, StringComparison.Ordinal);
+        Assert.Contains(reason == "port-in-use" ? "PID 42 (dnsfilter)" : "127.0.0.1", row.Message, StringComparison.Ordinal);
+        Assert.Equal(row.Message, recent.Snapshot().Last().Message);
+        Assert.Empty(await RowsAsync(SqliteLogStore.AgentTable).ConfigureAwait(false));
+
+        var state = new SqliteStateStore(Path.Combine(_root, "state.db"));
+        await state.InitializeAsync().ConfigureAwait(false);
+        try
+        {
+            var bundle = new DiagnosticsBundle(state, _store);
+            var path = await bundle.WriteAsync(_root, "test", LogFormat.Render, new BundleSources()).ConfigureAwait(false);
+            using var archive = ZipFile.OpenRead(path);
+            using var dns = new StreamReader(archive.GetEntry("dns.log")!.Open());
+            Assert.Contains(reason, await dns.ReadToEndAsync().ConfigureAwait(false), StringComparison.Ordinal);
+        }
+        finally
+        {
+            state.ClearPool();
+        }
     }
 
     [Theory]

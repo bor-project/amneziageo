@@ -172,8 +172,9 @@ internal sealed class AgentControl
 
     public volatile RetryPathStatus? RetryPath;
 
-    internal sealed class RetryPathStatus(string target)
+    internal sealed class RetryPathStatus(string target, CancellationToken session = default)
     {
+        public bool Cancelled => session.IsCancellationRequested;
         public volatile string Target = target;
         public volatile DialPathIssue Issue;
         public volatile int Failures;

@@ -42,6 +42,7 @@ internal sealed class TunnelController : IDisposable
     private ResolvedTransportProxy? _proxySelection;
     private IPAddress? _proxyAddress;
     private DnsRouter? _dns;
+    private Task _resolverTask = Task.CompletedTask;
     private RoutingCache? _cache;
     private IReadOnlyList<string> _configNetworks = [];
     private StandingBasis? _standingBasis;
@@ -475,7 +476,10 @@ internal sealed class TunnelController : IDisposable
     /// <summary>
     /// The transport the resolvers behind the tunnel are reached over, and why that one; empty while no router runs.
     /// </summary>
-    public string NameTransport => _dns?.NameTransport ?? string.Empty;
+    public string NameTransport => _dns is { Listening: true } router ? router.NameTransport : string.Empty;
+
+    public DnsListenerFailure? DnsFailure => _dns?.Failure;
+    public Func<CancellationToken, Task>? DnsChanged { get; init; }
 
     /// <summary>
     /// Hands over the store the cache keeps its hottest destinations in between sessions.
@@ -932,6 +936,7 @@ internal sealed class TunnelController : IDisposable
         {
             _sessionCts = null;
             await cts.CancelAsync().ConfigureAwait(false);
+            await _resolverTask.ConfigureAwait(false);
             cts.Dispose();
         }
 
@@ -1073,43 +1078,66 @@ internal sealed class TunnelController : IDisposable
     {
         var stripV6 = !allowedIps.Any(range => range.Contains(':', StringComparison.Ordinal));
         var router = new DnsRouter(routing, stripV6, tunnelResolvers, lanResolvers, _cache!, _log, dnsTransport, network);
-        if (!router.Start())
-        {
-            router.Dispose();
-            _log.Warn("dns", "the name router could not bind, so rules by domain name do not apply; only rules by address do");
-            return;
-        }
-
+        router.Start();
         _dns = router;
-        _ = Task.Run(() => ApplyResolverWhenUpAsync(_sessionCts!.Token));
+        var token = _sessionCts!.Token;
+        _resolverTask = Task.Run(() => ApplyResolverWhenUpAsync(router, token));
     }
 
-    private async Task ApplyResolverWhenUpAsync(CancellationToken ct)
+    private async Task ApplyResolverWhenUpAsync(DnsRouter router, CancellationToken ct)
     {
         try
         {
-            for (var attempt = 0; attempt < HandshakeWaitSeconds * 2; attempt++)
+            for (var attempt = 0; !await HandshakeSeenAsync(ct).ConfigureAwait(false); attempt++)
             {
-                if (await HandshakeSeenAsync(ct).ConfigureAwait(false))
+                if (attempt >= HandshakeWaitSeconds * 2)
                 {
-                    _resolverApplied = await ResolvConf.ApplyAsync(DnsRouter.Listen, _iface, _log).ConfigureAwait(false);
-                    _log.Info("dns", $"lookups now go to {DnsRouter.Listen}");
-                    // Another VPN that points the resolver elsewhere later is followed, not fought.
-                    if (_resolverApplied && _others is { } others && _dns is { } router)
-                    {
-                        _ = Task.Run(() => others.WatchResolverAsync(router, ct));
-                    }
-
+                    _log.Warn("dns", "the server never answered, so the machine keeps its own resolver and rules by domain name do not apply");
                     return;
                 }
 
                 await Task.Delay(500, ct).ConfigureAwait(false);
             }
 
-            _log.Warn("dns", "the server never answered, so the machine keeps its own resolver and rules by domain name do not apply");
+            var changed = false;
+            while (!ct.IsCancellationRequested)
+            {
+                if (router.Listening && !_resolverApplied)
+                {
+                    _resolverApplied = await ResolvConf.ApplyAsync(DnsRouter.Listen, _iface, _log).ConfigureAwait(false);
+                    if (!_resolverApplied)
+                    {
+                        return;
+                    }
+
+                    _log.Info("dns", $"lookups now go to {DnsRouter.Listen}");
+                    if (_others is { } others)
+                    {
+                        _ = Task.Run(() => others.WatchResolverAsync(router, ct));
+                    }
+                }
+
+                if (changed && DnsChanged is { } notify)
+                {
+                    await notify(ct).ConfigureAwait(false);
+                }
+
+                if (router.Failure is not { Reason: "port-in-use" } previous)
+                {
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                router.Start();
+                changed = router.Failure != previous;
+            }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+        }
+        catch (Exception ex)
+        {
+            _log.Error(AgentLog.ResolverSource, "Could not activate the local DNS resolver", ex);
         }
     }
 

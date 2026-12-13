@@ -2687,6 +2687,15 @@
   <data name="Agent_UpdateVerifyFailed" xml:space="preserve">
     <value>{0} не совпадает с опубликованной контрольной суммой.</value>
   </data>
+  <data name="Agent_UpdateDpkgPending" xml:space="preserve">
+    <value>Установка приостановлена. Проверьте sudo dpkg --audit и завершите обновление системы.</value>
+  </data>
+  <data name="Agent_UpdateKernelChanges" xml:space="preserve">
+    <value>APT планирует изменить пакеты загрузки или удалить программы. Обновите систему отдельно и проверьте ядро и initrd до перезагрузки.</value>
+  </data>
+  <data name="Agent_UpdateAptCheckFailed" xml:space="preserve">
+    <value>APT не смог проверить установку. Проверьте источники пакетов и повторите попытку.</value>
+  </data>
   <data name="Agent_UpdateNoTransientUnit" xml:space="preserve">
     <value>Нет systemd-run; поставьте пакеты вручную: sudo apt install {0}</value>
   </data>

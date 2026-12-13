@@ -11,5 +11,5 @@ Icon=amneziageo
 Terminal=false
 Categories=Network;Security;
 Keywords=VPN;AmneziaWG;WireGuard;geo;
-StartupNotify=true
+StartupNotify=false
 StartupWMClass=AmneziaGeo.Linux.Ui

@@ -2394,10 +2394,10 @@
     <value>Не удалось проверить DNS AmneziaGeo. Подробности в журнале.</value>
   </data>
   <data name="Main_DnsPortInUse" xml:space="preserve">
-    <value>Локальный порт DNS 53 занят. Подробности в журнале.</value>
+    <value>Другая программа на этом устройстве мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.</value>
   </data>
   <data name="Main_DnsPortInUseBy" xml:space="preserve">
-    <value>Локальный порт DNS 53 занят программой {0}. Подробности в журнале.</value>
+    <value>Возможно, {0} мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.</value>
   </data>
   <data name="Main_DnsProxyNoResponse" xml:space="preserve">
     <value>Локальный DNS-прокси не ответил на проверку. Подробности в журнале.</value>

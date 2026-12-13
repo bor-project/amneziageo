@@ -1,3 +1,4 @@
+using AmneziaGeo.Decl;
 using AmneziaGeo.Windows.App;
 using Xunit;
 
@@ -5,6 +6,17 @@ namespace AmneziaGeo.Tests;
 
 public sealed class DnsFailureTests
 {
+    [Theory]
+    [InlineData("AdGuard", true)]
+    [InlineData("PID Monitor", true)]
+    [InlineData("PID 1234", false)]
+    [InlineData(" ", false)]
+    [InlineData(null, false)]
+    public void WarningNamesOnlyIdentifiedPrograms(string? process, bool named)
+    {
+        Assert.Equal(named, DnsConflict.HasProgramName(process));
+    }
+
     [Theory]
     [InlineData("dnsfilter", "dnsfilter")]
     [InlineData(null, null)]

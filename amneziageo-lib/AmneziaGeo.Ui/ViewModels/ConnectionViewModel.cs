@@ -534,7 +534,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public string NamesUnroutedText => _dnsFailureReason switch
     {
-        "port-in-use" when !string.IsNullOrWhiteSpace(_dnsConflictProcess) =>
+        "port-in-use" when DnsConflict.HasProgramName(_dnsConflictProcess) =>
             Loc.Instance.Get("Main_DnsPortInUseBy", _dnsConflictProcess),
         "port-in-use" => Loc.Instance.Get("Main_DnsPortInUse"),
         "proxy-no-response" => Loc.Instance.Get("Main_DnsProxyNoResponse"),

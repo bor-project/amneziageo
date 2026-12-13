@@ -1,4 +1,5 @@
 using AmneziaGeo.Dal;
+using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Windows.Tray;
 
@@ -76,16 +77,16 @@ internal static class Labels
     public static string NamesUnroutedInfo(string? reason, string? process) =>
         (IsRussian(ReadSavedLanguage()), reason) switch
         {
-            (true, "port-in-use") when !string.IsNullOrWhiteSpace(process) =>
-                $"Локальный порт DNS 53 занят программой {process}. Подробности в журнале.",
-            (true, "port-in-use") => "Локальный порт DNS 53 занят. Подробности в журнале.",
+            (true, "port-in-use") when DnsConflict.HasProgramName(process) =>
+                $"Возможно, {process} мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.",
+            (true, "port-in-use") => "Другая программа на этом устройстве мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.",
             (true, "proxy-no-response") => "Локальный DNS-прокси не ответил на проверку. Подробности в журнале.",
             (true, "system-resolver") =>
                 "Windows не удалось разрешить тестовое имя через DNS AmneziaGeo. Подробности в журнале.",
             (true, _) => "Не удалось проверить DNS AmneziaGeo. Подробности в журнале.",
-            (false, "port-in-use") when !string.IsNullOrWhiteSpace(process) =>
-                $"Local DNS port 53 is in use by {process}. See the log for details.",
-            (false, "port-in-use") => "Local DNS port 53 is in use. See the log for details.",
+            (false, "port-in-use") when DnsConflict.HasProgramName(process) =>
+                $"{process} may be interfering with website address lookups. Some sites may be unavailable.",
+            (false, "port-in-use") => "Another app on this device is interfering with website address lookups. Some sites may be unavailable.",
             (false, "proxy-no-response") => "The local DNS proxy did not answer the check. See the log for details.",
             (false, "system-resolver") =>
                 "Windows could not resolve the test name through AmneziaGeo DNS. See the log for details.",

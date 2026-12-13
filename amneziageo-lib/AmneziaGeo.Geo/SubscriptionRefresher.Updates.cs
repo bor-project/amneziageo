@@ -161,11 +161,13 @@ public sealed partial class SubscriptionRefresher
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
-        var kept = await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false);
-        if (kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)
+        var (kept, linkedTargetChanged) = ConfigServices.Target(text) is { } target
+            ? await ServerOfferStore.ReadBindingAsync(store, config, target, ct).ConfigureAwait(false)
+            : default;
+        if (linkedTargetChanged || kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)
             && kept.Offer.Features.ContainsKey(LinkedNodes.Access))
         {
-            return await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
+            return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
         }
 
         var specific = kept?.Offer.Subscription()?.ConfigurationRevision;
@@ -188,10 +190,10 @@ public sealed partial class SubscriptionRefresher
         {
             return new(0, 0, 0, []);
         }
-        return await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
+        return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
     }
 
-    private async Task<SubscriptionResult> CheckCoreAsync(Subscription subscription, CancellationToken ct)
+    private async Task<SubscriptionResult> CheckCoreAsync(Subscription subscription, CancellationToken ct, string? onlyConfig = null)
     {
         if (subscription.Fault.Length > 0)
         {
@@ -209,7 +211,7 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
-            if (Offline(ex) && await PublicAsync(subscription, ct, preview: true).ConfigureAwait(false) is { } fallback)
+            if (Offline(ex) && await PublicAsync(subscription, ct, onlyConfig, preview: true).ConfigureAwait(false) is { } fallback)
             {
                 return fallback;
             }

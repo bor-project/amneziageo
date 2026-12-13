@@ -381,8 +381,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             }
         }
     }
-    private static string Failure(string error) => error == SubscriptionRefresher.NeedsOriginal
-        ? IpcMessage.Key("Agent_SubscriptionOriginalRequired") : error;
+    private static string Failure(string error) => SubscriptionEntry.ErrorMessage(error);
 
     private static bool Belongs(SubscriptionMember member, string subscription)
     {

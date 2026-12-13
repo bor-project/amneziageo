@@ -207,6 +207,11 @@ internal partial class ConfigViewModel : ViewModelBase
             config.RefreshLocalizedLabels();
         }
 
+        foreach (var subscription in Subscriptions)
+        {
+            subscription.RefreshLocalizedLabels();
+        }
+
         OnPropertyChanged(nameof(DeleteConfigPrompt));
     }
 

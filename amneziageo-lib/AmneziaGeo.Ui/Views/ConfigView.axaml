@@ -229,7 +229,7 @@
                             x:DataType="vm:SubscriptionItemViewModel">
                   <TextBlock Text="{Binding Updated}" Classes="muted" FontSize="11.5" TextWrapping="Wrap"
                              HorizontalAlignment="Right" />
-                  <TextBlock Text="{Binding LastError}" Classes="fieldwarn" FontSize="11.5" TextWrapping="Wrap"
+                  <TextBlock Text="{Binding ErrorText}" Classes="fieldwarn" FontSize="11.5" TextWrapping="Wrap"
                              IsVisible="{Binding HasError}" />
                   <TextBlock Text="{Binding OffLine}" Classes="fieldwarn" FontSize="11.5" TextWrapping="Wrap"
                              IsVisible="{Binding IsOff}" />

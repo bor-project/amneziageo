@@ -10,7 +10,7 @@ namespace AmneziaGeo.Geo;
 
 public sealed partial class SubscriptionRefresher
 {
-    internal const string NeedsOriginal = "configuration-needs-original";
+    internal const string NeedsOriginal = SubscriptionEntry.NeedsOriginal;
 
     internal Func<Uri, byte[], CancellationToken, Task<byte[]>>? ReadLinked { get; init; }
 
@@ -74,6 +74,7 @@ public sealed partial class SubscriptionRefresher
             ? [new SubscriptionMember(string.Empty, string.Empty, onlyConfig!)]
             : await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
         var sources = new List<PublicSource>();
+        var missingSource = false;
         var identities = new HashSet<long>();
         var configs = new HashSet<string>(StringComparer.Ordinal);
         var owner = default(LinkedNodes);
@@ -93,12 +94,27 @@ public sealed partial class SubscriptionRefresher
                 continue;
             }
 
-            var offer = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
-            var now = DateTimeOffset.UtcNow;
-            if (offer.Subscription()?.Url != subscription?.Url || !offer.Features.TryGetValue(LinkedNodes.Access, out var raw)
-                || LinkedNodes.Read(offer, now) is not { } nodes
+            var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(store, name, target, ct).ConfigureAwait(false);
+            if (selected && linkedTargetChanged)
+            {
+                return NeedOriginal();
+            }
+
+            if (kept?.Offer is not { } offer || !offer.Features.TryGetValue(LinkedNodes.Access, out var raw))
+            {
+                missingSource |= selected;
+                continue;
+            }
+
+            if (offer.Subscription()?.Url != subscription?.Url
+                || LinkedNodes.Read(offer, DateTimeOffset.UtcNow) is not { } nodes
                 || subscription is null && !nodes.Nodes.Any(item => item.Role == "amnezia" && item.Id == "profile"))
             {
+                if (selected)
+                {
+                    return NeedOriginal();
+                }
+
                 continue;
             }
 
@@ -125,14 +141,25 @@ public sealed partial class SubscriptionRefresher
                 return NeedOriginal();
             }
 
+            var mirrors = AuthorizedMirrors(nodes, raw, subscription is null);
+            if (mirrors.Count == 0)
+            {
+                return NeedOriginal();
+            }
+
             var key = string.Create(CultureInfo.InvariantCulture,
                 $"profile-revision:{nodes.Issuer:D}:{nodes.Subscription}:{nodes.Member}:{nodes.Vpn}:{nodes.ClientKey}");
-            sources.Add(new PublicSource(member, text, generation, nodes, key, offer, raw));
+            sources.Add(new PublicSource(member, text, generation, nodes, key, offer, mirrors));
         }
 
         if (sources.Count == 0)
         {
             return null;
+        }
+
+        if (missingSource)
+        {
+            return NeedOriginal();
         }
 
         var changes = new List<PublicChange>();
@@ -252,7 +279,7 @@ public sealed partial class SubscriptionRefresher
         var nodes = source.Nodes;
         var saved = held?.Split(':', 2);
         var minimum = long.TryParse(saved?[0], NumberStyles.None, CultureInfo.InvariantCulture, out var previous) ? previous : 0;
-        var entries = AuthorizedMirrors(nodes, source.Raw, subscription is null);
+        var entries = source.Mirrors;
         var started = Stopwatch.GetTimestamp();
         var unreachable = false;
         var newest = default(MirrorUpdate);
@@ -368,7 +395,7 @@ public sealed partial class SubscriptionRefresher
     private sealed record MirrorUpdate(LinkedAccess Source, long Revision, string Digest, string Text);
 
     private sealed record PublicSource(SubscriptionMember Member, string Before, long Generation,
-        LinkedNodes Nodes, string Key, ServerOffer Offer, JsonElement Raw);
+        LinkedNodes Nodes, string Key, ServerOffer Offer, IReadOnlyList<(LinkedAccess Entry, Uri Address)> Mirrors);
 
     private sealed record PublicChange(PublicSource Source, MirrorUpdate Update);
 

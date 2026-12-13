@@ -1,4 +1,5 @@
 using System.Globalization;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -34,6 +35,7 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
+    [NotifyPropertyChangedFor(nameof(ErrorText))]
     private string _lastError = string.Empty;
 
     [ObservableProperty]
@@ -72,6 +74,9 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// </summary>
     public bool HasError => LastError.Length > 0 && !IsOff;
 
+    public string ErrorText => IpcMessage.TryParse(SubscriptionEntry.ErrorMessage(LastError), out var key, out var args)
+        ? Loc.Instance.Get(key, args) : LastError;
+
     /// <summary>
     /// Держит ли сервер подписку выключенной.
     /// </summary>
@@ -106,6 +111,7 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(Caption));
         OnPropertyChanged(nameof(OffLine));
         OnPropertyChanged(nameof(OffText));
+        OnPropertyChanged(nameof(ErrorText));
     }
 
     [RelayCommand]

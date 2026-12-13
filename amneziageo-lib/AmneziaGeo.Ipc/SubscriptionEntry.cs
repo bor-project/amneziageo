@@ -23,4 +23,10 @@ public sealed record SubscriptionEntry(
     string Offered = "",
     // Why the server keeps the subscription off, and what the fault is about; empty while it does not.
     string Fault = "",
-    string FaultDetail = "");
+    string FaultDetail = "")
+{
+    public const string NeedsOriginal = "configuration-needs-original";
+
+    public static string ErrorMessage(string error) =>
+        error == NeedsOriginal ? IpcMessage.Key("Agent_SubscriptionOriginalRequired") : error;
+}

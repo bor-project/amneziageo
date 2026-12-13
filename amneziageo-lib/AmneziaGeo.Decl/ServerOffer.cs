@@ -950,31 +950,41 @@ public static partial class ServerOfferStore
             return null;
         }
 
-        return await KeptAtAsync(store, config, point, ct).ConfigureAwait(false);
+        return (await ReadBindingAsync(store, config, point, ct).ConfigureAwait(false)).Kept;
     }
 
-    private static async Task<KeptOffer?> KeptAtAsync(IStateStore store, string config, ServiceTarget point, CancellationToken ct)
+    /// <summary>
+    /// Returns the matching offer and flags a public profile bound to another target.
+    /// </summary>
+    public static async Task<(KeptOffer? Kept, bool LinkedTargetChanged)> ReadBindingAsync(
+        IStateStore store, string config, ServiceTarget point, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(point);
         var raw = await store.GetSettingAsync(Key(config), ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return null;
+            return default;
         }
 
         try
         {
             using var json = JsonDocument.Parse(raw);
             var root = json.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("mark", out var mark)
-                || !string.Equals(mark.GetString(), point.Mark(), StringComparison.Ordinal))
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("mark", out var mark))
             {
-                return null;
+                return default;
             }
 
-            var offer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object
-                ? Parse(body)
-                : ServerOffer.None;
+            var hasOffer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object;
+            if (!string.Equals(mark.GetString(), point.Mark(), StringComparison.Ordinal))
+            {
+                var linked = hasOffer && body.TryGetProperty("features", out var features)
+                    && features.ValueKind == JsonValueKind.Object && features.TryGetProperty(LinkedNodes.Access, out _);
+                return (null, linked);
+            }
+
+            var offer = hasOffer ? Parse(body) : ServerOffer.None;
             var asked = root.TryGetProperty("asked", out var when) && when.TryGetInt64(out var seconds)
                 ? DateTimeOffset.FromUnixTimeSeconds(seconds)
                 : DateTimeOffset.MinValue;
@@ -986,12 +996,13 @@ public static partial class ServerOfferStore
 
             var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
             var changed = servicesPort != Count(root, "servicesPort");
-            return new KeptOffer(offer, changed ? DateTimeOffset.MinValue : asked, heard && !changed,
-                changed ? 0 : waits, Count(root, "misses"), Count(root, "foreign"), tried);
+            return (new KeptOffer(offer, changed ? DateTimeOffset.MinValue : asked, heard && !changed,
+                changed ? 0 : waits, Count(root, "misses"), Count(root, "foreign"), tried), false);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentOutOfRangeException)
         {
-            return null;
+            System.Diagnostics.Debug.WriteLine(ex);
+            return default;
         }
     }
 
@@ -1019,7 +1030,7 @@ public static partial class ServerOfferStore
         var offer = kept.Offer;
         if (offer.Ours)
         {
-            var previous = await KeptAtAsync(store, config, point, ct).ConfigureAwait(false);
+            var (previous, _) = await ReadBindingAsync(store, config, point, ct).ConfigureAwait(false);
             offer = LinkedNodes.Reconcile(offer, previous?.Offer, point, DateTimeOffset.UtcNow);
         }
 

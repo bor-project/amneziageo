@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 using Xunit;
@@ -13,6 +14,19 @@ namespace AmneziaGeo.Tests;
 public sealed class SubscriptionSpinTests
 {
     private static readonly TimeSpan Spin = TimeSpan.FromSeconds(1.9);
+
+    [Fact]
+    public void ThePageExplainsWhyTheOriginalConfigurationIsRequired()
+    {
+        var item = new SubscriptionItemViewModel(_ => Task.CompletedTask) { LastError = SubscriptionEntry.NeedsOriginal };
+        var expected = Loc.Instance.Get("Agent_SubscriptionOriginalRequired");
+        Assert.True(item.HasError);
+        Assert.Equal(expected, item.ErrorText);
+        item.LastError = IpcMessage.Key("Agent_SubscriptionOriginalRequired");
+        Assert.Equal(expected, item.ErrorText);
+        item.LastError = "HTTP 503";
+        Assert.Equal(item.LastError, item.ErrorText);
+    }
 
     [Fact]
     public async Task TheCard_TurnsForTwoSecondsAtLeast()

@@ -278,6 +278,145 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Null(LinkedProfileReader.Target(nodes, access, source.Now.AddHours(2)));
     }
 
+    [Theory]
+    [InlineData("one", false, false)]
+    [InlineData("one", true, false)]
+    [InlineData("one", false, true)]
+    [InlineData("two", false, true)]
+    [InlineData("one", true, true)]
+    [InlineData("two", true, true)]
+    public async Task ChangedKeysRejectTheWholeSelectionBeforeAnyMirrorRead(string name, bool serverKey, bool group)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        await RememberAsync(source, source.Catalog(2, "one"), "one", ct).ConfigureAwait(false);
+        if (group)
+        {
+            await RememberAsync(source, source.Catalog(3, "two"), "two", ct).ConfigureAwait(false);
+        }
+
+        var edited = _library.Text(name).Replace(serverKey ? ServerKey : ClientKey(name), ClientKey("changed"), StringComparison.Ordinal);
+        await _library.EditAsync(name, edited, ct).ConfigureAwait(false);
+        var services = new ServerOffers(_store, ask: (_, _) => Task.FromResult(new HelloReply(null, false)));
+        Assert.False((await services.AskAsync(name, edited, ct).ConfigureAwait(false)).Ours);
+        var rejected = new ServerOffers(_store, ask: (_, _) => Task.FromResult(new HelloReply(null, true, "hello-auth")));
+        Assert.False((await rejected.AskAsync(name, edited, ct).ConfigureAwait(false)).Ours);
+        _store.ClearPool();
+        _store = new SqliteStateStore(_dbPath);
+        await _store.InitializeAsync().ConfigureAwait(false);
+        Assert.False((await ServerOfferStore.ReadAsync(_store, name, edited, ct).ConfigureAwait(false)).Ours);
+        var refresh = Reader((_, _, _) => throw new InvalidOperationException("unexpected mirror access"));
+        var result = await refresh.RefreshAsync(Fresh(), ct).ConfigureAwait(false);
+
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, result.Error);
+        Assert.Equal(result.Error, (await Stored().ConfigureAwait(false)).LastError);
+        Assert.Equal(0, result.Updated);
+        Assert.Empty(result.Rewritten);
+        Assert.True(edited == _library.Text(name));
+        if (group)
+        {
+            var other = name == "one" ? "two" : "one";
+            Assert.True(Publisher.Text(other) == _library.Text(other));
+        }
+
+        var check = await refresh.CheckForConfigAsync(Fresh(), name, ct).ConfigureAwait(false);
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, check.Error);
+    }
+
+    [Fact]
+    public async Task MixedSubscriptionRequiresOriginalOnlyWhenTheLegacyProfileIsSelectedWithCopies()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        var nodes = source.Catalog(2, "one");
+        await RememberAsync(source, nodes, "one", ct).ConfigureAwait(false);
+        await RememberAsync(source, source.Catalog(3, "two"), "two", ct).ConfigureAwait(false);
+        await ServerOfferStore.ResetAsync(_store, "two", ct).ConfigureAwait(false);
+        await ServerOfferStore.WriteAsync(_store, "two", ConfigServices.Target(_library.Text("two"))!, source.Offer(null), source.Now, ct)
+            .ConfigureAwait(false);
+        var requests = 0;
+        var refresh = Reader((_, _, _) =>
+        {
+            requests++;
+            return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(source.Response(nodes, "one"), Wire));
+        });
+
+        var result = await refresh.AutoRefreshAsync(Fresh().Name, source.Now, ct).ConfigureAwait(false);
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, result.Error);
+        Assert.Equal(0, requests);
+        Assert.True(Publisher.Text("one") == _library.Text("one"));
+        var preview = await refresh.CheckAsync(Fresh(), ct).ConfigureAwait(false);
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, preview.Error);
+        Assert.Null(await ConfigurationUpdates.ReadAsync(_store, "one", ct).ConfigureAwait(false));
+        Assert.Equal(0, requests);
+
+        var legacy = await refresh.AutoRefreshAsync(Fresh().Name, source.Now, ct, "two").ConfigureAwait(false);
+        Assert.Contains("503", legacy.Error);
+        Assert.Equal(0, requests);
+        var stale = Fresh() with { Revision = "first", Offered = "second" };
+        var check = await refresh.CheckForConfigAsync(stale, "one", ct).ConfigureAwait(false);
+        Assert.True(check.Ok, check.Error);
+        Assert.NotNull(await ConfigurationUpdates.ReadAsync(_store, "one", ct).ConfigureAwait(false));
+        Assert.Equal(1, requests);
+        var single = await refresh.AutoRefreshAsync(Fresh().Name, source.Now, ct, "one").ConfigureAwait(false);
+        Assert.Equal("one", Assert.Single(single.Rewritten));
+        Assert.True(Publisher.Text("two") == _library.Text("two"));
+        Assert.Equal(2, requests);
+    }
+
+    [Fact]
+    public async Task ChangedStandaloneKeyBlocksTheOldCopyUntilTheCacheIsReset()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        var catalog = source.Catalog(2, "one");
+        var nodes = catalog with { Nodes = [catalog.Nodes[0] with { Role = "amnezia" }] };
+        var features = source.Offer(nodes).Features.Where(pair => pair.Key != ServerOffer.SubscriptionFeature)
+            .ToDictionary(StringComparer.Ordinal);
+        var original = Publisher.Text("one");
+        var edited = original.Replace(ServerKey, ClientKey("changed"), StringComparison.Ordinal);
+        await _library.AddAsync("one", edited, ct).ConfigureAwait(false);
+        await ServerOfferStore.WriteAsync(_store, "one", ConfigServices.Target(original)!, new ServerOffer("1", "same", features),
+            source.Now, ct).ConfigureAwait(false);
+        var refresh = Reader((_, _, _) => throw new InvalidOperationException("unexpected mirror access"));
+        var result = await refresh.RefreshStandaloneAsync("one", false, ct).ConfigureAwait(false);
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, result.Error);
+        Assert.True(edited == _library.Text("one"));
+
+        await ServerOfferStore.ResetAsync(_store, "one", ct).ConfigureAwait(false);
+        var cleared = await refresh.RefreshStandaloneAsync("one", false, ct).ConfigureAwait(false);
+        Assert.True(cleared.Ok, cleared.Error);
+        Assert.Empty(cleared.Rewritten);
+    }
+
+    [Fact]
+    public async Task WrongSharedKeyLeavesAllMembersAndPendingUpdatesUntouched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        var one = source.Catalog(2, "one");
+        var two = source.Catalog(3, "two");
+        await RememberAsync(source, one, "one", ct).ConfigureAwait(false);
+        await RememberAsync(source, two, "two", ct).ConfigureAwait(false);
+        var edited = Publisher.Text("two").Replace(ClientKey("psk-two"), ClientKey("other-psk"), StringComparison.Ordinal);
+        await _library.EditAsync("two", edited, ct).ConfigureAwait(false);
+        var refresh = Reader((_, bytes, _) =>
+        {
+            var ticket = LinkedProfileReader.Verify<ProfilePass>(JsonSerializer.Deserialize<SignedProfileData>(bytes, Wire)!, one)!;
+            var profile = ticket.Member == 2 ? source.Response(one, "one") : source.Response(two, "two");
+            return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(profile, Wire));
+        });
+
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, (await refresh.CheckAsync(Fresh(), ct).ConfigureAwait(false)).Error);
+        Assert.Null(await ConfigurationUpdates.ReadAsync(_store, "one", ct).ConfigureAwait(false));
+        Assert.Null(await ConfigurationUpdates.ReadAsync(_store, "two", ct).ConfigureAwait(false));
+        var result = await refresh.RefreshAsync(Fresh(), ct).ConfigureAwait(false);
+        Assert.Equal(SubscriptionRefresher.NeedsOriginal, result.Error);
+        Assert.Empty(result.Rewritten);
+        Assert.True(Publisher.Text("one") == _library.Text("one"));
+        Assert.True(edited == _library.Text("two"));
+    }
+
     [Fact]
     public async Task LinkedAutomaticRefreshUsesOnlyTheRequestedMember()
     {

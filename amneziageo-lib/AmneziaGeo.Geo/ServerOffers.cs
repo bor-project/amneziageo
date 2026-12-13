@@ -333,7 +333,7 @@ public sealed class ServerOffers
         }
 
         var generation = ServerOfferStore.CacheGeneration(_store, config);
-        var kept = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+        var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
         var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
         var asked = point with { TakesSignal = transport?.AllowSignal ?? true };
         var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
@@ -354,10 +354,19 @@ public sealed class ServerOffers
 
         var reply = inside ?? await OutsideAsync(config, asked, kept, text, ct, manual).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (manual && (!reply.Heard || reply.Offer is not { Ours: true }))
+        if (!reply.Heard || reply.Offer is not { Ours: true })
         {
-            throw new TransportProxyFault(reply.Fault.Length > 0 ? reply.Fault : reply.Heard ? "hello-bad-answer" : "hello-no-answer");
+            if (manual)
+            {
+                throw new TransportProxyFault(reply.Fault.Length > 0 ? reply.Fault : reply.Heard ? "hello-bad-answer" : "hello-no-answer");
+            }
+
+            if (linkedTargetChanged)
+            {
+                return (ServerOffer.None, false);
+            }
         }
+
         using var writing = await ServerOfferStore.EnterCacheWriteAsync(_store, config, generation, ct).ConfigureAwait(false);
         if (writing is null)
         {

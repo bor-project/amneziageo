@@ -2687,6 +2687,15 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Agent_UpdateVerifyFailed" xml:space="preserve">
     <value>{0} does not match the published checksum.</value>
   </data>
+  <data name="Agent_UpdateDpkgPending" xml:space="preserve">
+    <value>Installation paused. Check sudo dpkg --audit and finish the system update first.</value>
+  </data>
+  <data name="Agent_UpdateKernelChanges" xml:space="preserve">
+    <value>APT would change boot packages or remove software. Complete the system update separately and check the kernel and initrd before restarting.</value>
+  </data>
+  <data name="Agent_UpdateAptCheckFailed" xml:space="preserve">
+    <value>APT could not check the installation. Check the package sources and try again.</value>
+  </data>
   <data name="Agent_UpdateNoTransientUnit" xml:space="preserve">
     <value>systemd-run is missing; install the packages by hand: sudo apt install {0}</value>
   </data>

@@ -279,6 +279,7 @@ internal sealed class LinuxUpdater : IDisposable
             return;
         }
 
+        Installing = false;
         var code = int.TryParse(status.Split(' ').FirstOrDefault(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : -1;
         if (code == 0)
         {
@@ -473,6 +474,20 @@ internal sealed class LinuxUpdater : IDisposable
             }
         }
 
+        var script = WriteApplyScript();
+        var paths = assets.Select(asset => asset.Path).ToArray();
+        var (check, details) = await Shell.RunAsync("/bin/bash", ct, [script, "check", .. paths]).ConfigureAwait(false);
+        if (check != 0)
+        {
+            _log.Warn("update", $"package check returned {check}: {details}");
+            return new IpcAck(false, IpcMessage.Key(check switch
+            {
+                41 => "Agent_UpdateDpkgPending",
+                42 => "Agent_UpdateKernelChanges",
+                _ => "Agent_UpdateAptCheckFailed",
+            }));
+        }
+
         // The install replaces the agent binary and restarts its unit, which would kill an apt run started from
         // this process; the transient unit is the only place it survives.
         var runner = new[] { "/usr/bin/systemd-run", "/bin/systemd-run" }.FirstOrDefault(File.Exists);
@@ -487,9 +502,10 @@ internal sealed class LinuxUpdater : IDisposable
             await KeepOriginAsync(ct).ConfigureAwait(false);
         }
 
-        var script = WriteApplyScript(assets);
+        File.Delete(Path.Combine(_directory, "apply.status"));
         await Shell.RunAsync("systemctl", ct, "reset-failed", TransientUnit).ConfigureAwait(false);
-        var (code, output) = await Shell.RunAsync(runner, ct, $"--unit={TransientUnit}", "--collect", "/bin/sh", script).ConfigureAwait(false);
+        var (code, output) = await Shell.RunAsync(runner, ct,
+            [$"--unit={TransientUnit}", "--collect", "/bin/bash", script, "install", Version, .. paths]).ConfigureAwait(false);
         if (code != 0)
         {
             Failed = true;
@@ -498,6 +514,7 @@ internal sealed class LinuxUpdater : IDisposable
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateInstallFailed", output));
         }
 
+        Failed = false;
         Installing = true;
         _log.Info("update", $"installing {Version} from {_directory}");
         await _push(ct).ConfigureAwait(false);
@@ -799,22 +816,33 @@ internal sealed class LinuxUpdater : IDisposable
         }
     }
 
-    // The shell the transient unit runs: apt installs the packages and records its exit code for the next start.
-    private string WriteApplyScript(IReadOnlyList<PendingAsset> assets)
+    // Checks the transaction before and after the handoff to systemd.
+    private string WriteApplyScript()
     {
         var script = Path.Combine(_directory, "apply.sh");
-        var status = Path.Combine(_directory, "apply.status");
-        var output = Path.Combine(_directory, "apply.log");
-        var files = string.Join(' ', assets.Select(a => $"\"{a.Path}\""));
-        var text = string.Join('\n',
-            "#!/bin/sh",
-            "# Installs the downloaded AmneziaGeo packages and records the result for the agent.",
-            $"rm -f \"{status}\"",
-            "export DEBIAN_FRONTEND=noninteractive",
-            $"apt-get install -y --allow-downgrades --reinstall -o Dpkg::Options::=--force-confold {files} >\"{output}\" 2>&1",
-            $"printf '%s %s\\n' \"$?\" \"{Version}\" >\"{status}\"",
-            string.Empty);
-        File.WriteAllText(script, text);
+        using var resource = typeof(LinuxUpdater).Assembly.GetManifestResourceStream("LinuxInstaller.sh")
+            ?? throw new InvalidOperationException("The Linux installer is missing.");
+        using var reader = new StreamReader(resource);
+        File.WriteAllText(Path.Combine(_directory, "apply.check.sh"), reader.ReadToEnd().ReplaceLineEndings("\n"));
+        File.WriteAllText(script, """
+            #!/bin/bash
+            cd -- "$(dirname -- "$0")" || exit 1
+            if [ "$1" = check ]; then
+              shift
+              exec /bin/bash ./apply.check.sh --check-packages "$@"
+            fi
+            [ "$1" = install ] || exit 1
+            version=$2
+            shift 2
+            export DEBIAN_FRONTEND=noninteractive
+            {
+              /bin/bash ./apply.check.sh --check-packages "$@" &&
+                apt-get install -y --allow-downgrades --reinstall --no-remove -o Dpkg::Options::=--force-confold "$@"
+            } >apply.log 2>&1
+            code=$?
+            printf '%s %s\n' "$code" "$version" >apply.status.tmp && mv -f apply.status.tmp apply.status
+            exit "$code"
+            """.ReplaceLineEndings("\n"));
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
     }

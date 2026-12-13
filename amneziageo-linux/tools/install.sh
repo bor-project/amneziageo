@@ -2,6 +2,49 @@
 # Installs AmneziaGeo from its GitHub releases: picks the packages for this architecture and hands them to apt.
 set -euo pipefail
 
+# Checks the local package state and the exact APT transaction.
+check_packages() {
+  local audit plan operation package rest file
+  local -x LC_ALL=C DEBIAN_FRONTEND=noninteractive
+  if [ "$#" -eq 0 ]; then
+    return 43
+  fi
+  for file in "$@"; do
+    if [[ $file != /*.deb ]] || [ ! -f "$file" ]; then
+      echo "Expected a local .deb file." >&2
+      return 43
+    fi
+  done
+
+  if ! audit=$(dpkg --audit 2>&1) || [ -n "$audit" ]; then
+    printf '%s\n' "Installation paused. Check sudo dpkg --audit and finish the system update first." "$audit" >&2
+    return 41
+  fi
+  if ! plan=$(apt-get --simulate install -y --allow-downgrades --reinstall --no-remove -o Dpkg::Options::=--force-confold "$@" 2>&1); then
+    printf '%s\n' "APT could not verify the package transaction." "$plan" >&2
+    return 43
+  fi
+  while read -r operation package rest; do
+    case "$operation" in
+      Remv|Purg) echo "Installation paused. APT would remove $package." >&2; return 42 ;;
+      Inst|Conf) ;;
+      *) continue ;;
+    esac
+    case "${package%%:*}" in
+      linux-image*|linux-headers*|linux-modules*|linux-generic*|linux-virtual*|linux-signed*|linux-base|*-dkms|dkms|dracut*|initramfs-tools*|grub*|shim-signed|systemd-boot*)
+        echo "Installation paused. Update $package separately and check the kernel and initrd before restarting." >&2
+        return 42
+        ;;
+    esac
+  done <<< "$plan"
+}
+
+if [ "${1:-}" = --check-packages ]; then
+  shift
+  check_packages "$@"
+  exit $?
+fi
+
 REPO="bor-project/amneziageo"
 TAG=""
 PRERELEASE="no"
@@ -263,7 +306,8 @@ for name in "${FILES[@]}"; do
 done
 
 echo "== installing =="
-DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades --reinstall "${PATHS[@]}"
+check_packages "${PATHS[@]}"
+DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades --reinstall --no-remove -o Dpkg::Options::=--force-confold "${PATHS[@]}"
 
 # Packages older than this script leave the agent stopped when they are reinstalled after a remove.
 if [ -d /run/systemd/system ]; then

@@ -304,6 +304,15 @@ internal sealed class LinuxAgent : IDisposable
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(SupervisorTickSeconds));
         while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
         {
+            if (_updater.Installing)
+            {
+                _updater.CollectInstallResult();
+                if (!_updater.Installing)
+                {
+                    await PushAsync(ct).ConfigureAwait(false);
+                }
+            }
+
             await SuperviseAsync(ct).ConfigureAwait(false);
         }
     }

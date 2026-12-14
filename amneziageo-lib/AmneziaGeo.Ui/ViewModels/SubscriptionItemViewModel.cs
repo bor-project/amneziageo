@@ -36,6 +36,7 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
     [NotifyPropertyChangedFor(nameof(ErrorText))]
+    [NotifyPropertyChangedFor(nameof(Updated))]
     private string _lastError = string.Empty;
 
     [ObservableProperty]
@@ -100,7 +101,9 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// <summary>
     /// Когда подписку читали последний раз; пусто, пока её не читали.
     /// </summary>
-    public string Updated => CheckedAt > 0 ? Loc.Instance.Get("Main_SubscriptionUpdated", Moment(CheckedAt)) : string.Empty;
+    public string Updated => CheckedAt > 0
+        ? Loc.Instance.Get(LastError.Length == 0 ? "Main_SubscriptionUpdated" : "Main_SubscriptionAttempt", Moment(CheckedAt))
+        : string.Empty;
 
     /// <summary>
     /// Перечитывает подписи после смены языка.

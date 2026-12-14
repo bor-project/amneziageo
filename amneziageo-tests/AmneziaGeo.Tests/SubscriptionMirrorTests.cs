@@ -5,6 +5,7 @@ using System.Text.Json;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -12,6 +13,107 @@ namespace AmneziaGeo.Tests;
 
 public sealed partial class SubscriptionRefreshTests
 {
+    private sealed class ResetStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var reset = new SocketException((int)SocketError.ConnectionReset);
+            return ValueTask.FromException<int>(new IOException("Connection reset", reset));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MirrorUpdatesBothMembersWhenOriginClosesDuringTlsHandshake(bool reset)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        var one = source.Catalog(2, "one");
+        var two = source.Catalog(3, "two");
+        await RememberAsync(source, one, "one", ct).ConfigureAwait(false);
+        await RememberAsync(source, two, "two", ct).ConfigureAwait(false);
+        using var client = new HttpClient();
+        using var http = new GeoHttp(client, NullLogger<GeoHttp>.Instance,
+            (_, _) => ValueTask.FromResult<Stream>(reset ? new ResetStream() : new MemoryStream()));
+        var reader = new SubscriptionRefresher(http, _store, _library)
+        {
+            ReadLinked = (address, bytes, _) =>
+            {
+                Assert.Equal(Publisher.Address, address.AbsoluteUri);
+                var pass = LinkedProfileReader.Verify<ProfilePass>(JsonSerializer.Deserialize<SignedProfileData>(bytes, Wire)!, one)!;
+                var reply = pass.Member == one.Member ? source.Response(one, "one") : source.Response(two, "two");
+                return Task.FromResult(JsonSerializer.SerializeToUtf8Bytes(reply, Wire));
+            },
+        };
+
+        var result = await reader.RefreshAsync(Fresh(), ct).ConfigureAwait(false);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(2, result.Updated);
+        Assert.Equal(["one", "two"], _library.Names);
+        foreach (var name in _library.Names)
+        {
+            Assert.Contains("PersistentKeepalive = 15", _library.Text(name));
+            Assert.Contains("PrivateKey = " + ClientKey(name), _library.Text(name));
+            Assert.Contains("PresharedKey = " + ClientKey("psk-" + name), _library.Text(name));
+        }
+
+        Assert.Empty((await Stored().ConfigureAwait(false)).LastError);
+    }
+
+    [Fact]
+    public async Task UnavailableMirrorAfterTlsDisconnectKeepsTheOriginalProfiles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        await RememberAsync(source, source.Catalog(2, "one"), "one", ct).ConfigureAwait(false);
+        using var client = new HttpClient();
+        using var http = new GeoHttp(client, NullLogger<GeoHttp>.Instance, (_, _) => ValueTask.FromResult<Stream>(new MemoryStream()));
+        var calls = 0;
+        var reader = new SubscriptionRefresher(http, _store, _library)
+        {
+            ReadLinked = (_, _, _) =>
+            {
+                calls++;
+                throw new HttpRequestException("offline");
+            },
+        };
+
+        var result = await reader.CheckAsync(Fresh(), ct).ConfigureAwait(false);
+
+        Assert.Equal(1, calls);
+        Assert.Equal(SubscriptionEntry.ConnectionInterrupted, result.Error);
+        Assert.Equal(result.Error, (await Stored().ConfigureAwait(false)).LastError);
+        Assert.Equal(Publisher.Text("one"), _library.Text("one"));
+    }
+
+    [Fact]
+    public async Task MirrorIsNotAskedWhenTheOriginCertificateIsRejected()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var source = new Publisher();
+        await RememberAsync(source, source.Catalog(2, "one"), "one", ct).ConfigureAwait(false);
+        using var origin = new TlsPanel(name: "example.net");
+        using var client = new HttpClient();
+        using var http = new GeoHttp(client, NullLogger<GeoHttp>.Instance, async (_, token) =>
+        {
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await socket.ConnectAsync(IPAddress.Loopback, origin.Port, token).ConfigureAwait(false);
+            return new NetworkStream(socket, ownsSocket: true);
+        });
+        var reader = new SubscriptionRefresher(http, _store, _library)
+        {
+            ReadLinked = (_, _, _) => throw new InvalidOperationException("unexpected mirror access"),
+        };
+
+        var result = await reader.RefreshAsync(Fresh(), ct).ConfigureAwait(false);
+
+        Assert.Equal("the certificate of the server is not trusted by this device", result.Error);
+        Assert.Equal(Publisher.Text("one"), _library.Text("one"));
+        Assert.Equal(0, origin.Served);
+    }
+
     [Fact]
     public async Task MirrorChecksRedirectsAndUsesOnlyTheAuthorizedHttpsEndpoints()
     {

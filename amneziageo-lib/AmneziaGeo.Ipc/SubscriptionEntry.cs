@@ -27,6 +27,12 @@ public sealed record SubscriptionEntry(
 {
     public const string NeedsOriginal = "configuration-needs-original";
 
-    public static string ErrorMessage(string error) =>
-        error == NeedsOriginal ? IpcMessage.Key("Agent_SubscriptionOriginalRequired") : error;
+    public const string ConnectionInterrupted = "subscription-connection-interrupted";
+
+    public static string ErrorMessage(string error) => error switch
+    {
+        NeedsOriginal => IpcMessage.Key("Agent_SubscriptionOriginalRequired"),
+        ConnectionInterrupted => IpcMessage.Key("Agent_SubscriptionConnectionInterrupted"),
+        _ => error,
+    };
 }

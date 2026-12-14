@@ -29,6 +29,18 @@ public sealed class SubscriptionSpinTests
     }
 
     [Fact]
+    public void ThePageDistinguishesFailedAttemptsFromSuccessfulUpdates()
+    {
+        var item = new SubscriptionItemViewModel(_ => Task.CompletedTask) { CheckedAt = 1234567890 };
+        var updated = item.Updated;
+        item.LastError = SubscriptionEntry.ConnectionInterrupted;
+        Assert.NotEqual(updated, item.Updated);
+        Assert.Equal(Loc.Instance.Get("Agent_SubscriptionConnectionInterrupted"), item.ErrorText);
+        item.LastError = string.Empty;
+        Assert.Equal(updated, item.Updated);
+    }
+
+    [Fact]
     public async Task TheCard_TurnsForTwoSecondsAtLeast()
     {
         var agent = new Quick();

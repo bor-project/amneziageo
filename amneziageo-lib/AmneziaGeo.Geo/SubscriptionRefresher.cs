@@ -5,6 +5,7 @@ using System.Text;
 using System.Security.Authentication;
 
 using AmneziaGeo.Decl;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Geo;
 
@@ -356,10 +357,13 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     }
 
     // Почему подписка не прочитана, словами для её строки.
-    private static string Reason(Exception ex) =>
-        ex is HttpRequestException { InnerException: AuthenticationException }
-            ? "the certificate of the server is not trusted by this device"
-            : ex.Message;
+    private static string Reason(Exception ex) => ex switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } when Offline(ex) =>
+            SubscriptionEntry.ConnectionInterrupted,
+        HttpRequestException { InnerException: AuthenticationException } => "the certificate of the server is not trusted by this device",
+        _ => ex.Message,
+    };
 
     private static string? Header(HttpResponseMessage response, string name)
     {

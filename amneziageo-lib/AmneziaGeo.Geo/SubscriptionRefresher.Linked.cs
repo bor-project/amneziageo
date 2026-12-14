@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text.Json;
 using AmneziaGeo.Decl;
@@ -14,11 +16,16 @@ public sealed partial class SubscriptionRefresher
 
     internal Func<Uri, byte[], CancellationToken, Task<byte[]>>? ReadLinked { get; init; }
 
-    private static bool Offline(Exception ex) => ex is TimeoutException or TaskCanceledException
-        || ex is HttpRequestException error && (error.StatusCode is HttpStatusCode.RequestTimeout
-            or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
-            || error.StatusCode is null && error.HttpRequestError != HttpRequestError.SecureConnectionError
-            && error.InnerException is not System.Security.Authentication.AuthenticationException);
+    private static bool Offline(Exception ex) => ex switch
+    {
+        TimeoutException or TaskCanceledException => true,
+        HttpRequestException { StatusCode: { } status } => status is HttpStatusCode.RequestTimeout
+            or HttpStatusCode.InternalServerError or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout,
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } error =>
+            error.InnerException is SocketException or IOException { InnerException: null or SocketException },
+        HttpRequestException error => error.InnerException is not AuthenticationException,
+        _ => false,
+    };
 
     internal Task<SubscriptionResult> RefreshStandaloneAsync(string config, bool preview, CancellationToken ct,
         string? revision = null, string? expectedBase = null) =>

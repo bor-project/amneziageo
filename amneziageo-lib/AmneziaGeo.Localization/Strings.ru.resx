@@ -2522,6 +2522,9 @@
   <data name="Main_SubscriptionsTitle" xml:space="preserve">
     <value>Подписки</value>
   </data>
+  <data name="Main_SubscriptionAttempt" xml:space="preserve">
+    <value>последняя попытка: {0}</value>
+  </data>
   <data name="Main_SubscriptionUpdated" xml:space="preserve">
     <value>обновлено: {0}</value>
   </data>
@@ -3281,6 +3284,9 @@
   </data>
   <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
     <value>Списки по умолчанию восстановлены</value>
+  </data>
+  <data name="Agent_SubscriptionConnectionInterrupted" xml:space="preserve">
+    <value>Соединение прервалось. Подписка не обновлена. Проверьте подключение к интернету и повторите попытку.</value>
   </data>
   <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
     <value>Сначала получите полную конфигурацию со своего сервера. Публичная копия не восстанавливает локальные ключи.</value>

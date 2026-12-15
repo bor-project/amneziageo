@@ -35,9 +35,12 @@ internal sealed class DnsProxy
     private const int TypeHttps = 65; // HTTPS/SVCB
     private const int MinCacheSeconds = 10;
     private const int MaxCacheSeconds = 300;
-    // Serve-known: TTL on an answer synthesized from tracked IPs. Short so the client re-asks and picks up
-    // freshly revalidated IPs, but long enough that repeat queries take the lock-free cache path.
-    private const int ServeKnownTtlSeconds = 30;
+    private const int LentTtlSeconds = 30;
+    private const int StaleGraceMs = 60_000;
+    private const int TruncatedFlag = 0x02;
+    private const int ResponseCodeMask = 0x0F;
+    private const int ServerFailure = 2;
+    private const int NameError = 3;
     // Serve-stand-in: TTL on an answer given to a client of the access point. Short so the client asks again
     // while it keeps using the name, which renews the address it holds; the address itself lives far longer, so a
     // connection opened late still finds the name it stands for.
@@ -84,8 +87,6 @@ internal sealed class DnsProxy
     private volatile int _routeTtlSeconds = int.MaxValue;
     // Coalesces concurrent identical (name,type) misses onto a single upstream query.
     private readonly ConcurrentDictionary<string, Lazy<Task<byte[]>>> _inflight = new(StringComparer.Ordinal);
-    // Per-name Environment.TickCount64 of the last background revalidate, to rate-limit them.
-    private readonly ConcurrentDictionary<string, long> _lastRevalidate = new(StringComparer.Ordinal);
     // Names proven to match no geo rule -> resolved locally and never tunneled/re-resolved. Value is the
     // Environment.TickCount64 expiry. Short-circuits the matcher on repeat queries; cleared on matcher rebuild.
     private readonly ConcurrentDictionary<string, long> _bypass = new(StringComparer.Ordinal);
@@ -163,7 +164,7 @@ internal sealed class DnsProxy
     /// <summary>
     /// ctor
     /// </summary>
-    public DnsProxy(IReadOnlyList<GeoDomain> domains, IReadOnlyList<GeoDomain> blockDomains, IPAddress tunnelUpstream, IPAddress localUpstream, IPAddress? lanUpstream, IReadOnlyList<IPAddress> lanPool, bool localIsLan, IReadOnlyList<string> localDomains, IReadOnlyList<GeoDomain> directDomains, DomainTracker? tracker, ILogger<DnsProxy> logger, bool stripV6, IPAddress? tunnelSecondary = null, AppDnsTracker? appDns = null, RoutingCache? routing = null, bool listen = true, Func<uint?>? tunnelInterface = null, string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Default, AppDnsTracker? passDns = null, bool networkAnswers = false)
+    public DnsProxy(IReadOnlyList<GeoDomain> domains, IReadOnlyList<GeoDomain> blockDomains, IPAddress tunnelUpstream, IPAddress localUpstream, IPAddress? lanUpstream, IReadOnlyList<IPAddress> lanPool, bool localIsLan, IReadOnlyList<string> localDomains, IReadOnlyList<GeoDomain> directDomains, DomainTracker? tracker, ILogger<DnsProxy> logger, bool stripV6, IPAddress? tunnelSecondary = null, AppDnsTracker? appDns = null, RoutingCache? routing = null, bool listen = true, Func<uint?>? tunnelInterface = null, string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Default, AppDnsTracker? passDns = null, bool networkAnswers = false, NameUpstream? tunnelResolver = null)
     {
         _tunnelInterface = tunnelInterface;
         _network = networkAnswers;
@@ -188,7 +189,7 @@ internal sealed class DnsProxy
         _doh = AmneziaGeo.Ipc.DnsTransports.Of(dnsTransport) == AmneziaGeo.Ipc.DnsTransports.Plain
             ? null
             : new DohResolver(DohResolver.DefaultUrl, DohResolver.DefaultAddress, TimeSpan.FromMilliseconds(UpstreamTimeoutMs * 2), PinToTunnel);
-        _tunnelAsk = new NameUpstream(
+        _tunnelAsk = tunnelResolver ?? new NameUpstream(
             dnsTransport,
             (query, token) => ForwardAsync(query, _tunnelUpstream, _tunnelUpstreamSecondary, token, _tunnelInterface?.Invoke()),
             (query, token) => StreamDns.AskAsync(query, _tunnelUpstream, TimeSpan.FromMilliseconds(UpstreamTimeoutMs), PinToTunnel, token),
@@ -267,8 +268,15 @@ internal sealed class DnsProxy
 
     internal DnsListenerStatus Listener { get; } = new(null, null, false, null);
 
-    // An answer and the Environment.TickCount64 it expires at.
-    private sealed record CacheEntry(byte[] Response, long Expiry);
+    internal Func<long> CacheTime { get; init; } = static () => Environment.TickCount64;
+
+    private sealed class CacheEntry(byte[] response, long expiry, bool tunnel, long stored)
+    {
+        public byte[] Response { get; } = response;
+        public long Expiry { get; } = expiry;
+        public bool Tunnel { get; } = tunnel;
+        public long LastProbe = stored;
+    }
 
     /// <summary>
     /// Serves DNS on every bound loopback address until the sockets close (process exit).
@@ -279,7 +287,7 @@ internal sealed class DnsProxy
         // lossy/dead resolver. Each query is dispatched via ThreadPool (see ServeOne), so a burst of
         // cache-missing lookups (e.g. flipping YouTube Shorts, which use fresh per-video CDN hostnames)
         // parks many pool threads at once. At the default min (= CPU count) the pool then injects new
-        // threads only ~1-2/sec, so fast answers (cache hits, serve-known) queue for seconds behind the
+        // threads only ~1-2/sec, so fast answers queue for seconds behind the
         // blocked forwards. Raise the min so the burst is absorbed without the injection throttle; threads
         // are still created only on demand.
         ThreadPool.GetMinThreads(out var minWorker, out var minIo);
@@ -440,7 +448,7 @@ internal sealed class DnsProxy
         }
 
         var addresses = ips.Select(ip => ip.ToString()).ToList();
-        _tracker?.Add(name, addresses);
+        _tracker?.Replace(name, addresses);
         _logger.LogInformation("{Name}: looked up for the tunnel holding this machine's names; its {Count} address(es) now go through this one", name, addresses.Count);
         return addresses;
     }
@@ -605,7 +613,7 @@ internal sealed class DnsProxy
     /// </summary>
     public void PassKnown(string name)
     {
-        if (_routing is null || !_cache.TryGetValue(CacheKey(name, TypeA), out var entry) || entry.Expiry <= Environment.TickCount64)
+        if (_routing is null || !_cache.TryGetValue(CacheKey(name, TypeA), out var entry) || entry.Expiry <= CacheTime())
         {
             return;
         }
@@ -647,33 +655,20 @@ internal sealed class DnsProxy
     public async Task<IReadOnlyList<IPAddress>> TunnelAddressesAsync(string name)
     {
         var key = name.TrimEnd('.').ToLowerInvariant();
-        var known = _tracker?.KnownIps(key)?
-            .Select(ip => IPAddress.TryParse(ip, out var parsed) ? parsed : null)
-            .OfType<IPAddress>()
-            .Where(ip => _substituted?.Contains(ip) != true)
-            .ToList();
-        if (known is { Count: > 0 })
+        var query = DnsMessage.BuildQuery(key, TypeA);
+        if (!TryGetCached(key, TypeA, query, true, out var answer))
         {
-            return known;
+            var result = await ResolveTunnelAsync(key, TypeA, query, false).ConfigureAwait(false);
+            if (result.Error is { } error)
+            {
+                _logger.LogDebug(error, "{Name}: the tunnel resolver did not answer", key);
+                return [];
+            }
+
+            answer = result.Response!;
         }
 
-        var ips = new List<IPAddress>();
-        try
-        {
-            await CollectAddressesAsync(key, TypeA, ips).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "{Name}: the resolver in the tunnel did not answer, so it is not opened through the tunnel", key);
-            return [];
-        }
-
-        if (ips.Count > 0)
-        {
-            _tracker?.Add(key, [.. ips.Select(ip => ip.ToString())]);
-        }
-
-        return ips;
+        return [.. DnsMessage.Addresses(answer).Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && _substituted?.Contains(ip) != true)];
     }
 
     /// <summary>
@@ -853,7 +848,6 @@ internal sealed class DnsProxy
         {
             var ips = verdict is RouteVerdict.Direct or RouteVerdict.Block ? tracker.KnownIps(host) : null;
             tracker.Remove(host);
-            _lastRevalidate.TryRemove(host, out _);
             removed++;
             if (ips is null || _routing is not { } routing)
             {
@@ -1088,6 +1082,7 @@ internal sealed class DnsProxy
                 ? new DomainMatcher.GeoMatch(rule.Kind, rule.Value)
                 : (DomainMatcher.GeoMatch?)null;
             var matched = geoMatch is not null || appDns;
+            var tunnelAddress = matched && type is TypeA or TypeAaaa;
 
             // A name no rule here matches may still be named by a rule riding another tunnel of the set. This
             // machine looks addresses up in one place, so that tunnel never sees the name: it is handed over.
@@ -1105,6 +1100,7 @@ internal sealed class DnsProxy
 
             byte[] response;
             var fromCache = false;
+            var rescued = false;
             // What became of this query, and whether this call is the one that did the work: followers of a
             // coalesced query repeat the leader's outcome and are not worth a line each.
             var outcome = default(string);
@@ -1121,44 +1117,18 @@ internal sealed class DnsProxy
                 response = DnsMessage.BuildNoData(query);
                 outcome = "answer withheld, this record carries shortcut addresses that would skip the tunnel, so the client asks again the ordinary way";
             }
-            else if (TryGetCached(name, type, query, out var cached))
+            else if (TryGetCached(name, type, query, tunnelAddress, out var cached))
             {
                 response = cached;
                 fromCache = true;
                 outcome = "answered from cache";
-            }
-            else if (matched && type == TypeA && _tracker is not null && _tracker.KnownIps(name!) is { Count: > 0 } known)
-            {
-                // Already-tracked domain: its IPs are installed as /32 routes and carrying traffic. Answer
-                // instantly from that last-good set instead of re-querying the tunnel resolver, which rides
-                // the same lossy underlay and would stall the client for seconds. In the background, probe
-                // cached addresses for refusals and reachability. Cache the synthetic answer (short TTL) so repeat queries
-                // take the lock-free cache path, and treat it as already-handled so the route step below is
-                // skipped (routes for a known domain are already installed).
-                response = DnsMessage.BuildAAnswer(query, known, ServeKnownTtlSeconds);
-                fromCache = true;
-                StoreInCache(name, type, response);
-                TriggerReachabilityRefresh(name!, known);
-                outcome = $"answered from its {known.Count} known address(es), already in the tunnel - checking in the background that they still respond";
-            }
-            else if (matched && type == TypeA && _tracker is not null
-                     && await _tracker.TryHydrateFromCacheAsync(name!, n => NameVerdict(n) == RouteVerdict.Proxy).ConfigureAwait(false) is { Count: > 0 } hydrated)
-            {
-                // Not in memory but cached in the DB from an earlier session: restore that last-good set and its
-                // routes without hitting the (lossy) tunnel resolver, then background-probe it as with a
-                // serve-known hit. The hydrate installed the routes, so the Track step below is skipped.
-                response = DnsMessage.BuildAAnswer(query, hydrated, ServeKnownTtlSeconds);
-                fromCache = true;
-                StoreInCache(name, type, response);
-                TriggerReachabilityRefresh(name!, hydrated);
-                outcome = $"restored {hydrated.Count} address(es) saved from an earlier session and put them back in the tunnel";
             }
             else if (lentTo is not null && type == TypeA
                      && await AskOwnerAsync(lentTo, name!).ConfigureAwait(false) is { Count: > 0 } lent)
             {
                 // The owner looked it up through its own tunnel and put the addresses there; this side only
                 // answers the client.
-                response = DnsMessage.BuildAAnswer(query, lent, ServeKnownTtlSeconds);
+                response = DnsMessage.BuildAAnswer(query, lent, LentTtlSeconds);
                 StoreInCache(name, type, response);
                 outcome = $"looked up on {lentTo}, the tunnel its rule names, and its {lent.Count} address(es) go through that one";
             }
@@ -1182,13 +1152,14 @@ internal sealed class DnsProxy
                 }
 
                 var lanRace = lanPool.Count > 1 && (isLocal || (!matched && _localIsLan));
-                var result = lanRace
-                    ? await ForwardCoalescedRacedAsync(name, type, query, lanPool)
-                    : await ForwardCoalescedAsync(name, type, query, upstream, secondary, isLocal ? null : Via(upstream));
+                var result = tunnelAddress
+                    ? await ResolveTunnelAsync(name!, type, query, appDns).ConfigureAwait(false)
+                    : lanRace
+                        ? await ForwardCoalescedRacedAsync(name, type, query, lanPool).ConfigureAwait(false)
+                        : await ForwardCoalescedAsync(name, type, query, upstream, secondary, isLocal ? null : Via(upstream)).ConfigureAwait(false);
                 leader = result.Leader;
                 // The tunnel resolver went silent: ask the local one rather than leave the client without an
                 // answer. The addresses still take the tunnel below.
-                var rescued = false;
                 if (result.Error is not null && matched && !isLocal && !lanRace
                     && await RescueAsync(name, type, query).ConfigureAwait(false) is { } local)
                 {
@@ -1215,7 +1186,7 @@ internal sealed class DnsProxy
                 }
 
                 var shared = result.Response!;
-                if (matched && !rescued && Interlocked.Exchange(ref _rescued, 0) > 0)
+                if (matched && !rescued && !result.Stale && Interlocked.Exchange(ref _rescued, 0) > 0)
                 {
                     _logger.LogInformation("the resolver in the tunnel is answering again, so names are looked up there once more");
                 }
@@ -1233,7 +1204,7 @@ internal sealed class DnsProxy
                 }
 
                 // A rescued answer is served but never cached, so the tunnel resolver is asked again next time.
-                if (!rescued)
+                if (!rescued && !tunnelAddress)
                 {
                     StoreInCache(name, type, shared);
                 }
@@ -1245,25 +1216,27 @@ internal sealed class DnsProxy
 
                 // Feed the app-promotion hint cache from every real resolution (matched or not), so an app CDN
                 // domain in no geo rule still populates the reverse map; a promoted name routes its IPs here.
-                if (name is not null && _tracker is not null && addresses.Count > 0)
+                if (!result.Stale && name is not null && _tracker is not null && addresses.Count > 0)
                 {
                     _tracker.NoteResolution(name, addresses);
                 }
 
                 // Routing-log line for a real resolution, written only by the coalescing leader.
-                if (RouteLog.Enabled && name is not null && result.Leader)
+                if (!result.Stale && RouteLog.Enabled && name is not null && result.Leader)
                 {
                     RouteLog.Note(FormatRouteQuery(name, type, isLocal, direct, matched, appDns, geoMatch, upstream, started, addresses, failure: null));
                 }
 
-                outcome = rescued
-                    ? $"the resolver in the tunnel did not answer, so your own network's resolver was asked instead: {addresses.Count} address(es) in {ElapsedMs(started)} ms"
-                    : $"asked {ResolverLabel(isLocal, matched, lanRace, upstream)}, got {addresses.Count} address(es) in {ElapsedMs(started)} ms";
+                outcome = result.Stale
+                    ? "the tunnel resolver did not answer, used the last answer temporarily"
+                    : rescued
+                        ? $"the resolver in the tunnel did not answer, so your own network's resolver was asked instead: {addresses.Count} address(es) in {ElapsedMs(started)} ms"
+                        : $"asked {ResolverLabel(isLocal, matched, lanRace, upstream)}, got {addresses.Count} address(es) in {ElapsedMs(started)} ms";
             }
 
             // Route a matched domain before answering, or the client's first SYN egresses off-tunnel.
             // Tracking failure is isolated so the answer still goes out; cache hits were already tracked.
-            if (matched && !fromCache)
+            if (matched && !fromCache && (!tunnelAddress || rescued))
             {
                 try
                 {
@@ -1343,28 +1316,81 @@ internal sealed class DnsProxy
         }
     }
 
-    // Schedules a check of cached domain addresses.
-    private void TriggerReachabilityRefresh(string name, IReadOnlyList<string> ips)
+    private async Task<CoalescedResult> ResolveTunnelAsync(string name, int type, byte[] query, bool appDns)
     {
-        var tracker = _tracker;
-        if (tracker is null)
+        var result = await CoalesceAsync(name, type, ResolveAsync, tunnel: true).ConfigureAwait(false);
+        var temporaryFailure = result.Error is not null
+            || result.Response is { Length: >= 12 } reply && (reply[3] & ResponseCodeMask) == ServerFailure;
+        if (temporaryFailure && _cache.TryGetValue(CacheKey(name, type), out var entry) && entry.Tunnel
+            && CacheTime() - entry.Expiry is >= 0 and < StaleGraceMs && CanTrack(name, appDns))
         {
-            return;
+            var fallback = DnsMessage.CapTtl(entry.Response, 0);
+            Track(name, fallback, appDns);
+            return new CoalescedResult(fallback, result.Leader, null, Stale: true);
         }
 
-        var key = name.TrimEnd('.').ToLowerInvariant();
-        var now = Environment.TickCount64;
-        var last = _lastRevalidate.GetOrAdd(key, 0);
-        if (now - last < RevalidateMinIntervalMs || !_lastRevalidate.TryUpdate(key, now, last))
-        {
-            return;
-        }
+        return result;
 
-        _ = ReachabilityRefreshAsync(name, ips, tracker);
+        async Task<byte[]> ResolveAsync()
+        {
+            var answer = await _tunnelAsk.AskAsync(query).ConfigureAwait(false);
+            if (!DnsMessage.Settles(answer) || (answer[2] & TruncatedFlag) != 0 || !CanTrack(name, appDns))
+            {
+                return answer;
+            }
+
+            if ((answer[3] & ResponseCodeMask) == NameError)
+            {
+                _cache.TryRemove(CacheKey(name, TypeA), out _);
+                _cache.TryRemove(CacheKey(name, TypeAaaa), out _);
+                return answer;
+            }
+
+            var family = type == TypeA ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6;
+            var addresses = DnsMessage.Addresses(answer).Where(ip => ip.AddressFamily == family).Select(ip => ip.ToString()).ToList();
+            if (addresses.Count == 0)
+            {
+                _cache.TryRemove(CacheKey(name, type), out _);
+                return answer;
+            }
+
+            try
+            {
+                _tracker?.Replace(name, addresses);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "{Name}: failed to apply the tunnel routes for the new DNS answer", name);
+                return DnsMessage.BuildServFail(query);
+            }
+
+            var ttl = Math.Min(DnsMessage.MinTtl(answer), MaxCacheSeconds);
+            var capped = DnsMessage.CapTtl(answer, ttl);
+            StoreInCache(name, type, capped, tunnel: true);
+            return capped;
+        }
     }
 
-    // Refreshes cached domain addresses.
-    private async Task ReachabilityRefreshAsync(string name, IReadOnlyList<string> ips, DomainTracker tracker)
+    private bool CanTrack(string name, bool appDns)
+    {
+        var verdict = NameVerdict(name);
+        return verdict == RouteVerdict.Proxy || (appDns && verdict == RouteVerdict.None);
+    }
+
+    private void TriggerReachabilityRefresh(string name, CacheEntry entry)
+    {
+        var now = CacheTime();
+        var last = Volatile.Read(ref entry.LastProbe);
+        if (_tracker is null || now - last < RevalidateMinIntervalMs
+            || Interlocked.CompareExchange(ref entry.LastProbe, now, last) != last)
+        {
+            return;
+        }
+
+        _ = ReachabilityRefreshAsync(name, entry, _tracker);
+    }
+
+    private async Task ReachabilityRefreshAsync(string name, CacheEntry entry, DomainTracker tracker)
     {
         if (!await _revalidateSlots.WaitAsync(0).ConfigureAwait(false))
         {
@@ -1373,18 +1399,15 @@ internal sealed class DnsProxy
 
         try
         {
+            var ips = DnsMessage.Addresses(entry.Response).Select(ip => ip.ToString()).ToList();
             var fresh = await FindChangedAddressesAsync(name, ips, _tunnelAsk, _logger).ConfigureAwait(false);
-            if (fresh is null)
+            if (fresh is null || entry.Expiry <= CacheTime()
+                || !_cache.TryRemove(new KeyValuePair<string, CacheEntry>(CacheKey(name, TypeA), entry)))
             {
                 return;
             }
 
             tracker.Replace(name, fresh);
-
-            // Drop the short synthetic serve-known answer so the next client query serves the fresh set at
-            // once instead of the now-dead IP for up to ServeKnownTtlSeconds.
-            _cache.TryRemove(CacheKey(name, TypeA), out _);
-
             _logger.LogInformation("{Name}: refreshed its DNS addresses to {Ips}", name, string.Join(", ", fresh));
             if (RouteLog.Enabled)
             {
@@ -1419,6 +1442,11 @@ internal sealed class DnsProxy
         try
         {
             var response = await resolver.AskAsync(DnsMessage.BuildQuery(name, TypeA)).ConfigureAwait(false);
+            if (!DnsMessage.Settles(response) || (response[2] & TruncatedFlag) != 0 || (response[3] & ResponseCodeMask) != 0)
+            {
+                return null;
+            }
+
             var fresh = DnsMessage.Addresses(response)
                 .Where(address => address.AddressFamily == AddressFamily.InterNetwork)
                 .Select(address => address.ToString())
@@ -1575,7 +1603,7 @@ internal sealed class DnsProxy
         };
     }
 
-    private bool TryGetCached(string? name, int type, byte[] query, out byte[] response)
+    private bool TryGetCached(string? name, int type, byte[] query, bool tunnel, out byte[] response)
     {
         response = [];
         if (name is null)
@@ -1584,11 +1612,16 @@ internal sealed class DnsProxy
         }
 
         var key = CacheKey(name, type);
-        if (_cache.TryGetValue(key, out var entry))
+        if (_cache.TryGetValue(key, out var entry) && entry.Tunnel == tunnel)
         {
-            var left = entry.Expiry - Environment.TickCount64;
+            var left = entry.Expiry - CacheTime();
             if (left > 0)
             {
+                if (type == TypeA && tunnel)
+                {
+                    TriggerReachabilityRefresh(name, entry);
+                }
+
                 // The client keeps the answer no longer than it lives here.
                 response = DnsMessage.CapTtl(entry.Response, (int)(left / 1000));
                 if (response.Length >= 2 && query.Length >= 2)
@@ -1600,14 +1633,18 @@ internal sealed class DnsProxy
                 return true;
             }
 
-            // Drop expired entry; a concurrently-refreshed newer entry is left intact.
+            if (tunnel && left > -StaleGraceMs)
+            {
+                return false;
+            }
+
             _cache.TryRemove(new KeyValuePair<string, CacheEntry>(key, entry));
         }
 
         return false;
     }
 
-    private void StoreInCache(string? name, int type, byte[] response)
+    private void StoreInCache(string? name, int type, byte[] response, bool tunnel = false)
     {
         if (name is null)
         {
@@ -1615,15 +1652,11 @@ internal sealed class DnsProxy
         }
 
         var ttl = DnsMessage.MinTtl(response);
-        if (ttl <= 0)
+        var lifetime = tunnel ? Math.Min(ttl, MaxCacheSeconds) : Math.Clamp(ttl, MinCacheSeconds, MaxCacheSeconds);
+        var seconds = Math.Min(lifetime, _routeTtlSeconds);
+        if (ttl <= 0 || seconds <= 0)
         {
-            return;
-        }
-
-        // An answer lives here no longer than the routes it put in place.
-        var seconds = Math.Min(Math.Clamp(ttl, MinCacheSeconds, MaxCacheSeconds), _routeTtlSeconds);
-        if (seconds <= 0)
-        {
+            _cache.TryRemove(CacheKey(name, type), out _);
             return;
         }
 
@@ -1632,7 +1665,8 @@ internal sealed class DnsProxy
             _cache.Clear();
         }
 
-        _cache[CacheKey(name, type)] = new CacheEntry((byte[])response.Clone(), Environment.TickCount64 + (seconds * 1000L));
+        var now = CacheTime();
+        _cache[CacheKey(name, type)] = new CacheEntry((byte[])response.Clone(), now + (seconds * 1000L), tunnel, now);
     }
 
     private static string CacheKey(string name, int type)
@@ -1858,7 +1892,7 @@ internal sealed class DnsProxy
         return result.Response;
     }
 
-    private async Task<CoalescedResult> CoalesceAsync(string? name, int type, Func<Task<byte[]>> forward)
+    private async Task<CoalescedResult> CoalesceAsync(string? name, int type, Func<Task<byte[]>> forward, bool tunnel = false)
     {
         if (name is null)
         {
@@ -1872,7 +1906,7 @@ internal sealed class DnsProxy
             }
         }
 
-        var key = CacheKey(name, type);
+        var key = tunnel ? "tunnel|" + CacheKey(name, type) : CacheKey(name, type);
         // GetOrAdd(key, value): the caller whose instance is stored is the leader. The Lazy holds the shared
         // forward Task so concurrent identical misses await one upstream query.
         var mine = new Lazy<Task<byte[]>>(forward, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -1894,7 +1928,7 @@ internal sealed class DnsProxy
     }
 
     // Outcome of a coalesced forward: response, leader flag, and failure.
-    private readonly record struct CoalescedResult(byte[]? Response, bool Leader, Exception? Error);
+    private readonly record struct CoalescedResult(byte[]? Response, bool Leader, Exception? Error, bool Stale = false);
 
     // Returns a copy of the upstream response carrying the caller's transaction id.
     private static byte[] ApplyTransactionId(byte[] response, byte[] query)
@@ -2001,8 +2035,7 @@ internal sealed class DnsProxy
         // Re-check membership at Add time: the rules may have swapped (a list edit) between the match that routed
         // this query here and now - do not (re-)route a domain that just left the routing lists or that a Direct or
         // Block rule now claims. An app-tunnel name has no geo rule, so it routes on the app decision alone.
-        var byName = NameVerdict(name);
-        if (ips.Count > 0 && (byName == RouteVerdict.Proxy || (appDns && byName == RouteVerdict.None)))
+        if (ips.Count > 0 && CanTrack(name, appDns))
         {
             // Hot path: add-only union with the cache; a partial answer never drops a working IP.
             _tracker?.Add(name, ips);

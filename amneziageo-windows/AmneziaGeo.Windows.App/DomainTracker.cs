@@ -8,13 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Resolves tunneled domains to IPs on demand and keeps a live, in-memory set of RULE-BACKED resolutions
-/// (their /32 routes + allowed-ips). Resolutions are persisted to the domain_ips table and restored LAZILY:
-/// nothing is pre-resolved or bulk warm-started, and a matched domain is hydrated from the DB only when it is
-/// actually queried (<see cref="TryHydrateFromCacheAsync"/>), so memory holds just what this session used. A
-/// name that is NOT in any rule never lands here (it bypasses the tunnel, negatively cached by the DNS proxy).
-/// An actively-used domain self-heals via <see cref="Replace"/> (reachability-gated re-resolve + evict) and
-/// every change is written back, so a stale/dead CDN IP is dropped rather than accumulated.
+/// Tracks routes and allowed IPs for names in the active rules.
 /// </summary>
 internal sealed class DomainTracker(
     IStateStore store,
@@ -170,10 +164,7 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// The last-good IPv4 addresses tracked for a domain (whose /32 routes are already installed), or null
-    /// when the domain is untracked or has no routable IPv4. Lets the DNS proxy answer a known domain from
-    /// live routing state instead of re-querying the tunnel resolver. IPv4-only: an A answer is synthesized
-    /// from these, so IPv6 is filtered here rather than trusting the stripV6 flag.
+    /// Returns the IPv4 routes held for this domain.
     /// </summary>
     public IReadOnlyList<string>? KnownIps(string domain)
     {
@@ -206,7 +197,7 @@ internal sealed class DomainTracker(
     /// stale IP happens only via <see cref="Replace"/> (re-resolve) or <see cref="Remove"/> (left the lists).
     /// With <paramref name="late"/> the connections that left before the new routes are reset.
     /// </summary>
-    public void Add(string domain, IReadOnlyList<string> ips, bool persist = true, bool late = false)
+    public void Add(string domain, IReadOnlyList<string> ips, bool late = false)
     {
         var addedCidrs = new List<string>();
         lock (_lock)
@@ -269,17 +260,12 @@ internal sealed class DomainTracker(
                 RouteLog.Note($"resolve {key} -> [{string.Join(",", union)}] (+{addedCidrs.Count} route(s))");
             }
 
-            // Persist the domain's full current set. Skipped when hydrating (persist:false) - it already came
-            // from the DB, so re-writing the same rows would be pointless churn.
-            if (persist)
-            {
-                var snapshot = union.ToList();
-                var listId = _activeListId;
-                EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
-            }
+            var snapshot = union.ToList();
+            var listId = _activeListId;
+            EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
         }
 
-        // Advertise off-lock: the UAPI pipe round-trip must not block concurrent resolves or serve-known lookups.
+        // Advertise off-lock: the UAPI pipe round-trip must not block concurrent resolves.
         // Route-before-answer still holds - the caller waits here before serving, just not while holding _lock.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         Adopt(addedCidrs);
@@ -374,12 +360,7 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// Refreshes a rule-backed domain from a fresh resolution, EVICTING addresses that dropped out of the
-    /// answer - unlike <see cref="Add"/>, which only unions. This is the self-heal path: when an actively-used
-    /// domain is re-resolved through the tunnel, a stale or dead CDN IP is actually removed from routes and
-    /// allowed-ips instead of lingering forever. Eviction is family-scoped: a v4-only answer never blanks the
-    /// domain's v6 routes (and vice versa). An empty/failed answer is ignored so a lost re-resolve cannot
-    /// blackhole a live domain.
+    /// Replaces routes for address families present in the new DNS answer.
     /// </summary>
     public void Replace(string domain, IReadOnlyList<string> ips)
     {
@@ -441,8 +422,18 @@ internal sealed class DomainTracker(
                 }
             }
 
-            _current[key] = next;
+            if (next.Count == 0)
+            {
+                return;
+            }
+
             TouchLocked(key);
+            if (next.SetEquals(old))
+            {
+                return;
+            }
+
+            _current[key] = next;
 
             // Evict old IPs that dropped out and are no longer referenced by any other domain or the app set.
             List<IPAddress>? stale = null;
@@ -465,21 +456,20 @@ internal sealed class DomainTracker(
                 staleCidrs.AddRange(stale.Select(Cidr));
             }
 
-            logger.LogInformation("{Domain}: refreshed, {Total} address(es) in the tunnel, {Evicted} dead one(s) dropped ({Ips})",
+            logger.LogDebug("{Domain}: refreshed, {Total} address(es) in the tunnel, {Evicted} old one(s) dropped ({Ips})",
                 key, next.Count, stale?.Count ?? 0, Brief(next));
             if (RouteLog.Enabled)
             {
                 RouteLog.Note($"re-resolve {key} -> [{string.Join(",", next)}] (evicted {stale?.Count ?? 0})");
             }
 
-            // Persist the re-resolved set so the heal survives a restart.
             var snapshot = next.ToList();
             var listId = _activeListId;
             EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
         }
 
         // Advertise the delta off-lock (O(new)); evictions already dropped their OS routes, and the pipe round-trip
-        // must not block concurrent resolves / serve-known held under _lock.
+        // must not block concurrent resolves.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         // Withdraw the evicted ones too: their routes are gone, and an allowed-ip left behind keeps accepting
         // inbound packets from that address for the rest of the session.
@@ -550,62 +540,6 @@ internal sealed class DomainTracker(
         Forget(staleCidrs);
     }
 
-    /// <summary>
-    /// Hydrates a single matched domain from the persisted cache on demand (no bulk warm start). When the
-    /// domain is not already tracked, its last-good IPs are loaded from the DB and installed like a fresh
-    /// <see cref="Add"/> - so a queried domain seen in a previous session skips the (lossy) tunnel resolver.
-    /// Returns the routable v4 IPs for a serve-known answer, or null when nothing is cached (caller resolves).
-    /// </summary>
-    public async Task<IReadOnlyList<string>?> TryHydrateFromCacheAsync(string domain, Func<string, bool> isStillTunneled, CancellationToken ct = default)
-    {
-        var key = domain.TrimEnd('.').ToLowerInvariant();
-        lock (_lock)
-        {
-            if (_current.ContainsKey(key))
-            {
-                return null; // already in memory; the caller's KnownIps path serves it
-            }
-        }
-
-        DomainResolution? cached;
-        try
-        {
-            cached = await store.GetDomainResolutionAsync(tunnelName, key, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "domain cache lookup failed for {Domain}", key);
-            return null;
-        }
-
-        if (cached is null || cached.Ips.Count == 0)
-        {
-            return null; // nothing cached -> caller resolves through the tunnel
-        }
-
-        // Re-check membership after the await: a list edit during the DB read may have swapped the matcher so
-        // this domain just left the lists (same guard as the resolve/Track path) - never pin a departed domain.
-        if (!isStillTunneled(domain))
-        {
-            return null;
-        }
-
-        // Install the cached set's routes/allowed-ips without a re-resolve; persist:false since it is the DB.
-        // Isolated like Track: an IPC/route failure during tunnel churn must not drop the query - returning null
-        // falls the caller through to a real resolve (which answers SERVFAIL) instead of leaving it unanswered.
-        try
-        {
-            Add(key, cached.Ips, persist: false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "hydrate route install failed for {Domain}", key);
-            return null;
-        }
-
-        return KnownIps(key);
-    }
-
     // Serialises this tunnel's resolution writes so a later change never lands in the DB before an earlier one.
     private void EnqueuePersist(Func<Task> op)
     {
@@ -643,7 +577,6 @@ internal sealed class DomainTracker(
                 await Task.Delay(500, ct);
             }
 
-            // No bulk DB warm start: resolutions are hydrated lazily per queried domain. Release any awaiter.
             _warmStart.TrySetResult();
 
             // Seed the active routing list id so persisted rows are tagged for list-scoped cleanup.
@@ -699,8 +632,7 @@ internal sealed class DomainTracker(
         return Math.Max(resolved, contact);
     }
 
-    // Drops what nobody has touched for the idle window - names and app destinations alike - releasing their /32
-    // routes and allowed-ips, while the persisted resolution stays as the hydration cache the next query reads.
+    // Releases idle routes and allowed IPs.
     private void EvictIdle()
     {
         var now = Environment.TickCount64;
@@ -860,7 +792,7 @@ internal sealed class DomainTracker(
             (allHandled, addedCidrs) = RouteAppIpsLocked(ips, datagrams);
         }
 
-        // Advertise off-lock so the pipe round-trip never blocks the DNS resolve / serve-known path on _lock.
+        // Advertise off-lock so the pipe round-trip never blocks the DNS resolver on _lock.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         Adopt(addedCidrs);
         Reset(addedCidrs);

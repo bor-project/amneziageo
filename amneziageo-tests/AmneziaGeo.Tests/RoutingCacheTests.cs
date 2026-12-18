@@ -255,6 +255,12 @@ public sealed class RoutingCacheTests
         return new RoutingCache(applier, new IdleLive(), split, proxy ?? [], direct ?? [], block ?? [], ttlSeconds, NullLogger<RoutingCache>.Instance, pinned, hot: hot, directStanding: directStanding);
     }
 
+    internal static RoutingCache CreateSplitCache(int ttlSeconds)
+    {
+        var applier = new FakeApplier();
+        return Cache(applier, true, ttlSeconds: ttlSeconds);
+    }
+
     private static uint Numeric(string address)
     {
         Assert.True(GeoIpRanges.TryToNumeric(IPAddress.Parse(address), out var value));

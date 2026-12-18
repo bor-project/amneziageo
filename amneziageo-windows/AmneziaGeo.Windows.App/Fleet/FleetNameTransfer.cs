@@ -112,7 +112,13 @@ internal static class FleetNameTransfer
 
             foreach (var row in snapshot.Answers)
             {
-                if (row.ResolvedAt is not { } at || at > now || (now - at).TotalSeconds >= lifetimeSeconds)
+                if (row.ResolvedAt is not { } at || at > now)
+                {
+                    continue;
+                }
+
+                var last = row.LastUsedAt is { } used && used > at && used <= now ? used : at;
+                if ((now - last).TotalSeconds >= lifetimeSeconds)
                 {
                     continue;
                 }
@@ -123,13 +129,17 @@ internal static class FleetNameTransfer
                 {
                     var key = (host, group.Key);
                     if (group.Key == AddressFamily.Unspecified
-                        || latest.TryGetValue(key, out var old) && old.ResolvedAt >= at)
+                        || latest.TryGetValue(key, out var old)
+                        && (old.ResolvedAt > at || old.ResolvedAt == at && (old.LastUsedAt ?? at) >= last))
                     {
                         continue;
                     }
 
                     var ips = group.Distinct().ToArray();
-                    latest[key] = new DomainResolution(host, ips, at);
+                    latest[key] = new DomainResolution(host, ips, at)
+                    {
+                        LastUsedAt = last > at ? last : null
+                    };
                 }
             }
         }

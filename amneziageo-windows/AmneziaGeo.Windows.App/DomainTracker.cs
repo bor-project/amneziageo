@@ -27,7 +27,13 @@ internal sealed partial class DomainTracker(
     private readonly object _lock = new();
     private IReadOnlyList<string> _services = [];
 
-    private readonly Dictionary<string, HashSet<string>> _current = [];
+    private readonly record struct AddressTime(
+        DateTimeOffset ResolvedAt,
+        long Touched,
+        DateTimeOffset? LastUsedAt = null);
+
+    private readonly Dictionary<string, Dictionary<string, AddressTime>> _current = [];
+
     // App-discovered remote IPs, unioned into allowed-ips so the watcher and DNS path share one authority. Each
     // carries its last contact and ages on the same idle window as a name: an address nobody talks to is reclaimed
     // whatever put it here.
@@ -51,9 +57,6 @@ internal sealed partial class DomainTracker(
     // them - infrastructure routes (in _staticRoutes but not here, e.g. the tunnel resolver /32s) are never touched.
     private readonly HashSet<string> _listRoutes = new(stripV6 ? listRoutes.Where(c => !c.Contains(':')) : listRoutes, StringComparer.Ordinal);
 
-    // Last time each tracked domain was resolved or served; drives eviction on the same idle window the address
-    // cache uses, so a name nobody visits stops holding routes.
-    private readonly Dictionary<string, long> _touched = new(StringComparer.Ordinal);
     private long _idleTtlMs = Math.Max(routeTtlSeconds, 0) * 1000L;
     // Sweep cadence follows the window: a short lifetime is checked more often so it is actually honoured.
     private int _evictIntervalMs = EvictInterval(routeTtlSeconds);
@@ -100,7 +103,7 @@ internal sealed partial class DomainTracker(
         {
             foreach (var pair in _current)
             {
-                if (pair.Value.Contains(text))
+                if (pair.Value.ContainsKey(text))
                 {
                     return true;
                 }
@@ -122,19 +125,23 @@ internal sealed partial class DomainTracker(
             var result = new List<(string, IReadOnlyList<string>, int, int)>(_current.Count);
             foreach (var pair in _current)
             {
-                var touched = LastContactLocked(pair.Key, _touched.TryGetValue(pair.Key, out var last) ? last : now);
-                var idle = (int)Math.Clamp((now - touched) / 1000, 0, ttl);
-                result.Add((pair.Key, [.. pair.Value], idle, ttl));
+                var addresses = pair.Value;
+                var touched = addresses.Values.Max(time => time.Touched);
+                var contact = routing?.LastContact(addresses.Keys) ?? touched;
+                var last = Math.Max(touched, contact);
+                var seconds = (now - last) / 1000;
+                var idle = (int)Math.Clamp(seconds, 0, ttl);
+                result.Add((pair.Key, [.. addresses.Keys], idle, ttl));
             }
 
             return result;
         }
     }
 
-    // Marks a domain as in use; assumes _lock held.
-    private void TouchLocked(string key)
+    private void PersistLocked(string host, long listId)
     {
-        _touched[key] = Environment.TickCount64;
+        var addresses = _current[host].Select(pair => (pair.Key, pair.Value.ResolvedAt)).ToArray();
+        EnqueuePersist(() => store.SaveRoutingAnswersAsync(tunnelName, host, addresses, listId));
     }
 
     /// <summary>
@@ -162,14 +169,12 @@ internal sealed partial class DomainTracker(
                 return null;
             }
 
-            TouchLocked(key);
-            var v4 = new List<string>();
-            foreach (var ip in set)
+            var v4 = set.Keys.Where(ip => !ip.Contains(':')).ToList();
+            var now = Environment.TickCount64;
+            var usedAt = DateTimeOffset.UtcNow;
+            foreach (var ip in v4)
             {
-                if (!ip.Contains(':'))
-                {
-                    v4.Add(ip);
-                }
+                set[ip] = set[ip] with { Touched = now, LastUsedAt = usedAt };
             }
 
             return v4.Count > 0 ? v4 : null;
@@ -198,13 +203,13 @@ internal sealed partial class DomainTracker(
             var key = domain.TrimEnd('.').ToLowerInvariant();
             // IPv4-only tunnel: never route IPv6 (no transit).
             var effective = stripV6 ? ips.Where(ip => !ip.Contains(':')) : ips;
-            _current.TryGetValue(key, out var old);
-            old ??= [];
+            _current.TryGetValue(key, out var tracked);
+            tracked ??= [];
 
             var added = new HashSet<string>();
             foreach (var ip in effective)
             {
-                if (old.Contains(ip) || added.Contains(ip))
+                if (tracked.ContainsKey(ip) || added.Contains(ip))
                 {
                     continue;
                 }
@@ -234,10 +239,17 @@ internal sealed partial class DomainTracker(
                 return;
             }
 
-            var union = new HashSet<string>(old);
-            union.UnionWith(added);
-            _current[key] = union;
-            TouchLocked(key);
+            var time = new AddressTime(DateTimeOffset.UtcNow, Environment.TickCount64);
+            foreach (var ip in ips)
+            {
+                if (added.Contains(ip) || (!late && tracked.ContainsKey(ip)))
+                {
+                    tracked[ip] = time;
+                }
+            }
+
+            _current[key] = tracked;
+            var union = tracked.Keys;
 
             logger.LogInformation("{Domain}: {Added} new address(es) now go through the tunnel, {Total} in total ({Ips})",
                 key, added.Count, union.Count, Brief(union));
@@ -246,9 +258,7 @@ internal sealed partial class DomainTracker(
                 RouteLog.Note($"resolve {key} -> [{string.Join(",", union)}] (+{addedCidrs.Count} route(s))");
             }
 
-            var snapshot = union.ToList();
-            var listId = _activeListId;
-            EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
+            PersistLocked(key, _activeListId);
         }
 
         // Advertise off-lock: the UAPI pipe round-trip must not block concurrent resolves.
@@ -376,12 +386,13 @@ internal sealed partial class DomainTracker(
 
             // Install routes for genuinely new IPs; keep only those whose /32 actually installed. Collect the
             // added CIDRs so the engine gets only the delta, not a rebuild of the whole set.
-            var next = new HashSet<string>();
+            var next = new Dictionary<string, AddressTime>(StringComparer.Ordinal);
+            var time = new AddressTime(DateTimeOffset.UtcNow, Environment.TickCount64);
             foreach (var ip in effective)
             {
-                if (old.Contains(ip))
+                if (old.ContainsKey(ip))
                 {
-                    next.Add(ip);
+                    next[ip] = time;
                     continue;
                 }
 
@@ -393,18 +404,18 @@ internal sealed partial class DomainTracker(
 
                 if (routes.AddTunnelRoute(parsed, index.Value))
                 {
-                    next.Add(ip);
+                    next[ip] = time;
                     addedCidrs.Add(Cidr(parsed));
                 }
             }
 
             // Carry over old IPs of a family the answer did not cover, so a v4-only refresh keeps v6 routes.
-            foreach (var ip in old)
+            foreach (var (ip, previous) in old)
             {
                 var isV6 = ip.Contains(':');
                 if ((isV6 && !answerHasV6) || (!isV6 && !answerHasV4))
                 {
-                    next.Add(ip);
+                    next[ip] = previous;
                 }
             }
 
@@ -413,19 +424,18 @@ internal sealed partial class DomainTracker(
                 return;
             }
 
-            TouchLocked(key);
-            if (next.SetEquals(old))
+            _current[key] = next;
+            PersistLocked(key, _activeListId);
+            if (addedCidrs.Count == 0 && next.Count == old.Count)
             {
                 return;
             }
 
-            _current[key] = next;
-
             // Evict old IPs that dropped out and are no longer referenced by any other domain or the app set.
             List<IPAddress>? stale = null;
-            foreach (var ip in old)
+            foreach (var ip in old.Keys)
             {
-                if (next.Contains(ip))
+                if (next.ContainsKey(ip))
                 {
                     continue;
                 }
@@ -443,15 +453,11 @@ internal sealed partial class DomainTracker(
             }
 
             logger.LogDebug("{Domain}: refreshed, {Total} address(es) in the tunnel, {Evicted} old one(s) dropped ({Ips})",
-                key, next.Count, stale?.Count ?? 0, Brief(next));
+                key, next.Count, stale?.Count ?? 0, Brief(next.Keys));
             if (RouteLog.Enabled)
             {
-                RouteLog.Note($"re-resolve {key} -> [{string.Join(",", next)}] (evicted {stale?.Count ?? 0})");
+                RouteLog.Note($"re-resolve {key} -> [{string.Join(",", next.Keys)}] (evicted {stale?.Count ?? 0})");
             }
-
-            var snapshot = next.ToList();
-            var listId = _activeListId;
-            EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
         }
 
         // Advertise the delta off-lock (O(new)); evictions already dropped their OS routes, and the pipe round-trip
@@ -493,7 +499,7 @@ internal sealed partial class DomainTracker(
 
             // Compute stale before dropping the key; IsStillReferenced already excludes this domain.
             List<IPAddress>? stale = null;
-            foreach (var ip in ips)
+            foreach (var ip in ips.Keys)
             {
                 if (!IsStillReferenced(ip, key))
                 {
@@ -502,7 +508,6 @@ internal sealed partial class DomainTracker(
             }
 
             _current.Remove(key);
-            _touched.Remove(key);
 
             // Forget the persisted resolution too (domain left the routing lists).
             EnqueuePersist(() => store.DeleteDomainResolutionAsync(tunnelName, key));
@@ -613,20 +618,8 @@ internal sealed partial class DomainTracker(
         }
     }
 
-    // Last contact with a name: its own resolutions, or traffic to any address it holds. Without the second the
-    // name would be evicted out from under a live flow whenever the resolver answered from its own cache.
-    private long LastContactLocked(string domain, long resolved)
-    {
-        if (!_current.TryGetValue(domain, out var ips) || routing?.LastContact(ips) is not { } contact)
-        {
-            return resolved;
-        }
-
-        return Math.Max(resolved, contact);
-    }
-
     // Releases idle routes and allowed IPs.
-    private void EvictIdle()
+    internal void EvictIdle()
     {
         var now = Environment.TickCount64;
         var idleTtlMs = Volatile.Read(ref _idleTtlMs);
@@ -636,21 +629,32 @@ internal sealed partial class DomainTracker(
         List<IPAddress>? stale = null;
         lock (_lock)
         {
-            foreach (var pair in _touched)
+            foreach (var (domain, addresses) in _current)
             {
-                if (now - LastContactLocked(pair.Key, pair.Value) > idleTtlMs)
+                foreach (var (ip, time) in addresses)
                 {
-                    domains.Add(pair.Key);
+                    if (now - time.Touched < idleTtlMs)
+                    {
+                        continue;
+                    }
+
+                    var last = LastTrafficLocked(ip, time.Touched);
+                    if (now - last >= idleTtlMs)
+                    {
+                        addresses.Remove(ip);
+                        released.Add(ip);
+                    }
+                }
+
+                if (addresses.Count == 0)
+                {
+                    domains.Add(domain);
                 }
             }
 
-            foreach (var key in domains)
+            foreach (var domain in domains)
             {
-                _touched.Remove(key);
-                if (_current.Remove(key, out var ips))
-                {
-                    released.UnionWith(ips);
-                }
+                _current.Remove(domain);
             }
 
             // An app destination ages like a name: its clock is the traffic to it, whatever routed it here. A
@@ -994,7 +998,7 @@ internal sealed partial class DomainTracker(
 
         foreach (var (k, set) in _current)
         {
-            if (k != excludeKey && set.Contains(ip))
+            if (k != excludeKey && set.ContainsKey(ip))
             {
                 return true;
             }
@@ -1072,7 +1076,7 @@ internal sealed partial class DomainTracker(
 
             var slash = route.IndexOf('/');
             var ip = slash < 0 ? route : route[..slash];
-            return _appIps.ContainsKey(ip) || _current.Values.Any(set => set.Contains(ip));
+            return _appIps.ContainsKey(ip) || _current.Values.Any(set => set.ContainsKey(ip));
         }
     }
 

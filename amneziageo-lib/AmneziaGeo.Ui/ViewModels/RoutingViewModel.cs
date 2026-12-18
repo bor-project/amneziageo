@@ -1611,7 +1611,7 @@ internal partial class RoutingViewModel : ViewModelBase
         PickTemplate(RoutingImportMethod.Manual);
     }
 
-    // Кнопка «Добавить»: режим и шаблон выбираются списками, первым стоит готовый набор режима.
+    // Открывает создание списка из набора.
     [RelayCommand]
     private void BeginAddList()
     {
@@ -1625,15 +1625,26 @@ internal partial class RoutingViewModel : ViewModelBase
         PickTemplate(RoutingImportMethod.Presets);
     }
 
-    // Ставит выбор на первую строку способа и открывает его форму.
+    // Открывает форму выбранного способа.
     private void PickTemplate(RoutingImportMethod method)
     {
         if (SelectedTemplate?.Method != method)
         {
-            SelectedTemplate = Templates.FirstOrDefault(row => row.Method == method) ?? SelectedTemplate;
+            SelectedTemplate = DefaultTemplate(method) ?? SelectedTemplate;
         }
 
         ImportMethod = method;
+    }
+
+    private RoutingTemplateItemViewModel? DefaultTemplate(RoutingImportMethod method)
+    {
+        if (method == RoutingImportMethod.Presets)
+        {
+            var android = OperatingSystem.IsAndroid();
+            return RoutingPresets.DefaultFor(Templates, android);
+        }
+
+        return Templates.FirstOrDefault(row => row.Method == method);
     }
 
     // Выбранная строка открывает форму своего способа.
@@ -1671,7 +1682,8 @@ internal partial class RoutingViewModel : ViewModelBase
 
             Templates.Add(new RoutingTemplateItemViewModel(RoutingImportMethod.Manual));
             Templates.Add(new RoutingTemplateItemViewModel(RoutingImportMethod.External));
-            SelectedTemplate = Templates.FirstOrDefault(row => row.Matches(picked)) ?? Templates[0];
+            SelectedTemplate = Templates.FirstOrDefault(row => row.Matches(picked))
+                ?? DefaultTemplate(RoutingImportMethod.Presets);
         }
         finally
         {

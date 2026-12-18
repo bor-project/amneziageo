@@ -26,8 +26,24 @@ public sealed class RoutingListModeTests
 
         Assert.Equal(0, routing.RoutingSettings!.VpnModeIndex);
         Assert.Equal(["Apps", "Closed", "Manual", "External"], Rows(routing));
-        Assert.Equal("Apps", routing.SelectedTemplate?.Preset?.Key);
+        Assert.Equal("Closed", routing.SelectedTemplate?.Preset?.Key);
         Assert.False(routing.ShowPresetRegion);
+    }
+
+    [Theory]
+    [InlineData(true, "Apps")]
+    [InlineData(false, "Closed")]
+    public void DefaultPresetDependsOnPlatform(bool android, string expected)
+    {
+        var routing = Routing();
+        routing.BeginAddListCommand.Execute(null);
+
+        var selected = RoutingPresets.DefaultFor(routing.Templates, android);
+        Assert.Equal(expected, selected?.Preset?.Key);
+
+        routing.RoutingSettings!.VpnModeIndex = 1;
+        var full = RoutingPresets.DefaultFor(routing.Templates, android);
+        Assert.Equal("AllButLocal", full?.Preset?.Key);
     }
 
     [Fact]

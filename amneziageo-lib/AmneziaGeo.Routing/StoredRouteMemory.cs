@@ -17,7 +17,13 @@ public sealed class StoredRouteMemory : IRouteMemory
     /// <summary>
     /// ctor
     /// </summary>
-    public StoredRouteMemory(IStateStore store, string tunnel, IReadOnlyList<string> apps, IReadOnlyList<GeoDomain> proxyDomains, IReadOnlyList<GeoDomain> directDomains, IReadOnlyList<GeoDomain> blockDomains)
+    public StoredRouteMemory(
+        IStateStore store,
+        string tunnel,
+        IReadOnlyList<string> apps,
+        IReadOnlyList<GeoDomain> proxyDomains,
+        IReadOnlyList<GeoDomain> directDomains,
+        IReadOnlyList<GeoDomain> blockDomains)
     {
         _store = store;
         _tunnel = tunnel;
@@ -28,7 +34,8 @@ public sealed class StoredRouteMemory : IRouteMemory
     public async Task<IReadOnlyList<RememberedRoute>> LoadAsync(CancellationToken ct)
     {
         var routes = await _store.ListRememberedRoutesAsync(_tunnel, ct).ConfigureAwait(false);
-        var settled = await _store.GetSettingAsync(RulesKey(_tunnel), ct).ConfigureAwait(false);
+        var key = RulesKey(_tunnel);
+        var settled = await _store.GetSettingAsync(key, ct).ConfigureAwait(false);
         if (routes.Count == 0 || string.Equals(settled, _rules, StringComparison.Ordinal))
         {
             return routes;
@@ -41,8 +48,19 @@ public sealed class StoredRouteMemory : IRouteMemory
     /// <inheritdoc/>
     public async Task SaveAsync(IReadOnlyList<RememberedRoute> routes, CancellationToken ct)
     {
+        var key = RulesKey(_tunnel);
+        var previous = await _store.GetSettingAsync(key, ct).ConfigureAwait(false);
+        var changed = !string.Equals(previous, _rules, StringComparison.Ordinal);
+        if (changed && previous is not null)
+        {
+            await _store.RemoveSettingAsync(key, ct).ConfigureAwait(false);
+        }
+
         await _store.SaveRememberedRoutesAsync(_tunnel, routes, ct).ConfigureAwait(false);
-        await _store.SetSettingAsync(RulesKey(_tunnel), _rules, ct).ConfigureAwait(false);
+        if (changed)
+        {
+            await _store.SetSettingAsync(key, _rules, ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -54,7 +72,11 @@ public sealed class StoredRouteMemory : IRouteMemory
     }
 
     // Fingerprint of the rules that decide an address past the ranges.
-    private static string Signature(IReadOnlyList<string> apps, IReadOnlyList<GeoDomain> proxyDomains, IReadOnlyList<GeoDomain> directDomains, IReadOnlyList<GeoDomain> blockDomains)
+    private static string Signature(
+        IReadOnlyList<string> apps,
+        IReadOnlyList<GeoDomain> proxyDomains,
+        IReadOnlyList<GeoDomain> directDomains,
+        IReadOnlyList<GeoDomain> blockDomains)
     {
         var tokens = new List<string>(apps.Count + proxyDomains.Count + directDomains.Count + blockDomains.Count);
         tokens.AddRange(apps.Select(app => "app|" + app.Trim().ToLowerInvariant()));
@@ -62,8 +84,11 @@ public sealed class StoredRouteMemory : IRouteMemory
         tokens.AddRange(directDomains.Select(domain => Token("direct", domain)));
         tokens.AddRange(blockDomains.Select(domain => Token("block", domain)));
         tokens.Sort(StringComparer.Ordinal);
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', tokens)));
-        return Convert.ToHexString(digest).ToLowerInvariant();
+        var joined = string.Join('\n', tokens);
+        var bytes = Encoding.UTF8.GetBytes(joined);
+        var digest = SHA256.HashData(bytes);
+        var hex = Convert.ToHexStringLower(digest);
+        return $"v2:{hex}";
     }
 
     // One rule of the fingerprint.

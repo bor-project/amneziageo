@@ -17,7 +17,7 @@ namespace AmneziaGeo.Windows.App;
 /// <summary>
 /// Runs a tunnel inside the Windows service process.
 /// </summary>
-internal sealed class TunnelRunner(
+internal sealed partial class TunnelRunner(
     IStateStore store,
     SettingsStore settings,
     RouteManager routes,
@@ -296,6 +296,8 @@ internal sealed class TunnelRunner(
         var peers = TunnelPaths.Peers(await store.GetSettingAsync(TunnelPaths.PeersKey(name)))
             .Where(peer => !string.Equals(peer, name, StringComparison.Ordinal))
             .ToArray();
+        _knownPeers = peers;
+        _prepared = null;
 
         // Every bucket is resolved per destination, whatever its size: nothing is materialized at bring-up.
         var listDirect = (geo?.DirectRoutes ?? activeList?.DirectRoutes ?? []).Concat(aroundLocal.Kept).ToList();
@@ -677,10 +679,11 @@ internal sealed class TunnelRunner(
             await changes.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                if (op == RuntimeSnapshotPipe.OpRules)
+                if (op is RuntimeSnapshotPipe.OpRules or RuntimeSnapshotPipe.OpPrepareRules)
                 {
-                    await ApplyRulesAsync(routing, name, ct).ConfigureAwait(false);
-                    return "ok";
+                    var prepareOnly = op == RuntimeSnapshotPipe.OpPrepareRules;
+                    var changed = await ChangeRulesAsync(routing, name, prepareOnly, ct).ConfigureAwait(false);
+                    return changed ? "ok" : "-";
                 }
 
                 if (linked || peerKeyForServices is null || _standingBasis is not { } basis)
@@ -737,7 +740,20 @@ internal sealed class TunnelRunner(
 
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
-            if (op is RuntimeSnapshotPipe.OpOffer or RuntimeSnapshotPipe.OpRules)
+            if (op == RuntimeSnapshotPipe.OpKnownNames)
+            {
+                var source = session.Tracker;
+                if (source is not null && !source.WarmStartCompleted.IsCompleted)
+                {
+                    return Task.FromResult("null");
+                }
+
+                var known = source?.SnapshotNames() ?? new KnownNames(0, []);
+                var json = System.Text.Json.JsonSerializer.Serialize(known);
+                return Task.FromResult(json);
+            }
+
+            if (op is RuntimeSnapshotPipe.OpOffer or RuntimeSnapshotPipe.OpRules or RuntimeSnapshotPipe.OpPrepareRules)
             {
                 return ChangeAsync(op, ct);
             }
@@ -932,11 +948,8 @@ internal sealed class TunnelRunner(
         _lent = null;
         if (peers.Length > 0)
         {
-            if (duties.HoldsResolver)
-            {
-                await AdoptLentAsync(name, sessionCts.Token);
-            }
-            else if (domains.Count > 0)
+            await AdoptLentAsync(name, sessionCts.Token).ConfigureAwait(false);
+            if (!duties.HoldsResolver && domains.Count > 0)
             {
                 // The holder may have read the sets before this tunnel wrote its own, so it is told again.
                 foreach (var peer in peers)
@@ -1022,20 +1035,6 @@ internal sealed class TunnelRunner(
             _ = Task.Run(() => passDns.RunAsync(sessionCts.Token));
         }
 
-        // Rebuild the proxy matcher live on a geosite refresh or list rule edit, even for a list that had no
-        // domains at connect. A rebuild that adds domains flushes the OS resolver cache so a name resolved
-        // direct before the edit is re-queried through the proxy and re-pointed onto the tunnel.
-        if (geoSplit && proxy is not null && tracker is not null)
-        {
-            tracker.SetGeoDomainSink((d, ct) =>
-            {
-                if (proxy.UpdateDomains(d, ct))
-                {
-                    dns.FlushCache();
-                }
-            });
-        }
-
         if (tracker is not null)
         {
             _ = Task.Run(() => tracker.RunAsync(sessionCts.Token));
@@ -1073,7 +1072,7 @@ internal sealed class TunnelRunner(
         else if (!duties.HoldsResolver)
         {
             // The machine has one resolver and another tunnel holds it, so this one is reached by address alone.
-            logger.LogInformation("{Name}: another tunnel holds this machine's name lookups, so rules by domain do not apply to it - only rules by address", name);
+            logger.LogInformation("{Name}: another tunnel receives DNS queries and forwards matching names to this tunnel", name);
         }
 
         if (stripV6 && redirectServers.Count > 0)
@@ -1225,6 +1224,11 @@ internal sealed class TunnelRunner(
                 _blockAppMatcher = null;
                 _processImages = null;
             }).ConfigureAwait(false);
+            if (tracker is not null)
+            {
+                await cleanup.RunAsync("the saved domain addresses", tracker.PendingWrites).ConfigureAwait(false);
+            }
+
             if (routing is not null)
             {
                 // Written out before the entries go, so the next session starts from the destinations this one used.
@@ -2192,7 +2196,7 @@ internal sealed class TunnelRunner(
     {
         if (op == RuntimeSnapshotPipe.OpLent)
         {
-            return await AdoptLentAsync(tunnelName, ct) ? "ok" : "-";
+            return await AdoptLentAsync(tunnelName, ct).ConfigureAwait(false) ? "ok" : "-";
         }
 
         if (op == RuntimeSnapshotPipe.OpPeers)
@@ -2292,7 +2296,7 @@ internal sealed class TunnelRunner(
 
     private async Task<bool> AdoptLentAsync(string name, CancellationToken ct)
     {
-        if (!_duties.HoldsResolver || session.Proxy is not { } proxy)
+        if (session.Proxy is not { } proxy)
         {
             return false;
         }
@@ -2302,16 +2306,23 @@ internal sealed class TunnelRunner(
             var lent = _lent;
             if (lent is not null)
             {
-                await lent.ReloadAsync(ct);
-                proxy.ClearCache();
-                dns.FlushCache();
-                return true;
+                await lent.ReloadAsync(ct).ConfigureAwait(false);
+                proxy.RefreshLentNames();
+            }
+            else
+            {
+                var log = loggerFactory.CreateLogger<FleetLentNames>();
+                lent = new FleetLentNames(store, name, log);
+                await lent.ReloadAsync(ct).ConfigureAwait(false);
+                proxy.SetLentNames(lent.Owner, lent.CarryAsync);
+                _lent = lent;
             }
 
-            lent = new FleetLentNames(store, name, loggerFactory.CreateLogger<FleetLentNames>());
-            await lent.ReloadAsync(ct);
-            proxy.SetLentNames(lent.Owner, lent.CarryAsync);
-            _lent = lent;
+            if (_duties.HoldsResolver)
+            {
+                dns.FlushCache();
+            }
+
             return true;
         }
         catch (Exception ex)
@@ -2338,57 +2349,6 @@ internal sealed class TunnelRunner(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "the new address lifetime could not be applied; the previous one stays in force until reconnect");
-        }
-    }
-
-    // Re-reads this tunnel's share of the active list and decides every destination in use against it; one that
-    // changed side moves at once.
-    private async Task ApplyRulesAsync(RoutingCache routing, string tunnelName, CancellationToken ct)
-    {
-        try
-        {
-            var current = await store.GetActiveRoutingListMaterializationAsync(tunnelName, ct);
-            if (current is null)
-            {
-                return;
-            }
-
-            // Read before the rebuild: these are the destinations a rule by name has to be applied to.
-            var held = routing.Snapshot();
-            var aroundLocal = PrivateNetworks.AroundLocal(current.Routes, routes.LocalSubnets());
-            var edited = await store.GetRoutingListAsync(current.ListId, ct).ConfigureAwait(false);
-            if (edited is not null)
-            {
-                session.SetListName(edited.Name);
-                edited = await AppFinds.ExpandListAsync(store, edited, ct).ConfigureAwait(false);
-            }
-
-            var named = ApplyAppRules(routing, edited, tunnelName);
-            var standing = Restand(routing, tunnelName, edited, aroundLocal.Carried);
-            IReadOnlyList<string> tunneled = standing is { Networks.Count: > 0 } ? [.. aroundLocal.Carried, .. standing.Networks] : aroundLocal.Carried;
-            routing.Stand(aroundLocal.Kept);
-            routing.Rebuild(tunneled, [.. current.DirectRoutes, .. aroundLocal.Kept], current.BlockRoutes);
-            var opened = Opens(tunneled);
-            if (named || opened)
-            {
-                KeepOffTunnel(tunnelName);
-            }
-
-            // The Direct and Block names live in the proxy, outside the tracker: it only runs in split mode,
-            // while these two buckets decide in both.
-            if (session.Proxy is { } proxy && proxy.UpdateBuckets(current.BlockDomains, current.DirectDomains))
-            {
-                dns.FlushCache();
-            }
-
-            session.Tracker?.ApplyList(current with { Routes = aroundLocal.Carried }, Squared(aroundLocal.Carried, standing), ct);
-
-            // Applies the names after the tracker has taken the edited list.
-            ApplyNameRules(routing, held);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "{Tunnel}: the edited rules could not be applied to the running tunnel; it keeps working by the previous ones until reconnect", tunnelName);
         }
     }
 
@@ -2550,14 +2510,13 @@ internal sealed class TunnelRunner(
         return true;
     }
 
-    private StandingRanges? Restand(RoutingCache routing, string tunnelName, RoutingList? list, IReadOnlyList<string> carried)
+    private void Restand(RoutingCache routing, string tunnelName, StandingRanges? standing)
     {
-        if (_standingBasis is not { } basis)
+        if (_standingBasis is not { } basis || standing is null)
         {
-            return null;
+            return;
         }
 
-        var standing = StandingRanges.Of(carried, list?.Rules ?? [], basis.Split, basis.InboundRoutes.Count > 0, basis.OwnNetworks, basis.Infrastructure);
         routing.Pin([.. basis.Pinned, .. standing.Return]);
         if (basis.InboundRoutes.Count > 0 && !new HashSet<string>(_standing.Return, StringComparer.Ordinal).SetEquals(standing.Return))
         {
@@ -2565,7 +2524,6 @@ internal sealed class TunnelRunner(
         }
 
         _standing = standing;
-        return standing;
     }
 
     // The ranges the tracker squares the adapter with: in split what the list keeps standing, in a full tunnel every carried range outside the infrastructure.

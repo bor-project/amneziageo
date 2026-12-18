@@ -89,6 +89,31 @@ public sealed class NameRules
         return null;
     }
 
+    /// <summary>
+    /// Compares the best matches from two sets of rules.
+    /// </summary>
+    public static bool Wins(NameMatch candidate, NameMatch current)
+    {
+        var next = Specificity(candidate);
+        var held = Specificity(current);
+        return next.CompareTo(held) > 0;
+    }
+
+    private static (int Kind, int Length, int Action) Specificity(NameMatch match)
+    {
+        var kind = match.Kind switch
+        {
+            GeoDomainKind.Domain when match.Named => 5,
+            GeoDomainKind.Full => 4,
+            GeoDomainKind.Domain => 3,
+            GeoDomainKind.Plain => 2,
+            _ => 1,
+        };
+        var length = match.Kind is GeoDomainKind.Domain or GeoDomainKind.Plain ? match.Value.Length : 0;
+        var action = Rank(match.Verdict);
+        return (kind, length, action);
+    }
+
     // The longest suffix of the host a rule holds, the host itself first.
     private static NameMatch? Suffix(Dictionary<string, RouteVerdict> suffixes, string host)
     {

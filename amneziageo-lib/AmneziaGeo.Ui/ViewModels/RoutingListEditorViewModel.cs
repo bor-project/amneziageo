@@ -1258,6 +1258,11 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
         GeoSuggestions = filtered;
     }
 
+    protected virtual IpcCommand SaveCommand(IReadOnlyList<string> args)
+    {
+        return new IpcCommand(IpcContract.OpSaveRoutingList, args);
+    }
+
     /// <summary>
     /// Saves the list (insert or update) through the agent.
     /// </summary>
@@ -1285,7 +1290,8 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
             args.AddRange(ProxyRules.Select(r => $"proxy|{r}"));
             args.AddRange(DirectRules.Select(r => $"direct|{r}"));
             args.AddRange(BlockRules.Select(r => $"block|{r}"));
-            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpSaveRoutingList, args));
+            var command = SaveCommand(args);
+            var ack = await _connection.SendCommandAsync(command);
             if (ack.Ok && long.TryParse(ack.Message, NumberStyles.Integer, CultureInfo.InvariantCulture, out var resultId))
             {
                 _id = resultId;

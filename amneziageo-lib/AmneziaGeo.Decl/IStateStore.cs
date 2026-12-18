@@ -204,6 +204,14 @@ public interface IStateStore
     Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default);
 
     /// <summary>
+    /// Returns saved answers for one routing list.
+    /// </summary>
+    Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
+        string tunnel,
+        long listId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Removes all saved domain resolutions for a tunnel.
     /// </summary>
     Task RemoveDomainResolutionsAsync(string tunnel, CancellationToken ct = default);

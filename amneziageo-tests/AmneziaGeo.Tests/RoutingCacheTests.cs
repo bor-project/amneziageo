@@ -50,6 +50,25 @@ public sealed class RoutingCacheTests
     }
 
     [Fact]
+    public void TransferringKnownAnswersPreservesIdleTimeAndNewerContacts()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true, proxy: [YandexRange]);
+        var address = IPAddress.Parse(YandexAddress);
+        var previous = Environment.TickCount64 - 15000;
+        cache.Adopt([address], previous);
+        var restored = cache.LastContact([YandexAddress]);
+        Assert.Equal(previous, restored);
+
+        cache.Adopt([address]);
+        var recent = cache.LastContact([YandexAddress]);
+        cache.Adopt([address], previous);
+        var after = cache.LastContact([YandexAddress]);
+        Assert.True(recent > previous);
+        Assert.Equal(recent, after);
+    }
+
+    [Fact]
     public void DirectApplication_BypassesAnAdoptedProxyDestination()
     {
         var applier = new FakeApplier { Generation = 1 };
@@ -1286,6 +1305,75 @@ public sealed class RoutingCacheTests
 
         var held = Assert.Single(cache.Snapshot());
         Assert.Equal(RouteVerdict.Block, held.Verdict);
+    }
+
+    [Fact]
+    public void ClassifyRanges_IgnoresAnOlderNameVerdict()
+    {
+        var address = IPAddress.Parse(YandexAddress);
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true, proxy: [YandexRange]);
+        cache.Note(address, RouteVerdict.Direct);
+
+        var current = cache.ClassifyRanges(address);
+        var held = cache.Classify(address);
+        var v6 = cache.ClassifyRanges(IPAddress.IPv6Loopback);
+
+        Assert.Equal(RouteVerdict.Proxy, current);
+        Assert.Equal(RouteVerdict.Direct, held);
+        Assert.Equal(RouteVerdict.None, v6);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Restore_AnExplicitHostTakesPrecedenceOverAnOldBypass(bool withPrefix)
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var host = withPrefix ? YandexAddress + "/32" : YandexAddress;
+        var cache = Cache(applier, true, proxy: [host, YandexRange], hot: 8);
+        var row = new RememberedRoute(YandexAddress, nameof(RouteVerdict.Direct), true, false, DateTimeOffset.UtcNow);
+
+        cache.Restore([row]);
+
+        var entries = cache.Snapshot();
+        var held = Assert.Single(entries);
+        Assert.False(held.ByName);
+        Assert.Equal(RouteVerdict.Proxy, held.Verdict);
+        Assert.Equal(RoutePlan.Tunnel, held.Plan);
+    }
+
+    [Fact]
+    public void Restore_CurrentHostBlockTakesPrecedenceOverAnOldTunnel()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var host = YandexAddress + "/32";
+        var cache = Cache(applier, true, block: [host], hot: 8);
+        var row = new RememberedRoute(YandexAddress, nameof(RouteVerdict.Proxy), true, false, DateTimeOffset.UtcNow);
+
+        cache.Restore([row]);
+
+        var entries = cache.Snapshot();
+        var held = Assert.Single(entries);
+        Assert.False(held.ByName);
+        Assert.Equal(RouteVerdict.Block, held.Verdict);
+        Assert.Equal(RoutePlan.Drop, held.Plan);
+    }
+
+    [Fact]
+    public void Restore_AnUnrelatedHostKeepsTheNameVerdictOverAWideRange()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true, proxy: ["77.88.55.243/32", YandexRange], hot: 8);
+        var row = new RememberedRoute(YandexAddress, nameof(RouteVerdict.Direct), true, false, DateTimeOffset.UtcNow);
+
+        cache.Restore([row]);
+
+        var entries = cache.Snapshot();
+        var held = Assert.Single(entries);
+        Assert.True(held.ByName);
+        Assert.Equal(RouteVerdict.Direct, held.Verdict);
+        Assert.Equal(RoutePlan.Permit, held.Plan);
     }
 
     [Fact]

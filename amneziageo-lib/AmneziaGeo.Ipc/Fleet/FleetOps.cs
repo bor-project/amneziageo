@@ -44,4 +44,6 @@ public static class FleetOps
     /// where it goes while that one is down.
     /// </summary>
     public const string SetTarget = "fleet-set-target";
+
+    public const string SaveRules = "fleet-save-rules";
 }

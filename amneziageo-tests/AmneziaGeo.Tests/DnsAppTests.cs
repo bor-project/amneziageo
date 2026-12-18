@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
+using AmneziaGeo.Windows.App.Fleet;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -103,7 +104,7 @@ public sealed class DnsAppTests
         var tracker = new AppDnsTracker(new AppMatcher([rule], NullLogger<AppMatcher>.Instance), NullLogger<AppDnsTracker>.Instance);
         var proxy = new DnsProxy([], [], Nowhere, Nowhere, null, [], true, [], [], null, NullLogger<DnsProxy>.Instance, stripV6: false, appDns: tracker, listen: false, dnsTransport: DnsTransports.Plain);
         var lent = new Lent();
-        proxy.SetLentNames(name => name.EndsWith("lent.example", StringComparison.Ordinal) ? "second" : null, lent.CarryAsync);
+        proxy.SetLentNames((name, local) => name.EndsWith("lent.example", StringComparison.Ordinal) ? new FleetNameMatch(null, "second") : new FleetNameMatch(local, null), lent.CarryAsync);
         return (proxy, tracker, lent);
     }
 

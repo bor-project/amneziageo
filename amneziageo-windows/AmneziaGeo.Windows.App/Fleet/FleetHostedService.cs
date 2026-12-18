@@ -24,6 +24,9 @@ internal sealed class FleetHostedService(
     ILogger<FleetHostedService> logger) : BackgroundService
 {
     private readonly Dictionary<string, FleetMember> _members = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _changedApps = new(StringComparer.Ordinal);
+    private HashSet<string> _appliedMembers = new(StringComparer.Ordinal);
+    private bool _retryRules;
 
     // The tunnels carrying nothing addressed to them at the last look.
     private IReadOnlySet<string> _fallen = new HashSet<string>(StringComparer.Ordinal);
@@ -63,11 +66,21 @@ internal sealed class FleetHostedService(
             using (var change = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, fleet.ChangeToken, selected.ChangeToken))
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(change.Token, live.ChangeToken))
             {
-                await SyncAsync(stoppingToken, change.Token);
-                live.Turned();
+                await SyncAsync(stoppingToken, change.Token).ConfigureAwait(false);
                 Mirror();
-                await PersistAsync(stoppingToken);
-                await IdleAsync(idle.Token);
+                await PersistAsync(stoppingToken).ConfigureAwait(false);
+                if (!_retryRules && !change.IsCancellationRequested)
+                {
+                    live.Turned();
+                }
+
+                if (_retryRules)
+                {
+                    var retry = TimeSpan.FromSeconds(2);
+                    idle.CancelAfter(retry);
+                }
+
+                await IdleAsync(idle.Token).ConfigureAwait(false);
             }
         }
 
@@ -221,6 +234,16 @@ internal sealed class FleetHostedService(
         }
         else
         {
+            if (leaving.Count > 0)
+            {
+                var remaining = Receivers(wanted);
+                if (remaining.Length > 0 && !await ReaddressAsync(remaining, ct, change).ConfigureAwait(false))
+                {
+                    _retryRules = true;
+                    return;
+                }
+            }
+
             foreach (var name in leaving)
             {
                 await StopAsync(name);
@@ -278,19 +301,18 @@ internal sealed class FleetHostedService(
             await SettleAsync(name, change);
         }
 
-        var readdressed = false;
-        foreach (var member in _members.Values.ToArray())
+        _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
+        var receivers = Receivers(wanted);
+        var recipients = receivers.Select(member => member.Name);
+        var readdressed = _retryRules || moved || redialled.Count > 0
+            || !_appliedMembers.SetEquals(recipients)
+            || receivers.Any(member => fleet.StampOf(member.Name) != member.Stamp);
+        if (readdressed)
         {
-            if (redialled.Contains(member.Name, StringComparer.Ordinal))
+            _retryRules = !await ReaddressAsync(receivers, ct, change).ConfigureAwait(false);
+            if (_retryRules)
             {
-                continue;
-            }
-
-            var stamp = fleet.StampOf(member.Name);
-            if (stamp != member.Stamp)
-            {
-                await ReaddressAsync(member, stamp, ct);
-                readdressed = true;
+                return;
             }
         }
 
@@ -351,65 +373,114 @@ internal sealed class FleetHostedService(
     private async Task SquarePeersAsync(CancellationToken ct)
     {
         var standing = _members.Keys.ToArray();
-        foreach (var name in standing)
-        {
-            var peers = string.Join('\n', fleet.Standing(name).Where(peer => !string.Equals(peer, name, StringComparison.Ordinal)));
-            await store.SetSettingAsync(TunnelPaths.PeersKey(name), peers, ct);
-        }
-
+        await WritePeersAsync(standing, ct).ConfigureAwait(false);
         foreach (var name in standing)
         {
             _ = Task.Run(() => RuntimeSnapshotPipe.Send(name, RuntimeSnapshotPipe.OpPeers, logger), CancellationToken.None);
         }
     }
 
-    // Cuts a running tunnel's share of the rules afresh and hands it over. An app rule is matched by a matcher
-    // built at bring-up, so a share that gains or loses one is dialled again.
-    private async Task ReaddressAsync(FleetMember member, long stamp, CancellationToken ct)
+    private async Task WritePeersAsync(IReadOnlyList<string> standing, CancellationToken ct)
+    {
+        foreach (var name in standing)
+        {
+            var others = standing.Where(peer => !string.Equals(peer, name, StringComparison.Ordinal));
+            var peers = string.Join('\n', others);
+            var key = TunnelPaths.PeersKey(name);
+            await store.SetSettingAsync(key, peers, ct).ConfigureAwait(false);
+        }
+    }
+
+    private FleetMember[] Receivers(IReadOnlyList<string> wanted)
+    {
+        return _members.Values.Where(member => member.Control.Connected && wanted.Contains(member.Name)).ToArray();
+    }
+
+    private async Task<bool> ReaddressAsync(
+        FleetMember[] receivers,
+        CancellationToken ct,
+        CancellationToken change)
     {
         try
         {
-            var before = await AppsOfAsync(member.Name, ct);
-            var stood = await RangesOfAsync(member.Name, ct);
-            await RoutingProjection.ProjectAsync(store, geo, fleet, member.Name, logger, ct);
-            if (!(await AppsOfAsync(member.Name, ct)).SetEquals(before))
+            var names = receivers.Select(member => member.Name).ToArray();
+            var stamps = names.ToDictionary(name => name, fleet.StampOf, StringComparer.Ordinal);
+            var active = live.ChangeToken;
+            foreach (var name in names)
             {
-                logger.LogInformation("{Name}: the app rules addressed to it changed, so it is connected again to take them up", member.Name);
-                await StopAsync(member.Name);
-                Start(member.Name, ct);
-                return;
+                var before = await AppsOfAsync(name, ct).ConfigureAwait(false);
+                await RoutingProjection.ProjectAsync(store, geo, fleet, name, logger, ct).ConfigureAwait(false);
+                var after = await AppsOfAsync(name, ct).ConfigureAwait(false);
+                if (!before.SetEquals(after))
+                {
+                    _changedApps.Add(name);
+                }
             }
 
-            // A range a rule names outright stands on the adapter from bring-up, so a share that gains or loses one
-            // is dialled again.
-            if (!(await RangesOfAsync(member.Name, ct)).SetEquals(stood))
+            await WritePeersAsync(names, ct).ConfigureAwait(false);
+            using var batch = CancellationTokenSource.CreateLinkedTokenSource(change, active);
+            var ready = await HandoffAsync(names, SendAsync, batch.Token).ConfigureAwait(false);
+            if (!ready)
             {
-                logger.LogInformation("{Name}: the address ranges addressed to it changed, so it is connected again to take them up", member.Name);
-                await StopAsync(member.Name);
-                Start(member.Name, ct);
-                return;
+                return false;
             }
 
-            if (await Task.Run(() => RuntimeSnapshotPipe.Send(member.Name, RuntimeSnapshotPipe.OpRules, logger), ct) is null)
+            _appliedMembers = names.ToHashSet(StringComparer.Ordinal);
+            foreach (var member in receivers)
             {
-                logger.LogInformation("{Name}: the readdressed rules did not reach it, so it is connected again to take them up", member.Name);
-                await StopAsync(member.Name);
-                Start(member.Name, ct);
-                return;
+                var name = member.Name;
+                if (_changedApps.Remove(name))
+                {
+                    await StopAsync(name).ConfigureAwait(false);
+                    Start(name, ct);
+                    await SettleAsync(name, change).ConfigureAwait(false);
+                    continue;
+                }
+
+                member.Took(stamps[name]);
             }
 
-            member.Took(stamp);
-            logger.LogInformation("{Name}: the rules addressed to it changed and it took them up without reconnecting", member.Name);
+            return true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || change.IsCancellationRequested)
         {
+            return false;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "{Name}: the readdressed rules could not be handed over, so it is connected again to take them up", member.Name);
-            await StopAsync(member.Name);
-            Start(member.Name, ct);
+            logger.LogWarning(ex, "Unable to apply the routing list to the running tunnels. Retrying.");
+            return false;
         }
+
+        async Task<string?> SendAsync(string name, string operation)
+        {
+            var response = await Task.Run(() => RuntimeSnapshotPipe.Send(name, operation, logger), ct).ConfigureAwait(false);
+            if (response != "ok")
+            {
+                logger.LogWarning("{Name}: operation {Operation} was not acknowledged. Retrying.", name, operation);
+            }
+
+            return response;
+        }
+    }
+
+    internal static async Task<bool> HandoffAsync(
+        IReadOnlyList<string> names,
+        Func<string, string, Task<string?>> send,
+        CancellationToken change)
+    {
+        foreach (var operation in new[] { RuntimeSnapshotPipe.OpPrepareRules, RuntimeSnapshotPipe.OpRules })
+        {
+            foreach (var name in names)
+            {
+                if (change.IsCancellationRequested || await send(name, operation).ConfigureAwait(false) != "ok")
+                {
+                    return false;
+                }
+            }
+        }
+
+        return !change.IsCancellationRequested;
     }
 
     // The applications the tunnel's share names.
@@ -417,21 +488,6 @@ internal sealed class FleetHostedService(
     {
         var projected = await store.GetActiveTunnelGeoAsync(name, ct);
         return projected is null ? [] : new HashSet<string>(projected.Apps, StringComparer.OrdinalIgnoreCase);
-    }
-
-    // The address ranges the tunnel's share names outright.
-    private async Task<HashSet<string>> RangesOfAsync(string name, CancellationToken ct)
-    {
-        var projected = await store.GetActiveTunnelGeoAsync(name, ct);
-        if (projected is null)
-        {
-            return [];
-        }
-
-        var listId = await store.GetActiveRoutingListIdAsync(name, ct);
-        var list = listId is null ? null : await store.GetRoutingListAsync(listId.Value, ct);
-        var named = GeoMaterializer.NamedRanges(list?.Rules ?? projected.Rules, RouteRole.Proxy, projected.Routes);
-        return new HashSet<string>(named, StringComparer.Ordinal);
     }
 
     // The mode's own state is written once a request has moved the set: a start that did not raise what it

@@ -199,11 +199,7 @@ internal sealed class TlsPanel : IDisposable
         var one = new byte[1];
         while (!header.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
         {
-            if (stream.Read(one, 0, 1) == 0)
-            {
-                return;
-            }
-
+            stream.ReadExactly(one);
             header.Append((char)one[0]);
         }
 

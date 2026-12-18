@@ -175,15 +175,10 @@ public sealed partial class SubscriptionRefresher
         {
             var held = await store.GetSettingAsync(source.Key, ct).ConfigureAwait(false);
             var budget = (_fetchTimeout - Stopwatch.GetElapsedTime(started)) / (sources.Count - changes.Count);
-            var (update, unreachable) = await ReadPublicAsync(source, held, subscription, budget, ct).ConfigureAwait(false);
-            if (unreachable)
-            {
-                return null;
-            }
-
+            var (update, failure) = await ReadPublicAsync(source, held, subscription, budget, ct).ConfigureAwait(false);
             if (update is null)
             {
-                return NeedOriginal();
+                return failure is null ? null : new(0, 0, 0, [], failure);
             }
 
             if (expectedRevision is not null && (ConfigurationRevision.Of(update.Text) != expectedRevision
@@ -280,8 +275,12 @@ public sealed partial class SubscriptionRefresher
             one.Name == subscription.Name && one.Url == subscription.Url && one.Pin == subscription.Pin && one.Fault.Length == 0);
     }
 
-    private async Task<(MirrorUpdate? Update, bool Unreachable)> ReadPublicAsync(
-        PublicSource source, string? held, Subscription? subscription, TimeSpan budget, CancellationToken ct)
+    private async Task<(MirrorUpdate? Update, string? Failure)> ReadPublicAsync(
+        PublicSource source,
+        string? held,
+        Subscription? subscription,
+        TimeSpan budget,
+        CancellationToken ct)
     {
         var nodes = source.Nodes;
         var saved = held?.Split(':', 2);
@@ -289,6 +288,7 @@ public sealed partial class SubscriptionRefresher
         var entries = source.Mirrors;
         var started = Stopwatch.GetTimestamp();
         var unreachable = false;
+        var tlsError = default(string);
         var newest = default(MirrorUpdate);
         var digests = new Dictionary<long, string>();
         if (saved is [_, var digest])
@@ -306,7 +306,7 @@ public sealed partial class SubscriptionRefresher
                 || latest.Issuer != nodes.Issuer || offer.Subscription()?.Url != subscription?.Url
                 || offer.Subscription() is { Fault.Length: > 0 } || !await StillBoundAsync(subscription, source.Member, ct).ConfigureAwait(false))
             {
-                return (null, false);
+                return (null, NeedsOriginal);
             }
 
             var remaining = budget - Stopwatch.GetElapsedTime(started);
@@ -337,7 +337,7 @@ public sealed partial class SubscriptionRefresher
 
                 if (digests.TryGetValue(update.Revision, out var known) && known != update.Digest)
                 {
-                    return (null, false);
+                    return (null, NeedsOriginal);
                 }
 
                 digests[update.Revision] = update.Digest;
@@ -350,7 +350,14 @@ public sealed partial class SubscriptionRefresher
                 || ex is OperationCanceledException && !ct.IsCancellationRequested)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
-                unreachable |= Offline(ex) || ex is IOException or OperationCanceledException;
+                if (Offline(ex) || ex is IOException or OperationCanceledException)
+                {
+                    unreachable = true;
+                }
+                else
+                {
+                    tlsError ??= SubscriptionTls.Message(ex, address.AbsoluteUri);
+                }
             }
             catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException)
             {
@@ -359,7 +366,8 @@ public sealed partial class SubscriptionRefresher
         }
 
         ct.ThrowIfCancellationRequested();
-        return (newest, newest is null && unreachable);
+        var failure = tlsError ?? (unreachable ? null : NeedsOriginal);
+        return (newest, newest is null ? failure : null);
     }
 
     private static List<(LinkedAccess Entry, Uri Address)> AuthorizedMirrors(LinkedNodes nodes, JsonElement raw, bool standalone)

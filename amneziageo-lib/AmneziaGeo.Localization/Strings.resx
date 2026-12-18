@@ -3289,6 +3289,39 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
     <value>Default lists restored</value>
   </data>
+  <data name="Agent_SubscriptionTlsName" xml:space="preserve">
+    <value>The certificate does not match {0}. Check the address and port in the subscription link.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsExpired" xml:space="preserve">
+    <value>A certificate for {0} has expired. Check your device’s date and time. If they are correct, ask the administrator to renew the certificate.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsFuture" xml:space="preserve">
+    <value>A certificate for {0} is not valid yet. Check your device’s date and time. If they are correct, contact the administrator.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsUntrusted" xml:space="preserve">
+    <value>Your device does not trust the root certificate for {0}. Check the subscription link and contact the administrator.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsIncomplete" xml:space="preserve">
+    <value>The certificate chain for {0} could not be built to a trusted root. Ask the administrator to check the chain on the server.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakKey" xml:space="preserve">
+    <value>A certificate for {0} uses a weak key. Ask the administrator to replace the certificate.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakSignature" xml:space="preserve">
+    <value>A certificate for {0} uses a weak signature algorithm. Ask the administrator to replace the certificate.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsRevoked" xml:space="preserve">
+    <value>A certificate for {0} was revoked. Ask the administrator to replace the certificate.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsChain" xml:space="preserve">
+    <value>Certificate chain validation failed for {0}. Ask the administrator to check the server certificates.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsMissing" xml:space="preserve">
+    <value>The server at {0} did not provide a certificate. Check the subscription link and contact the administrator.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsHandshake" xml:space="preserve">
+    <value>A secure connection to {0} could not be established. Check the subscription address and port. If they are correct, ask the administrator to check the TLS settings.</value>
+  </data>
   <data name="Agent_SubscriptionConnectionInterrupted" xml:space="preserve">
     <value>The connection closed before the subscription could be updated. Check your internet connection and try again.</value>
   </data>

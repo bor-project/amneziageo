@@ -53,10 +53,13 @@ internal partial class ConfigViewModel
         ConfigurationUpdateError = string.Empty;
         try
         {
-            var ack = await Ask(new IpcCommand(IpcContract.OpApplyConfigUpdate, [name, revision, baseRevision]));
+            var command = new IpcCommand(IpcContract.OpApplyConfigUpdate, [name, revision, baseRevision]);
+            var ack = await Ask(command, raw: true);
             if (ack is not { Ok: true })
             {
-                ConfigurationUpdateError = Loc.Instance.Get("Main_ConfigurationUpdateFailed");
+                ConfigurationUpdateError = IpcMessage.TryParse(ack?.Message, out var key, out var args)
+                    && key.StartsWith("Agent_SubscriptionTls", StringComparison.Ordinal)
+                    ? Loc.Instance.Get(key, args) : Loc.Instance.Get("Main_ConfigurationUpdateFailed");
             }
             else
             {

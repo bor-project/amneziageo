@@ -3289,6 +3289,39 @@
   <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
     <value>Списки по умолчанию восстановлены</value>
   </data>
+  <data name="Agent_SubscriptionTlsName" xml:space="preserve">
+    <value>Сертификат не подходит для {0}. Проверьте адрес и порт в ссылке на подписку.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsExpired" xml:space="preserve">
+    <value>Срок действия сертификата для {0} истёк. Проверьте дату и время на устройстве. Если они верны, попросите администратора обновить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsFuture" xml:space="preserve">
+    <value>Сертификат для {0} ещё не действует. Проверьте дату и время на устройстве. Если они верны, обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsUntrusted" xml:space="preserve">
+    <value>Устройство не доверяет корневому сертификату для {0}. Проверьте ссылку на подписку и обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsIncomplete" xml:space="preserve">
+    <value>Не удалось проверить цепочку сертификатов для {0} до доверенного корня. Попросите администратора проверить цепочку на сервере.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakKey" xml:space="preserve">
+    <value>У сертификата для {0} слабый ключ. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakSignature" xml:space="preserve">
+    <value>Сертификат для {0} подписан устаревшим алгоритмом. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsRevoked" xml:space="preserve">
+    <value>Сертификат для {0} отозван. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsChain" xml:space="preserve">
+    <value>Цепочка сертификатов для {0} не прошла проверку. Попросите администратора проверить сертификаты сервера.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsMissing" xml:space="preserve">
+    <value>Сервер {0} не предоставил сертификат. Проверьте ссылку на подписку и обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsHandshake" xml:space="preserve">
+    <value>Не удалось установить защищённое соединение с {0}. Проверьте адрес и порт подписки. Если они верны, попросите администратора проверить настройки TLS.</value>
+  </data>
   <data name="Agent_SubscriptionConnectionInterrupted" xml:space="preserve">
     <value>Соединение прервалось. Подписка не обновлена. Проверьте подключение к интернету и повторите попытку.</value>
   </data>

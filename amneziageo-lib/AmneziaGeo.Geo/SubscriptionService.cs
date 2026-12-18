@@ -69,7 +69,8 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         if (!result.Ok)
         {
             await store.RemoveSubscriptionAsync(name, ct).ConfigureAwait(false);
-            var refusal = result.Error == SubscriptionRefresher.NeedsOriginal ? Failure(result.Error) : result.Foreign
+            var failure = Failure(result.Error);
+            var refusal = IpcMessage.TryParse(failure, out _, out _) ? failure : result.Foreign
                 ? IpcMessage.Key("Agent_SubscriptionForeign", name)
                 : IpcMessage.Key("Agent_SubscriptionFailed", name, result.Error);
             return SubscriptionOutcome.Of(new IpcAck(false, refusal)) with { Name = name, Foreign = result.Foreign };

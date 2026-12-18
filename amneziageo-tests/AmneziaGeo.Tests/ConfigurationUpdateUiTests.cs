@@ -1,5 +1,6 @@
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 using Xunit;
@@ -41,6 +42,29 @@ public sealed class ConfigurationUpdateUiTests
         window.Sheet.Close();
         window.OfferConfigurationUpdates(Entries("third"));
         Assert.True(window.Sheet.IsOpen);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmedUpdateOnlyDisplaysLocalizedTlsDetails(bool tls)
+    {
+        const string endpoint = "vpn.example:9443";
+        const string key = "Agent_SubscriptionTlsExpired";
+        var message = tls ? IpcMessage.Key(key, endpoint) : "private transport details";
+        var response = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var failure = new IpcAck(false, message);
+        response.SetResult(failure);
+        var link = new Link { ApplyResponse = response };
+        var preferences = new UiPreferences(false);
+        var window = new MainWindowViewModel(link, preferences);
+        var entries = Entries("second");
+        window.Config.Apply(entries);
+
+        await window.Config.ApplyConfigurationUpdateAsync("phone", "second", "first").ConfigureAwait(false);
+
+        var expected = tls ? Loc.Instance.Get(key, endpoint) : Loc.Instance.Get("Main_ConfigurationUpdateFailed");
+        Assert.Equal(expected, window.Config.ConfigurationUpdateError);
     }
 
     [Fact]

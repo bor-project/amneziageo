@@ -109,7 +109,8 @@ public sealed partial class SubscriptionRefreshTests
 
         var result = await reader.RefreshAsync(Fresh(), ct).ConfigureAwait(false);
 
-        Assert.Equal("the certificate of the server is not trusted by this device", result.Error);
+        var endpoint = "example.net:9080";
+        AssertTrustFailure(result.Error, endpoint);
         Assert.Equal(Publisher.Text("one"), _library.Text("one"));
         Assert.Equal(0, origin.Served);
     }

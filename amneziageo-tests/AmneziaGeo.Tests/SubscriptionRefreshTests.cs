@@ -285,7 +285,8 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
 
         var result = await refresher.RefreshAsync(Fresh() with { Url = panel.Url("/sub/abc") }, default);
 
-        Assert.Equal("the certificate of the server is not trusted by this device", result.Error);
+        var endpoint = $"localhost:{panel.Port}";
+        AssertTrustFailure(result.Error, endpoint);
         Assert.Equal(result.Error, (await Stored()).LastError);
         Assert.Empty(_library.Names);
     }

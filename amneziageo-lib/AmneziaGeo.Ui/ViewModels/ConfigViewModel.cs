@@ -1255,11 +1255,13 @@ internal partial class ConfigViewModel : ViewModelBase
     }
 
     // Команда агенту; оборванная труба - не повод ронять экран, ответа просто нет.
-    private async Task<IpcAck?> Ask(IpcCommand command)
+    private async Task<IpcAck?> Ask(IpcCommand command, bool raw = false)
     {
         try
         {
-            return await _connection.SendCommandAsync(command);
+            return raw
+                ? await _connection.SendCommandRawAsync(command).ConfigureAwait(false)
+                : await _connection.SendCommandAsync(command).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {

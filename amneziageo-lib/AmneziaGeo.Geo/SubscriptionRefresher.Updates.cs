@@ -153,7 +153,7 @@ public sealed partial class SubscriptionRefresher
                 return fallback;
             }
 
-            var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex);
+            var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex, subscription.Url);
             await CheckFailedAsync(name, reason, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten, reason);
         }
@@ -216,7 +216,7 @@ public sealed partial class SubscriptionRefresher
                 return fallback;
             }
 
-            var reason = Reason(ex);
+            var reason = Reason(ex, subscription.Url);
             await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
             return new(0, 0, 0, [], reason);
         }
@@ -259,7 +259,7 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
-            return new(0, 0, dropped.Count, [], Reason(ex)) { Dropped = dropped };
+            return new(0, 0, dropped.Count, [], ex.Message) { Dropped = dropped };
         }
     }
 
@@ -299,7 +299,7 @@ public sealed partial class SubscriptionRefresher
             if (current is null || ConfigurationRevision.Of(current) != pending.BaseRevision)
             {
                 var checkedUpdate = await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
-                return checkedUpdate with { Error = "configuration-update-stale" };
+                return checkedUpdate.Ok ? checkedUpdate with { Error = "configuration-update-stale" } : checkedUpdate;
             }
             var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
@@ -347,7 +347,9 @@ public sealed partial class SubscriptionRefresher
                 return fallback;
             }
 
-            return new(0, 0, 0, [], Reason(ex));
+            var reason = Reason(ex, subscription.Url);
+            await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
+            return new(0, 0, 0, [], reason);
         }
     }
     private async Task CheckedAsync(Subscription subscription, SubscriptionSnapshot fetched, bool synchronized, CancellationToken ct)

@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
-using System.Security.Authentication;
 
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
@@ -227,7 +226,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                 }
             }
 
-            var reason = Reason(ex);
+            var reason = Reason(ex, subscription.Url);
             var held = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription.Name);
             if (held is not null && (held.Url != subscription.Url || held.Pin != subscription.Pin || held.Fault.Length > 0))
             {
@@ -357,13 +356,15 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     }
 
     // Почему подписка не прочитана, словами для её строки.
-    private static string Reason(Exception ex) => ex switch
+    private static string Reason(Exception ex, string url)
     {
-        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } when Offline(ex) =>
-            SubscriptionEntry.ConnectionInterrupted,
-        HttpRequestException { InnerException: AuthenticationException } => "the certificate of the server is not trusted by this device",
-        _ => ex.Message,
-    };
+        if (ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } && Offline(ex))
+        {
+            return SubscriptionEntry.ConnectionInterrupted;
+        }
+
+        return SubscriptionTls.Message(ex, url) ?? ex.Message;
+    }
 
     private static string? Header(HttpResponseMessage response, string name)
     {

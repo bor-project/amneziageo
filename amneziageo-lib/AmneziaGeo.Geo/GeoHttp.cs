@@ -108,7 +108,7 @@ public sealed class GeoHttp(
 
     internal Task<HttpResponseMessage> ReadSubscriptionAsync(HttpRequestMessage request, string pin, CancellationToken ct)
     {
-        var client = SubscriptionTransport ?? _proven.GetOrAdd("subscription:" + pin, _ => CreateProven(pin, redirects: false));
+        var client = SubscriptionTransport ?? _proven.GetOrAdd("subscription:" + pin, _ => CreateSubscriptionClient(pin));
         return client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 
@@ -117,7 +117,7 @@ public sealed class GeoHttp(
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
         request.Content = new ByteArrayContent(pass);
         request.Content.Headers.ContentType = new("application/json");
-        var client = _proven.GetOrAdd("linked-profiles", _ => CreateProven(string.Empty, redirects: false));
+        var client = _proven.GetOrAdd("linked-profiles", _ => CreateSubscriptionClient(string.Empty));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         await response.Content.LoadIntoBufferAsync(160 * 1024, ct).ConfigureAwait(false);
@@ -136,7 +136,30 @@ public sealed class GeoHttp(
 
     // Takes a certificate the machine proves, one that chains to a root the client carries, or the one whose SHA-256
     // the server of the config named.
-    private HttpClient CreateProven(string pin, bool redirects = true)
+    private HttpClient CreateProven(string pin)
+    {
+        var handler = CreateHandler(redirects: true);
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
+            errors == SslPolicyErrors.None
+            || (pin.Length > 0 && certificate is not null && Pinned(certificate, pin))
+            || CarriedRoots.Prove(certificate, chain, errors, _roots);
+
+        return new HttpClient(handler);
+    }
+
+    private HttpClient CreateSubscriptionClient(string pin)
+    {
+        var handler = CreateHandler(redirects: false);
+        handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+        {
+            var host = (sender as SslStream)?.TargetHostName;
+            var pinned = pin.Length > 0 && certificate is not null && Pinned(certificate, pin);
+            return SubscriptionTls.Validate(host, certificate, chain, errors, pinned, _roots);
+        };
+        return new HttpClient(handler);
+    }
+
+    private SocketsHttpHandler CreateHandler(bool redirects)
     {
         var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = redirects, UseCookies = redirects };
         if (_connect is not null)
@@ -144,12 +167,7 @@ public sealed class GeoHttp(
             handler.ConnectCallback = _connect;
         }
 
-        handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, chain, errors) =>
-            errors == SslPolicyErrors.None
-            || (pin.Length > 0 && certificate is not null && Pinned(certificate, pin))
-            || CarriedRoots.Prove(certificate, chain, errors, _roots);
-
-        return new HttpClient(handler);
+        return handler;
     }
 
     private static bool Pinned(X509Certificate certificate, string pin)

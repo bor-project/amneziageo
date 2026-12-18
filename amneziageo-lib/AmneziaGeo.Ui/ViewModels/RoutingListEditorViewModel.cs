@@ -973,12 +973,24 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
     /// <summary>
     /// Names where applications are added in this mode, shown in the buckets that take none.
     /// </summary>
-    public string AppBucketsHint => Loc.Instance.Get((OperatingSystem.IsAndroid(), GlobalProxyActive) switch
+    public string AppBucketsHint
     {
-        (_, true) => "Main_AppOnlyDirectHint",
-        (true, false) => "Main_AppProxyDirectHint",
-        _ => "Main_AppOnlyProxyHint",
-    });
+        get
+        {
+            if (OperatingSystem.IsWindows() && GlobalProxyActive)
+            {
+                return Loc.Instance.Get("Main_AppDirectBlockHint", DirectTabText, BlockTabText);
+            }
+
+            var key = (OperatingSystem.IsAndroid(), GlobalProxyActive) switch
+            {
+                (_, true) => "Main_AppOnlyDirectHint",
+                (true, false) => "Main_AppProxyDirectHint",
+                _ => "Main_AppOnlyProxyHint",
+            };
+            return Loc.Instance.Get(key);
+        }
+    }
 
     /// <summary>
     /// Whether the search field carries a magnifier beside the hint.

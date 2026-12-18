@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Windows.App;
 
 using Xunit;
 
@@ -406,6 +407,29 @@ public sealed class TargetCheckTests
 
         Assert.Equal(TargetVerdicts.Direct, report.VerdictKey);
         Assert.Equal("app:path=/opt/bank/bank", report.VerdictArgs[0]);
+    }
+
+    [Theory]
+    [InlineData(true, RouteRole.Direct, TargetVerdicts.Direct)]
+    [InlineData(false, RouteRole.Direct, TargetVerdicts.Direct)]
+    [InlineData(true, RouteRole.Block, TargetVerdicts.Blocked)]
+    [InlineData(false, RouteRole.Block, TargetVerdicts.Blocked)]
+    public async Task WindowsChecksHonorApplicationRulesInBothModes(
+        bool split,
+        RouteRole role,
+        string expected)
+    {
+        const string path = @"path=C:\Tools\sample.exe";
+        const string token = "app:" + path;
+        var rule = new GeoRule(GeoRuleKind.App, path, role);
+        var list = List(rules: [rule]);
+        var inspector = CheckService.CreateTargetInspector(list, split);
+        var probes = new TargetProbes();
+        var report = await inspector.InspectAsync(token, "windows", probes, CancellationToken.None).ConfigureAwait(false);
+
+        Assert.Equal(expected, report.VerdictKey);
+        Assert.Equal(token, report.VerdictArgs[0]);
+        Assert.Contains(report.Facts, fact => fact.Kind == "app" && fact.State == "listed");
     }
 
     [Fact]

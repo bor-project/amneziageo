@@ -219,6 +219,12 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     /// <inheritdoc/>
     public Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default) => user.ListDomainResolutionsAsync(tunnel, ct);
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
+        string tunnel,
+        long listId,
+        CancellationToken ct = default) => user.ListRoutingAnswersAsync(tunnel, listId, ct);
+
     /// <inheritdoc/>
     public Task RemoveDomainResolutionsAsync(string tunnel, CancellationToken ct = default) => user.RemoveDomainResolutionsAsync(tunnel, ct);
 

@@ -5,6 +5,7 @@ using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Routing;
 using Microsoft.Extensions.Logging;
 
@@ -289,7 +290,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpListGeo => await ListGeoAsync(ct),
                 IpcContract.OpGetGeoEntries => await GetGeoEntriesAsync(command.Args, ct),
                 IpcContract.OpListProcesses => ListProcesses(),
-                IpcContract.OpSaveRoutingList => Searched(await OfferedLists.ReadOnlyRefusalAsync(store, command.Args, ct) ?? await SaveRoutingListAsync(command.Args, ct)),
+                IpcContract.OpSaveRoutingList => await SaveEditableListAsync(command.Args, null, ct).ConfigureAwait(false),
                 IpcContract.OpRemoveRoutingList => await OfferedLists.ReadOnlyRefusalAsync(store, command.Args, ct) ?? await RemoveRoutingListAsync(command.Args, ct),
                 IpcContract.OpUpdateRoutingList => Searched(await UpdateRoutingListAsync(command.Args, ct)),
                 IpcContract.OpReorderRoutingLists => await ReorderRoutingListsAsync(command.Args, ct),
@@ -2017,7 +2018,20 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     // Nothing is materialized at bring-up any more; kept so the reconnect rule reads the same on both sides.
     private static bool DirectIsEager(RoutingList? list) => false;
 
-    private async Task<IpcAck> SaveRoutingListAsync(IReadOnlyList<string> args, CancellationToken ct)
+    protected async Task<IpcAck> SaveEditableListAsync(
+        IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, RuleRoute>? changes,
+        CancellationToken ct)
+    {
+        var result = await OfferedLists.ReadOnlyRefusalAsync(store, args, ct).ConfigureAwait(false)
+            ?? await SaveRoutingListAsync(args, ct, changes).ConfigureAwait(false);
+        return Searched(result);
+    }
+
+    private async Task<IpcAck> SaveRoutingListAsync(
+        IReadOnlyList<string> args,
+        CancellationToken ct,
+        IReadOnlyDictionary<string, RuleRoute>? changes = null)
     {
         if (args.Count < 2)
         {
@@ -2075,11 +2089,21 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             }
         }
 
-        await KeepAddressesAsync(resultId, await TunnelTokensAsync(resultId, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
-        await ReprojectAsync(resultId, ct);
-        AnnounceRules();
+        var tokens = await TunnelTokensAsync(resultId, ct).ConfigureAwait(false);
+        await ApplySavedRulesAsync(resultId, tokens, changes, ct).ConfigureAwait(false);
         logger.LogInformation("saved routing list {Id} '{Name}' ({Rules} rules)", resultId, name, args.Count - 2);
         return new IpcAck(true, resultId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    protected virtual async Task ApplySavedRulesAsync(
+        long listId,
+        IReadOnlySet<string> tokens,
+        IReadOnlyDictionary<string, RuleRoute>? changes,
+        CancellationToken ct)
+    {
+        await KeepAddressesAsync(listId, tokens, ct).ConfigureAwait(false);
+        await ReprojectAsync(listId, ct).ConfigureAwait(false);
+        AnnounceRules();
     }
 
     // Each tunnel carries its own share of the list, so the shares are cut afresh before the edit is announced.

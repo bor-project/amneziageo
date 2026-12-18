@@ -5,10 +5,18 @@ using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
+internal interface ITunnelAllowedIps
+{
+    void FlushWithdrawals();
+    bool AddAllowedIps(string tunnelName, string peerPublicKeyBase64, IReadOnlyList<string> cidrs);
+    bool RemoveAllowedIps(string tunnelName, string peerPublicKeyBase64, IReadOnlyList<string> cidrs);
+    void QueueRemoveAllowedIps(string tunnelName, string peerPublicKeyBase64, IReadOnlyList<string> cidrs);
+}
+
 /// <summary>
 /// Talks to the AmneziaWG device over its UAPI named pipe.
 /// </summary>
-internal sealed class UapiClient(ILogger<UapiClient> logger) : IDisposable
+internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps, IDisposable
 {
     // Documentation-reserved address (RFC 5737) an allowed-ips set never carries, so the probe below removes nothing.
     private const string ProbeCidr = "192.0.2.1/32";

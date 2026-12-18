@@ -1,6 +1,7 @@
 using System.Net;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Windows.App;
+using AmneziaGeo.Windows.App.Fleet;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -109,7 +110,7 @@ public sealed class DnsAnswerTtlTests
     {
         var proxy = new DnsProxy([YouTube], [], Resolver, Resolver, null, [], true, [], [], null, NullLogger<DnsProxy>.Instance, stripV6: false, listen: false);
         proxy.SetLentNames(
-            name => name.EndsWith("lent.example", StringComparison.Ordinal) ? "second" : null,
+            (name, local) => name.EndsWith("lent.example", StringComparison.Ordinal) ? new FleetNameMatch(null, "second") : new FleetNameMatch(local, null),
             (_, _) =>
             {
                 Interlocked.Increment(ref _asked);

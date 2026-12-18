@@ -1654,7 +1654,9 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     /// <inheritdoc/>
     public async Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default)
     {
-        var timestamp = Timestamp();
+        var time = resolution.ResolvedAt ?? DateTimeOffset.UtcNow;
+        var utc = time.ToUniversalTime();
+        var timestamp = utc.ToString("O", CultureInfo.InvariantCulture);
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
@@ -1803,7 +1805,24 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     }
 
     /// <inheritdoc/>
-    public async Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default)
+    public Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default)
+    {
+        return ReadDomainResolutionsAsync(tunnel, null, ct);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
+        string tunnel,
+        long listId,
+        CancellationToken ct = default)
+    {
+        return ReadDomainResolutionsAsync(tunnel, listId, ct);
+    }
+
+    private async Task<IReadOnlyList<DomainResolution>> ReadDomainResolutionsAsync(
+        string tunnel,
+        long? listId,
+        CancellationToken ct)
     {
         var resolutions = new List<DomainResolution>();
 
@@ -1816,7 +1835,13 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             await using (command.ConfigureAwait(false))
             {
                 // DISTINCT (domain, ip) across list ids: one /32 per domain even if several lists cache it.
-                command.CommandText = "SELECT domain, ip, MAX(updated_at) FROM domain_ips WHERE tunnel = $tunnel GROUP BY domain, ip ORDER BY domain, ip;";
+                command.CommandText = """
+                    SELECT domain, ip, MAX(updated_at) FROM domain_ips
+                    WHERE tunnel = $tunnel AND ($list IS NULL OR list_id = $list)
+                    GROUP BY domain, ip ORDER BY domain, ip;
+                    """;
+                var filter = (object?)listId ?? DBNull.Value;
+                command.Parameters.AddWithValue("$list", filter);
                 command.Parameters.AddWithValue("$tunnel", tunnel);
 
                 var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);

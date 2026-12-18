@@ -163,6 +163,124 @@ public sealed class StoredRouteMemoryTests : IAsyncLifetime
         Assert.Empty(applier.Tunneled);
     }
 
+    private sealed class DelayedMemory : IRouteMemory
+    {
+        public TaskCompletionSource<IReadOnlyList<RememberedRoute>> Pending { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<RememberedRoute>> LoadAsync(CancellationToken ct) => Pending.Task;
+
+        public Task SaveAsync(IReadOnlyList<RememberedRoute> routes, CancellationToken ct) => Task.CompletedTask;
+    }
+
+#pragma warning disable xUnit1030
+    [Fact]
+    public async Task StartupRead_DoesNotReinstateABypassAfterALiveEdit()
+    {
+        using var stop = new CancellationTokenSource();
+        var loading = new DelayedMemory();
+        var cache = ActiveCache(loading);
+        var run = cache.RunAsync(stop.Token);
+
+        var host = TelegramName + "/32";
+        cache.Rebuild([host], [], []);
+        var current = Memory([], []);
+        cache.SetMemory(current);
+        var stale = new RememberedRoute(TelegramName, nameof(RouteVerdict.Direct), true, false, DateTimeOffset.UtcNow);
+        loading.Pending.SetResult([stale]);
+        stop.Cancel();
+        await run.ConfigureAwait(false);
+
+        var entries = cache.Snapshot();
+        Assert.Empty(entries);
+        var address = IPAddress.Parse(TelegramName);
+        var verdict = cache.Classify(address);
+        Assert.Equal(RouteVerdict.Proxy, verdict);
+    }
+
+    [Fact]
+    public async Task ChangingANameLiveThenRevertingOffline_DoesNotRestoreTheTemporaryBypass()
+    {
+        var ct = CancellationToken.None;
+        var host = Domain("telegram.org");
+        var address = IPAddress.Parse(TelegramName);
+        var before = Memory([], [host]);
+        var active = ActiveCache(before);
+        active.Note(address, RouteVerdict.Proxy);
+        await active.PersistAsync(ct).ConfigureAwait(false);
+
+        active.Rebuild([], [], [], _ => RouteVerdict.Direct);
+        var changed = Memory([], [], [host]);
+        active.SetMemory(changed);
+        await active.PersistAsync(ct).ConfigureAwait(false);
+
+        var current = await changed.LoadAsync(ct).ConfigureAwait(false);
+        var live = Assert.Single(current);
+        Assert.Equal(nameof(RouteVerdict.Direct), live.Verdict);
+        Assert.True(live.ByName);
+
+        var reverted = Memory([], [host]);
+        var saved = await reverted.LoadAsync(ct).ConfigureAwait(false);
+        var stale = Assert.Single(saved);
+        Assert.False(stale.ByName);
+        var next = ActiveCache(reverted);
+        next.Restore(saved);
+        var verdict = next.Classify(address);
+        Assert.Equal(RouteVerdict.Proxy, verdict);
+    }
+
+    [Fact]
+    public async Task PersistingDuringARebuild_DoesNotStampNewVerdictsWithOldRules()
+    {
+        var ct = CancellationToken.None;
+        var host = Domain("telegram.org");
+        var memory = Memory([], [host]);
+        var cache = ActiveCache(memory);
+        var address = IPAddress.Parse(TelegramName);
+        cache.Note(address, RouteVerdict.Proxy);
+        cache.Rebuild([], [], []);
+        cache.Note(address, RouteVerdict.Direct);
+
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        var stored = await memory.LoadAsync(ct).ConfigureAwait(false);
+        var row = Assert.Single(stored);
+
+        Assert.False(row.ByName);
+        Assert.False(row.ByApp);
+    }
+
+    [Fact]
+    public async Task APreUpgradeSignatureCannotAuthoriseAStaleNameVerdict()
+    {
+        var ct = CancellationToken.None;
+        var host = Domain("telegram.org");
+        var memory = Memory([], [host]);
+        var stale = new RememberedRoute(TelegramName, nameof(RouteVerdict.Direct), true, false, DateTimeOffset.UtcNow);
+        await memory.SaveAsync([stale], ct).ConfigureAwait(false);
+        var key = StoredRouteMemory.RulesKey(Tunnel);
+        var text = $"proxy|{host.Kind}:{host.Value}";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        var hash = System.Security.Cryptography.SHA256.HashData(bytes);
+        var legacy = Convert.ToHexStringLower(hash);
+        await _store.SetSettingAsync(key, legacy, ct).ConfigureAwait(false);
+
+        var saved = await memory.LoadAsync(ct).ConfigureAwait(false);
+
+        var row = Assert.Single(saved);
+        Assert.False(row.ByName);
+    }
+
+#pragma warning restore xUnit1030
+
+    private static RoutingCache ActiveCache(IRouteMemory memory)
+    {
+        var applier = new TunnelApplier();
+        var live = new IdleLive();
+        var cache = new RoutingCache(applier, live, true, ["149.154.167.0/24"], [], [], 300, NullLogger<RoutingCache>.Instance, hot: 8);
+        cache.SetMemory(memory);
+        return cache;
+    }
+
     private StoredRouteMemory Memory(IReadOnlyList<string> apps, IReadOnlyList<GeoDomain> proxy, IReadOnlyList<GeoDomain>? direct = null)
     {
         return new StoredRouteMemory(_store, Tunnel, apps, proxy, direct ?? [], []);

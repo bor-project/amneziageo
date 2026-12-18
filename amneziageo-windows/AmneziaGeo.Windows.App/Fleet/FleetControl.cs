@@ -22,6 +22,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     private CancellationTokenSource _change = new();
     private bool _moved;
     private long _stamp;
+    private long _ruleRevision;
     private string _best = string.Empty;
     private int _quiet;
     private BalancePolicy _policy = BalancePolicy.Default;
@@ -550,6 +551,44 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
         return true;
     }
 
+    public bool ReplaceRules(
+        long listId,
+        IReadOnlySet<string> tokens,
+        IReadOnlyDictionary<string, RuleRoute>? changes)
+    {
+        lock (_gate)
+        {
+            FleetTargets.KeepRules(_targets, listId, tokens);
+            if (changes is not null)
+            {
+                foreach (var (token, route) in changes)
+                {
+                    if (!tokens.Contains(token))
+                    {
+                        continue;
+                    }
+
+                    var key = FleetTargets.Key(listId, token);
+                    if (route.IsDefault)
+                    {
+                        _targets.Remove(key);
+                    }
+                    else
+                    {
+                        _targets[key] = route;
+                    }
+                }
+            }
+
+            _stamp++;
+            _ruleRevision++;
+            _moved = true;
+        }
+
+        Signal();
+        return true;
+    }
+
     /// <summary>
     /// Drops the addresses of the rules a list no longer sends into a tunnel; answers whether any went.
     /// </summary>
@@ -580,6 +619,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
         lock (_gate)
         {
             var hash = new HashCode();
+            hash.Add(_ruleRevision);
             foreach (var key in _targets.Keys.Order(StringComparer.Ordinal))
             {
                 hash.Add(key, StringComparer.Ordinal);

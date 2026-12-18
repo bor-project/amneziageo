@@ -299,6 +299,33 @@ public sealed class RoutingRowsTests
         Assert.All(routing.RoutingEditor.RuleItems, row => Assert.IsType<FleetRoutingRuleItemViewModel>(row));
     }
 
+    [Fact]
+    public async Task AssigningTwoRangesSendsOnlyTheFinalRoutes()
+    {
+        var host = "cidr:203.0.113.17/32";
+        var network = "cidr:198.51.100.0/24";
+        var rules = $"proxy|{host}\nproxy|{network}";
+        using var link = new Lists(rules);
+        var editor = new FleetRoutingListEditorViewModel(link, 6, "main", null);
+        editor.Describe(["home", "work"], FleetTargets.Unaddressed);
+        await editor.LoadAsync().ConfigureAwait(false);
+        var home = RuleTarget.Parse("home");
+        var work = RuleTarget.Parse("work");
+        var viaHome = new RuleRoute(home, work);
+        var viaWork = new RuleRoute(work, home);
+        editor.Hold(host, viaWork);
+        editor.Hold(network, viaHome);
+        var saved = await editor.CommitAsync().ConfigureAwait(false);
+        Assert.True(saved);
+        var command = Assert.Single(link.Saves);
+        Assert.Equal(FleetOps.SaveRules, command.Op);
+        var valid = FleetRuleEdits.TryRead(command.Args, out var list, out var edits);
+        Assert.True(valid);
+        Assert.Equal("6", list[0]);
+        Assert.Equal(viaWork, edits[host]);
+        Assert.Equal(viaHome, edits[network]);
+    }
+
     private static async Task<RoutingListEditorViewModel> OpenAsync(int tunnel, int direct = 0)
     {
         var editor = new RoutingListEditorViewModel(new Lists(Listed(tunnel, direct)), 6, "main");
@@ -382,9 +409,19 @@ public sealed class RoutingRowsTests
         {
         }
 
-        public Task<IpcAck> SendCommandAsync(IpcCommand command) => Task.FromResult(command.Op == IpcContract.OpGetRoutingList
-            ? new IpcAck(true, rules)
-            : new IpcAck(true, string.Empty));
+        public List<IpcCommand> Saves { get; } = [];
+
+        public Task<IpcAck> SendCommandAsync(IpcCommand command)
+        {
+            if (command.Op is FleetOps.SaveRules or FleetOps.SetTarget or IpcContract.OpSaveRoutingList)
+            {
+                Saves.Add(command);
+            }
+
+            var text = command.Op == IpcContract.OpGetRoutingList ? rules : string.Empty;
+            var result = new IpcAck(true, text);
+            return Task.FromResult(result);
+        }
 
         public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => SendCommandAsync(command);
 

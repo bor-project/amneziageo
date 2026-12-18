@@ -184,6 +184,7 @@ internal sealed class FleetStatusBroker(
             FleetOps.SetRole => await RoleAsync(Named(command.Args), command.Args.Count > 1 ? command.Args[1] : string.Empty, ct),
             FleetOps.SetSlot => await SlotAsync(command.Args, ct),
             FleetOps.Reorder => await ReorderAsync(command.Args, ct),
+            FleetOps.SaveRules => await SaveRulesAsync(command.Args, ct).ConfigureAwait(false),
             FleetOps.SetTarget => await TargetAsync(command.Args, ct),
             _ => await base.UnknownAsync(command, ct),
         };
@@ -217,6 +218,49 @@ internal sealed class FleetStatusBroker(
         {
             log.LogInformation("'{Old}' is called '{New}' from now on, and the set lists it under that name", oldName, newName);
         }
+    }
+
+    private async Task<IpcAck> SaveRulesAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (!FleetRuleEdits.TryRead(args, out var list, out var changes))
+        {
+            return new IpcAck(false, "Invalid routing list assignments");
+        }
+
+        var names = changes.Values.SelectMany(route => new[] { route.Target, route.Fallback })
+            .Where(end => end.Mode == RuleTarget.Server).Select(end => end.Name).Distinct(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            if (!await CurrentScope.ConfigRepo.ExistsAsync(name, ct).ConfigureAwait(false))
+            {
+                return new IpcAck(false, $"unknown config: {name}");
+            }
+        }
+
+        return await SaveEditableListAsync(list, changes, ct).ConfigureAwait(false);
+    }
+
+    protected override async Task ApplySavedRulesAsync(
+        long listId,
+        IReadOnlySet<string> tokens,
+        IReadOnlyDictionary<string, RuleRoute>? changes,
+        CancellationToken ct)
+    {
+        if (!mode.MultiServer)
+        {
+            await base.ApplySavedRulesAsync(listId, tokens, changes, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!RunsSet())
+        {
+            await EditStoredSetAsync(set => set.ReplaceRules(listId, tokens, changes), ct).ConfigureAwait(false);
+            return;
+        }
+
+        var turn = live.Turn;
+        fleet.ReplaceRules(listId, tokens, changes);
+        await SettledAsync(turn, ct, false).ConfigureAwait(false);
     }
 
     /// <inheritdoc/>
@@ -502,27 +546,41 @@ internal sealed class FleetStatusBroker(
             }
         }
 
-        var turn = live.Turn;
-        if (fleet.SetTarget(FleetTargets.Key(listId, args[1]), route))
+        var key = FleetTargets.Key(listId, args[1]);
+        if (!RunsSet())
         {
-            log.LogInformation("rule '{Rule}' of list {List} rides {Target}, and {Fallback} while that one is not up",
-                args[1], listId, route.Target.Format(), route.Fallback.Format());
-            await SettledAsync(turn, ct);
+            await EditStoredSetAsync(set => set.SetTarget(key, route), ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var turn = live.Turn;
+            if (fleet.SetTarget(key, route))
+            {
+                var target = route.Target.Format();
+                var fallback = route.Fallback.Format();
+                log.LogInformation("rule '{Rule}' of list {List} rides {Target}, and {Fallback} while that one is not up",
+                    args[1], listId, target, fallback);
+                await SettledAsync(turn, ct, false).ConfigureAwait(false);
+            }
         }
 
-        return new IpcAck(true, $"{args[1]}: {route.Format()}");
+        var message = $"{args[1]}: {route.Format()}";
+        return new IpcAck(true, message);
     }
 
     // A tunnel reads its duties at bring-up, so a role takes the ones it touches down and back up. The answer
     // waits for the set to stand again: whoever asked measures through the server it just named.
-    private async Task SettledAsync(long turn, CancellationToken ct)
+    private async Task SettledAsync(
+        long turn,
+        CancellationToken ct,
+        bool waitForConnections = true)
     {
         var deadline = DateTimeOffset.UtcNow + SettleWait;
         while (DateTimeOffset.UtcNow < deadline)
         {
             try
             {
-                await Task.Delay(SettleStep, ct);
+                await Task.Delay(SettleStep, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -531,7 +589,7 @@ internal sealed class FleetStatusBroker(
 
             // The round the request set off has to be over first: until then the set stands as it stood. A
             // tunnel counts once its server has answered, not once it was asked for.
-            if (live.Turn != turn && fleet.Wanted.All(name => live.Of(name) is { Connected: true }))
+            if (live.Turn != turn && (!waitForConnections || fleet.Wanted.All(name => live.Of(name) is { Connected: true })))
             {
                 return;
             }

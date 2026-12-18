@@ -371,6 +371,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             : ack;
     }
 
+    /// <inheritdoc/>
+    public Task LogUiStallAsync(string message)
+    {
+        _log.Debug("ui", message);
+        return Task.CompletedTask;
+    }
+
     // Reads the version the package manager reports for this build.
     private static string ReadAppVersion()
     {

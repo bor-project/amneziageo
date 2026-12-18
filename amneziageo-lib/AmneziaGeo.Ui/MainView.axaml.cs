@@ -41,7 +41,7 @@ public sealed partial class MainView : UserControl
     /// </summary>
     public MainView()
     {
-        _stalls = new StallWatch(() => Environment.TickCount64, Later, () => _vm?.CurrentView ?? string.Empty, message => _vm?.Note(message));
+        _stalls = new StallWatch(() => Environment.TickCount64, Later, () => _vm?.CurrentView ?? string.Empty, message => _ = _vm?.LogUiStallAsync(message));
         InitializeComponent();
         HomeRestartHint.FocusFallback = HomePowerButton;
         DataContextChanged += OnDataContextChanged;

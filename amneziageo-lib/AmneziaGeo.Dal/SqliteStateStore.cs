@@ -1652,11 +1652,25 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     }
 
     /// <inheritdoc/>
-    public async Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default)
+    public Task SaveDomainResolutionAsync(
+        string tunnel,
+        DomainResolution resolution,
+        long listId,
+        CancellationToken ct = default)
     {
         var time = resolution.ResolvedAt ?? DateTimeOffset.UtcNow;
-        var utc = time.ToUniversalTime();
-        var timestamp = utc.ToString("O", CultureInfo.InvariantCulture);
+        var addresses = resolution.Ips.Select(ip => (ip, time)).ToArray();
+        return SaveRoutingAnswersAsync(tunnel, resolution.Domain, addresses, listId, ct);
+    }
+
+    /// <inheritdoc />
+    public async Task SaveRoutingAnswersAsync(
+        string tunnel,
+        string domain,
+        IReadOnlyList<(string Ip, DateTimeOffset ResolvedAt)> addresses,
+        long listId,
+        CancellationToken ct = default)
+    {
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
@@ -1671,12 +1685,14 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                     delete.Transaction = transaction;
                     delete.CommandText = "DELETE FROM domain_ips WHERE tunnel = $tunnel AND domain = $domain;";
                     delete.Parameters.AddWithValue("$tunnel", tunnel);
-                    delete.Parameters.AddWithValue("$domain", resolution.Domain);
+                    delete.Parameters.AddWithValue("$domain", domain);
                     await delete.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
-                foreach (var ip in resolution.Ips)
+                foreach (var (ip, resolvedAt) in addresses)
                 {
+                    var utc = resolvedAt.ToUniversalTime();
+                    var timestamp = utc.ToString("O", CultureInfo.InvariantCulture);
                     var insert = connection.CreateCommand();
                     await using (insert.ConfigureAwait(false))
                     {
@@ -1688,7 +1704,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                             """;
                         insert.Parameters.AddWithValue("$tunnel", tunnel);
                         insert.Parameters.AddWithValue("$list", listId);
-                        insert.Parameters.AddWithValue("$domain", resolution.Domain);
+                        insert.Parameters.AddWithValue("$domain", domain);
                         insert.Parameters.AddWithValue("$ip", ip);
                         insert.Parameters.AddWithValue("$updated", timestamp);
                         await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
@@ -1838,7 +1854,10 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.CommandText = """
                     SELECT domain, ip, MAX(updated_at) FROM domain_ips
                     WHERE tunnel = $tunnel AND ($list IS NULL OR list_id = $list)
-                    GROUP BY domain, ip ORDER BY domain, ip;
+                    GROUP BY domain, ip
+                    ORDER BY domain,
+                             CASE WHEN $list IS NOT NULL THEN instr(ip, ':') > 0 END,
+                             CASE WHEN $list IS NOT NULL THEN MAX(updated_at) END, ip;
                     """;
                 var filter = (object?)listId ?? DBNull.Value;
                 command.Parameters.AddWithValue("$list", filter);
@@ -1847,36 +1866,43 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 await using (reader.ConfigureAwait(false))
                 {
-                    string? currentDomain = null;
+                    var currentDomain = default(string);
                     var currentIps = new List<string>();
-                    DateTimeOffset? currentResolvedAt = null;
+                    var currentResolvedAt = default(DateTimeOffset?);
+                    var currentIpv6 = false;
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
                         var domain = reader.GetString(0);
-                        if (domain != currentDomain)
+                        var ip = reader.GetString(1);
+                        var timestamp = reader.GetString(2);
+                        var resolvedAt = DateTimeOffset.Parse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                        var ipv6 = ip.Contains(':');
+                        var separate = listId.HasValue && (ipv6 != currentIpv6 || resolvedAt != currentResolvedAt);
+                        if (domain != currentDomain || separate)
                         {
                             if (currentDomain is not null)
                             {
-                                resolutions.Add(new DomainResolution(currentDomain, currentIps, currentResolvedAt));
+                                var answer = new DomainResolution(currentDomain, currentIps, currentResolvedAt);
+                                resolutions.Add(answer);
                             }
 
                             currentDomain = domain;
                             currentIps = [];
-                            currentResolvedAt = null;
+                            currentResolvedAt = resolvedAt;
+                            currentIpv6 = ipv6;
                         }
 
-                        currentIps.Add(reader.GetString(1));
-                        // Resolved-at is the freshest write across the domain's IP rows.
-                        var rowResolvedAt = DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-                        if (currentResolvedAt is null || rowResolvedAt > currentResolvedAt)
+                        currentIps.Add(ip);
+                        if (resolvedAt > currentResolvedAt)
                         {
-                            currentResolvedAt = rowResolvedAt;
+                            currentResolvedAt = resolvedAt;
                         }
                     }
 
                     if (currentDomain is not null)
                     {
-                        resolutions.Add(new DomainResolution(currentDomain, currentIps, currentResolvedAt));
+                        var answer = new DomainResolution(currentDomain, currentIps, currentResolvedAt);
+                        resolutions.Add(answer);
                     }
                 }
             }

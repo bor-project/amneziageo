@@ -199,12 +199,22 @@ public interface IStateStore
     Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default);
 
     /// <summary>
+    /// Replaces a domain's stored routes with timestamped addresses.
+    /// </summary>
+    Task SaveRoutingAnswersAsync(
+        string tunnel,
+        string domain,
+        IReadOnlyList<(string Ip, DateTimeOffset ResolvedAt)> addresses,
+        long listId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Returns all saved domain resolutions for a tunnel.
     /// </summary>
     Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default);
 
     /// <summary>
-    /// Returns saved answers for one routing list.
+    /// Returns answers grouped by domain, address family and resolution time for one routing list.
     /// </summary>
     Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
         string tunnel,

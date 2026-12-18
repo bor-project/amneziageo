@@ -1,6 +1,9 @@
 using System.Net;
+using System.Net.Sockets;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
+using AmneziaGeo.Routing;
 using AmneziaGeo.Windows.App;
 using AmneziaGeo.Windows.App.Fleet;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,6 +16,8 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
     private const string Host = "route.example.com";
     private const string Ip = "192.0.2.31";
     private const string Prefix = Ip + "/32";
+    private const string V6 = "2001:db8::1";
+    private const string V6Prefix = V6 + "/128";
     private static readonly GeoDomain Rule = new(GeoDomainKind.Full, Host);
     private readonly string _path;
     private readonly SqliteStateStore _store;
@@ -135,14 +140,238 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         await _store.SaveDomainResolutionAsync("second", expired, _listId).ConfigureAwait(false);
         var adapter = new Adapter();
         var tracker = Tracker("second", adapter);
+        await RestoreAsync(tracker).ConfigureAwait(false);
+        Assert.Equal([Prefix], adapter.Routes);
+        Assert.Equal([Prefix], adapter.Allowed);
+    }
+
+    [Theory]
+    [InlineData(Ip, V6, "2001:db8::2")]
+    [InlineData(V6, Ip, "192.0.2.58")]
+    public async Task RepeatedHandoffsKeepEachFamilyAgeInMemoryAndOnDisk(
+        string freshIp,
+        string olderIp,
+        string updatedIp)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var earlier = now.AddSeconds(-55);
+        var middle = now.AddSeconds(-20);
+        var later = now.AddSeconds(10);
+        var fresh = new DomainResolution(Host, [freshIp], now);
+        var older = new DomainResolution(Host, [olderIp], earlier);
+        var updated = new DomainResolution(Host, [updatedIp], middle);
+        var peer = new KnownNames(_listId, [updated]);
+        var source = new KnownNames(_listId, [fresh, older]);
+        var rules = new NameRules([Rule], [], []);
+        var list = new ActiveRoutingListMaterialization(_listId, 1, 1, [], [Rule], [], [], [], []);
+        foreach (var name in new[] { "first", "second" })
+        {
+            var owner = new FleetLentOwner(name, rules);
+            var incoming = FleetNameTransfer.Select(name, _listId, [owner], [source], now, 60);
+            var adapter = new Adapter();
+            var tracker = Tracker(name, adapter, stripV6: false);
+            tracker.ApplyList(list, []);
+            var prepared = tracker.PrepareNames(_listId, incoming.Tunnel, [], []);
+            Assert.True(prepared);
+            Assert.Contains(Prefix, adapter.Routes);
+            Assert.Contains(V6Prefix, adapter.Routes);
+            Assert.Equal(adapter.Routes, adapter.Allowed);
+
+            await tracker.PendingWrites().ConfigureAwait(false);
+            var saved = await _store.ListRoutingAnswersAsync(name, _listId).ConfigureAwait(false);
+            var disk = new KnownNames(_listId, saved);
+            source = tracker.SnapshotNames();
+            foreach (var snapshot in new[] { source, disk })
+            {
+                var oldRow = Assert.Single(snapshot.Answers, row => row.ResolvedAt == earlier);
+                var newRow = Assert.Single(snapshot.Answers, row => row.ResolvedAt == now);
+                Assert.Equal([olderIp], oldRow.Ips);
+                Assert.Equal([freshIp], newRow.Ips);
+
+                var expired = FleetNameTransfer.Select(name, _listId, [owner], [snapshot], later, 60);
+                var remaining = Assert.Single(expired.Tunnel);
+                Assert.Equal([freshIp], remaining.Ips);
+
+                var competing = FleetNameTransfer.Select(name, _listId, [owner], [snapshot, peer], now, 60);
+                var winner = Assert.Single(competing.Tunnel, row => row.ResolvedAt == middle);
+                Assert.Equal([updatedIp], winner.Ips);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(Ip, V6, null)]
+    [InlineData(V6, Ip, null)]
+    [InlineData(Ip, V6, "192.0.2.58")]
+    [InlineData(V6, Ip, "2001:db8::2")]
+    public async Task RefreshAfterRestartUpdatesOnlyTheQueriedFamily(
+        string queried,
+        string other,
+        string? dropped)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var oldTime = now.AddSeconds(-30);
+        var otherTime = now.AddSeconds(-20);
+        var addresses = new List<string> { queried };
+        if (dropped is not null)
+        {
+            addresses.Add(dropped);
+        }
+
+        var original = new DomainResolution(Host, addresses, oldTime);
+        var untouched = new DomainResolution(Host, [other], otherTime);
+        await _store.SaveTunnelProjectionAsync("second", true, [], [Rule], [], [], [], [], [], _listId)
+            .ConfigureAwait(false);
+        var firstAdapter = new Adapter();
+        var first = Tracker("second", firstAdapter, stripV6: false);
+        var prepared = first.PrepareNames(_listId, [original, untouched], [], []);
+        Assert.True(prepared);
+        await first.PendingWrites().ConfigureAwait(false);
+
+        var adapter = new Adapter();
+        var tracker = Tracker("second", adapter, stripV6: false);
+        await RestoreAsync(tracker).ConfigureAwait(false);
+        var restored = tracker.SnapshotNames();
+        var prior = Assert.Single(restored.Answers, row => row.ResolvedAt == oldTime);
+        Assert.Equal(addresses.Count, prior.Ips.Count);
+        tracker.Replace(Host, [queried]);
+        await tracker.PendingWrites().ConfigureAwait(false);
+        var memory = tracker.SnapshotNames();
+        var saved = await _store.ListRoutingAnswersAsync("second", _listId).ConfigureAwait(false);
+        foreach (var rows in new[] { memory.Answers, saved })
+        {
+            var refreshed = Assert.Single(rows, row => row.ResolvedAt >= now);
+            var kept = Assert.Single(rows, row => row.ResolvedAt == otherTime);
+            Assert.Equal([queried], refreshed.Ips);
+            Assert.Equal([other], kept.Ips);
+        }
+
+        Assert.Equal(2, adapter.Routes.Count);
+        Assert.Equal(adapter.Routes, adapter.Allowed);
+    }
+
+    [Fact]
+    public async Task ExistingRoutesAcceptNewerAnswersWithoutReinstallingOrRevivingOtherAddresses()
+    {
+        const string sibling = "192.0.2.58";
+        var now = DateTimeOffset.UtcNow;
+        var earlier = now.AddSeconds(-40);
+        var original = new DomainResolution(Host, [Ip, sibling, V6], earlier);
+        var adapter = new Adapter();
+        var tracker = Tracker("second", adapter, stripV6: false);
+        var ready = tracker.PrepareNames(_listId, [original], [], []);
+        Assert.True(ready);
+        adapter.RejectAllowed = true;
+        var fresh = new DomainResolution(Host, [Ip], now);
+        var updated = tracker.PrepareNames(_listId, [fresh], [], []);
+        Assert.True(updated);
+        var repeated = tracker.PrepareNames(_listId, [original], [], []);
+        Assert.True(repeated);
+        await tracker.PendingWrites().ConfigureAwait(false);
+        var saved = await _store.ListRoutingAnswersAsync("second", _listId).ConfigureAwait(false);
+        var latest = Assert.Single(saved, row => row.ResolvedAt == now);
+        Assert.Equal([Ip], latest.Ips);
+        var all = await _store.ListDomainResolutionsAsync("second").ConfigureAwait(false);
+        var combined = Assert.Single(all);
+        Assert.Equal(3, combined.Ips.Count);
+        Assert.Equal(now, combined.ResolvedAt);
+
+        tracker.SetTtl(20);
+        tracker.EvictIdle();
+        Assert.Equal([Prefix], adapter.Routes);
+        Assert.Equal([Prefix], adapter.Allowed);
+        var snapshot = tracker.SnapshotNames();
+        var live = Assert.Single(snapshot.Answers);
+        Assert.Equal([Ip], live.Ips);
+        Assert.Equal(now, live.ResolvedAt);
+    }
+
+    [Fact]
+    public async Task TrafficKeepsOnlyTheActiveFamilyWithoutOverridingNewerDns()
+    {
+        const string replacement = "192.0.2.58";
+        var first = new Adapter();
+        var second = new Adapter();
+        var cache = RoutingCacheTests.CreateSplitCache(60);
+        var source = Tracker("first", first, stripV6: false, routing: cache);
+        var target = Tracker("second", second, stripV6: false);
+        var list = new ActiveRoutingListMaterialization(_listId, 1, 1, [], [Rule], [], [], [], []);
+        source.ApplyList(list, []);
+        target.ApplyList(list, []);
+        var resolved = DateTimeOffset.UtcNow.AddSeconds(-90);
+        var original = new DomainResolution(Host, [Ip, V6], resolved);
+        var ready = source.PrepareNames(_listId, [original], [], []);
+        Assert.True(ready);
+        var address = IPAddress.Parse(Ip);
+        cache.Note(address);
+        var snapshot = source.SnapshotNames();
+        var rules = new NameRules([Rule], [], []);
+        var owner = new FleetLentOwner("second", rules);
+        var now = DateTimeOffset.UtcNow;
+        var selected = FleetNameTransfer.Select("second", _listId, [owner], [snapshot], now, 60);
+        var active = Assert.Single(selected.Tunnel);
+        Assert.Equal([Ip], active.Ips);
+        Assert.Equal(resolved, active.ResolvedAt);
+        Assert.NotNull(active.LastUsedAt);
+        var moved = target.PrepareNames(_listId, selected.Tunnel, [], []);
+        Assert.True(moved);
+        target.EvictIdle();
+        Assert.Equal([Prefix], second.Routes);
+        Assert.Equal([Prefix], second.Allowed);
+        var next = target.SnapshotNames();
+        var again = Assert.Single(next.Answers);
+        Assert.Equal(active.LastUsedAt, again.LastUsedAt);
+        await target.PendingWrites().ConfigureAwait(false);
+        var saved = await _store.ListRoutingAnswersAsync("second", _listId).ConfigureAwait(false);
+        var stored = Assert.Single(saved);
+        Assert.Equal(resolved, stored.ResolvedAt);
+        Assert.Null(stored.LastUsedAt);
+
+        var newer = now.AddSeconds(-20);
+        var answer = new DomainResolution(Host, [replacement], newer);
+        var peer = new KnownNames(_listId, [answer]);
+        var updated = FleetNameTransfer.Select("second", _listId, [owner], [next, peer], now, 60);
+        var winner = Assert.Single(updated.Tunnel);
+        Assert.Equal([replacement], winner.Ips);
+        var later = now.AddSeconds(61);
+        var expired = FleetNameTransfer.Select("second", _listId, [owner], [next], later, 60);
+        Assert.Empty(expired.Tunnel);
+    }
+
+    [Fact]
+    public void BlockedRouteRemembersUseWithoutRefreshingDns()
+    {
+        var adapter = new Adapter();
+        var tracker = Tracker("first", adapter);
+        var list = new ActiveRoutingListMaterialization(_listId, 1, 1, [], [Rule], [], [], [], []);
+        tracker.ApplyList(list, []);
+        var now = DateTimeOffset.UtcNow;
+        var earlier = now.AddSeconds(-90);
+        var original = new DomainResolution(Host, [Ip], earlier);
+        var active = original with { LastUsedAt = now };
+        var rules = new NameRules([], [], [Rule]);
+        var owner = new FleetLentOwner("first", rules);
+        var previous = new KnownNames(_listId, [original]);
+        var first = FleetNameTransfer.Select("first", _listId, [owner], [previous], earlier, 60);
+        tracker.RememberDecisions(first);
+        var current = new KnownNames(_listId, [active]);
+        var second = FleetNameTransfer.Select("first", _listId, [owner], [current], now, 60);
+        tracker.RememberDecisions(second);
+        var known = tracker.SnapshotNames();
+        var remembered = Assert.Single(known.Answers);
+        Assert.Equal(now, remembered.LastUsedAt);
+        Assert.Equal(earlier, remembered.ResolvedAt);
+        Assert.Empty(adapter.Allowed);
+    }
+
+    private static async Task RestoreAsync(DomainTracker tracker)
+    {
         using var lifetime = new CancellationTokenSource();
         var loop = tracker.RunAsync(lifetime.Token);
         try
         {
             var limit = TimeSpan.FromSeconds(5);
             await tracker.WarmStartCompleted.WaitAsync(limit).ConfigureAwait(false);
-            Assert.Equal([Prefix], adapter.Routes);
-            Assert.Equal([Prefix], adapter.Allowed);
         }
         finally
         {
@@ -170,10 +399,14 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         Assert.Empty(adapter.Routes);
     }
 
-    private DomainTracker Tracker(string name, Adapter adapter)
+    private DomainTracker Tracker(
+        string name,
+        Adapter adapter,
+        bool stripV6 = true,
+        RoutingCache? routing = null)
     {
         var log = NullLogger<DomainTracker>.Instance;
-        var tracker = new DomainTracker(_store, adapter, adapter, log, name, "peer", [], [], 60, true);
+        var tracker = new DomainTracker(_store, adapter, adapter, log, name, "peer", [], [], 60, stripV6, routing);
         _trackers.Add(tracker);
         return tracker;
     }
@@ -189,9 +422,14 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         public uint? FindTunnelIndex(string tunnelName) => 11;
         public IReadOnlyList<string> LocalSubnets() => [];
 
+        private static string HostRoute(IPAddress ip)
+        {
+            return ip.AddressFamily == AddressFamily.InterNetwork ? $"{ip}/32" : $"{ip}/128";
+        }
+
         public bool AddTunnelRoute(IPAddress ip, uint tunnelInterfaceIndex)
         {
-            var cidr = $"{ip}/32";
+            var cidr = HostRoute(ip);
             return AddTunnelCidr(cidr, tunnelInterfaceIndex);
         }
 
@@ -213,7 +451,7 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         {
             foreach (var ip in ips)
             {
-                var prefix = $"{ip}/32";
+                var prefix = HostRoute(ip);
                 Routes.Remove(prefix);
             }
         }

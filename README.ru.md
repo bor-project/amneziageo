@@ -39,6 +39,10 @@ Windows 7, 10 и 11 (x64 и ARM64), Linux (пакеты deb для amd64 и arm6
 
 **[AmneziaGeo Server](https://github.com/bor-project/amneziageo_server/blob/master/README.ru.md)** - панель управления своим сервером AmneziaWG на Linux: клиенты с конфигурациями, QR-кодами и подписками, шаблоны, маршрутизация по гео-базам и доменам через другие серверы, резолвер для клиентов. Гео-источники, списки маршрутизации и подписку такого сервера клиент читает сам; любой другой сервер AmneziaWG тоже подходит. Установка и настройка - на **[сайте документации сервера](https://bor-project.github.io/amneziageo_server/index.ru.html)**.
 
+## Связь с автором
+
+[bor.project.mail@gmail.com](mailto:bor.project.mail@gmail.com)
+
 ## Поддержать проект
 
 Пожертвования через **TRON (TRC20):** `TNHcrYqUv2pUfW7BEzYJyXfVk9wEJrs4FR`.

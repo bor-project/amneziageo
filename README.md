@@ -39,6 +39,10 @@ Build from source with the .NET SDK selected by [global.json](global.json) (10.0
 
 **[AmneziaGeo Server](https://github.com/bor-project/amneziageo_server)** is a panel for your own AmneziaWG server on Linux: clients with configurations, QR codes and subscriptions, templates, routing by geo databases and domains through other servers, a resolver for the clients. The client reads the geo sources, routing lists and subscription of such a server by itself; any other AmneziaWG server works as well. Installation and setup are on the **[server documentation site](https://bor-project.github.io/amneziageo_server/)**.
 
+## Contact
+
+[bor.project.mail@gmail.com](mailto:bor.project.mail@gmail.com)
+
 ## Support the project
 
 Donations via **TRON (TRC20):** `TNHcrYqUv2pUfW7BEzYJyXfVk9wEJrs4FR`.

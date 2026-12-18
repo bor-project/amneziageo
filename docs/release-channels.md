@@ -54,8 +54,12 @@ python3 tools/stage-test-release.py v1.12.0.2-test.1 /var/tmp/test-stage/{window
 
 Keep the staging directory owned by the publisher account with mode 0700. Run the publisher on srvapp. It verifies the staged assets, signs the manifest and updates the index on the external disk shared with nginx.
 
+The publisher keeps the three most recent releases per product by default. To change the retention limit, set `max_versions` in `/etc/amneziageo-test/publisher.json` on srvapp. A release for selected platforms becomes the current release. Only devices with a compatible package in that release receive the offer.
+
 ```sh
 amneziageo-publish-test publish client v1.12.0.2-test.1 /var/tmp/test-stage/release
 ```
 
 Test installations and legacy installations with Test selected keep the Test option after switching to Stable or Beta. Set `update-channel` to select the channel. The `test-update-url` setting takes an HTTPS feed root. Set it to `auto` to restore the default. The client reads the test index, then verifies the manifest and signature for the selected tag. Stable and Beta keep their existing update sources. [Client test index](https://aleksej.ddns.net/amneziageo/test/client/index.json)
+
+The client appends `client/index.json` to the HTTPS root and reads the first entry in `releases`. An empty array (`{"releases":[]}`) completes the check with **No updates.** A missing array, an invalid tag, a failed signature check or a network failure reports an error. Test never falls back to the regular update servers or GitHub.

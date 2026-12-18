@@ -382,6 +382,26 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             }
         }
     }
+    /// <summary>
+    /// Watches the original subscription and its authorized replicas.
+    /// </summary>
+    public Task WatchLinkedChangesAsync(
+        Func<CancellationToken, Task<bool>> enabled,
+        Func<SubscriptionOutcome, Task> applied,
+        CancellationToken ct)
+    {
+        var refresher = Refresher();
+        return refresher.WatchLinkedChangesAsync(enabled, Changed, ct);
+
+        Task Changed(SubscriptionResult result, string name)
+        {
+            var reason = Failure(result.Error);
+            var ack = new IpcAck(result.Ok, reason);
+            var outcome = new SubscriptionOutcome(ack, result.Added, result.Updated, result.Gone, result.Rewritten, name);
+            return applied(outcome);
+        }
+    }
+
     private static string Failure(string error) => SubscriptionEntry.ErrorMessage(error);
 
     private static bool Belongs(SubscriptionMember member, string subscription)

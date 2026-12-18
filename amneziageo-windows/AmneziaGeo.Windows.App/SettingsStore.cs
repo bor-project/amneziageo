@@ -8,6 +8,15 @@ namespace AmneziaGeo.Windows.App;
 internal sealed class SettingsStore(IStateStore store)
 {
     /// <summary>
+    /// Reads the current automatic subscription refresh setting.
+    /// </summary>
+    public async Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct)
+    {
+        var value = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, ct).ConfigureAwait(false);
+        return value is not null && TryParseBool(value, out var enabled) ? enabled : new AppSettings().SubscriptionAutoRefresh;
+    }
+
+    /// <summary>
     /// Loads all settings, falling back to defaults for absent or invalid values.
     /// </summary>
     public async Task<AppSettings> LoadAsync(CancellationToken ct = default)

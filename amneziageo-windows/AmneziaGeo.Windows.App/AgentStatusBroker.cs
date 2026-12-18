@@ -532,42 +532,78 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         return await Subscriptions().ConfigUrlAsync(args, ct);
     }
 
+    private IReadOnlyList<BrokerScope> SubscriptionScopes()
+    {
+        var root = AppDataRoot.Base();
+        var roots = registry.OpenedRoots().Append(root).Append(activeScope.OwnerRoot);
+        return [.. roots.Select(user => ScopeFor(user)).Distinct()];
+    }
+
+    /// <summary>
+    /// Watches each user library for changes on linked subscription servers.
+    /// </summary>
+    public Task WatchLinkedChangesAsync(CancellationToken ct)
+    {
+        var pending = SubscriptionScopes().Select(scope => WatchScopeAsync(scope, ct));
+        return Task.WhenAll(pending);
+    }
+
+    private async Task WatchScopeAsync(BrokerScope scope, CancellationToken ct)
+    {
+        var previous = _connectionScope.Value;
+        try
+        {
+            _connectionScope.Value = scope;
+            var settings = new SettingsStore(scope.Store);
+            var subscriptions = Subscriptions();
+            await subscriptions.WatchLinkedChangesAsync(settings.SubscriptionAutoRefreshAsync,
+                outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectionScope.Value = previous;
+        }
+    }
+
     /// <summary>
     /// Refreshes configurations in the known user libraries.
     /// </summary>
     public async Task AutoRefreshConfigurationsAsync(int fallbackHours, bool initial, CancellationToken ct)
     {
-        var roots = registry.OpenedRoots().Append(AppDataRoot.Base()).Append(activeScope.OwnerRoot)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
         var previous = _connectionScope.Value;
         try
         {
-            foreach (var root in roots)
+            foreach (var scope in SubscriptionScopes())
             {
-                var scope = ScopeFor(root);
                 _connectionScope.Value = scope;
-                var service = new SubscriptionService(geoHttp, scope.Store, new ScopeLibrary(this, scope));
+                var service = Subscriptions();
                 var targets = await OfferTargetsAsync(scope, ct).ConfigureAwait(false);
-                await service.AutoRefreshAsync(fallbackHours, initial, scope.Offers, targets, OfferSettingsChangedAsync, outcome =>
-                {
-                    if (activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
-                    {
-                        TakeRefreshed(outcome);
-                    }
-
-                    if (!outcome.Ack.Ok)
-                    {
-                        logger.LogWarning("subscription {Name} could not be refreshed", outcome.Name);
-                    }
-
-                    return BroadcastIfChangedAsync(ct);
-                }, ct).ConfigureAwait(false);
+                await service.AutoRefreshAsync(fallbackHours, initial, scope.Offers, targets, OfferSettingsChangedAsync,
+                    outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct).ConfigureAwait(false);
             }
         }
         finally
         {
             _connectionScope.Value = previous;
         }
+    }
+
+    private Task SubscriptionRefreshedAsync(
+        BrokerScope scope,
+        SubscriptionOutcome outcome,
+        CancellationToken ct)
+    {
+        if (activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
+        {
+            TakeRefreshed(outcome);
+        }
+
+        if (!outcome.Ack.Ok)
+        {
+            logger.LogWarning("subscription {Name} could not be refreshed", outcome.Name);
+        }
+
+        return BroadcastIfChangedAsync(ct);
     }
 
     // Подписки того пользователя, чьё соединение обслуживается.

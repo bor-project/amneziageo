@@ -112,15 +112,47 @@ public sealed class GeoHttp(
         return client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 
+    internal void ReportChangeFailure(Exception error) =>
+        logger.LogDebug(error, "Subscription change check failed");
+
+    internal HttpClient? ProfileTransport { get; init; }
+
     internal async Task<byte[]> ReadPublicProfileAsync(Uri address, byte[] pass, CancellationToken ct)
+    {
+        var result = await ReadProfileAsync(address, pass, null, ct).ConfigureAwait(false);
+        return result ?? throw new InvalidDataException("Missing linked profile");
+    }
+
+    internal async Task<byte[]?> ReadProfileAsync(
+        Uri address,
+        byte[] pass,
+        string? digest,
+        CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
         request.Content = new ByteArrayContent(pass);
         request.Content.Headers.ContentType = new("application/json");
-        var client = _proven.GetOrAdd("linked-profiles", _ => CreateSubscriptionClient(string.Empty));
+        if (digest is not null)
+        {
+            var tag = new System.Net.Http.Headers.EntityTagHeaderValue($"\"{digest}\"");
+            request.Headers.IfNoneMatch.Add(tag);
+        }
+
+        var client = ProfileTransport ?? _proven.GetOrAdd("linked-profiles", _ => CreateSubscriptionClient(string.Empty));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (digest is not null && response.StatusCode == System.Net.HttpStatusCode.NoContent)
+        {
+            return null;
+        }
+
         response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(160 * 1024, ct).ConfigureAwait(false);
+        if (response.StatusCode != System.Net.HttpStatusCode.OK || response.Content.Headers.ContentRange is not null)
+        {
+            throw new InvalidDataException("Incomplete linked profile");
+        }
+
+        var limit = digest is null ? 160 * 1024 : 4096;
+        await response.Content.LoadIntoBufferAsync(limit, ct).ConfigureAwait(false);
         return await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
     }
 

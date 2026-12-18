@@ -101,7 +101,7 @@ internal sealed class LinuxAgent : IDisposable
     private string _dnsTransport = DnsTransports.Default;
     private bool _geoAutoCheck = true;
     private int _geoCheckIntervalHours = 24;
-    private bool _subscriptionAutoRefresh = true;
+    private volatile bool _subscriptionAutoRefresh = true;
     private int _subscriptionIntervalHours = DefaultSubscriptionIntervalHours;
     private bool _desiredConnected;
     private volatile int _retryAttempt;
@@ -242,8 +242,14 @@ internal sealed class LinuxAgent : IDisposable
             }
         }
 
-        await Task.WhenAll(SuperviseLoopAsync(ct), ProbeRetryPathLoopAsync(ct), CheckGeoUpdatesAsync(ct),
-            RefreshSubscriptionsAsync(ct), PruneLogsAsync(ct)).ConfigureAwait(false);
+        var supervision = SuperviseLoopAsync(ct);
+        var retries = ProbeRetryPathLoopAsync(ct);
+        var geoUpdates = CheckGeoUpdatesAsync(ct);
+        var scheduled = RefreshSubscriptionsAsync(ct);
+        var changes = LinkedChangeMonitor.RunAsync(WatchLinkedChangesAsync,
+            ex => _log.Error("sub", "subscription notifications could not be checked", ex), ct);
+        var pruning = PruneLogsAsync(ct);
+        await Task.WhenAll(supervision, retries, geoUpdates, scheduled, changes, pruning).ConfigureAwait(false);
     }
 
     // Cuts the logs to their caps at start and on a schedule after it.
@@ -1916,6 +1922,24 @@ internal sealed class LinuxAgent : IDisposable
         return ack;
     }
 
+    private Task WatchLinkedChangesAsync(CancellationToken ct)
+    {
+        var subscriptions = Subscriptions();
+        return subscriptions.WatchLinkedChangesAsync(_ => Task.FromResult(_subscriptionAutoRefresh),
+            outcome => SubscriptionRefreshedAsync(outcome, ct), ct);
+    }
+
+    private async Task SubscriptionRefreshedAsync(SubscriptionOutcome outcome, CancellationToken ct)
+    {
+        if (!outcome.Ack.Ok)
+        {
+            _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
+        }
+
+        await GatedAsync(() => FlagRewrittenAsync(outcome, ct, automatic: true), ct).ConfigureAwait(false);
+        await PushAsync(ct).ConfigureAwait(false);
+    }
+
     // Refreshes configurations while the agent runs.
     private async Task RefreshSubscriptionsAsync(CancellationToken ct)
     {
@@ -1930,17 +1954,9 @@ internal sealed class LinuxAgent : IDisposable
                     try
                     {
                         var targets = await OfferTargetsAsync(ct).ConfigureAwait(false);
-                        await Subscriptions().AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, targets,
-                            OfferSettingsChangedAsync, async outcome =>
-                            {
-                                if (!outcome.Ack.Ok)
-                                {
-                                    _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
-                                }
-
-                                await GatedAsync(() => FlagRewrittenAsync(outcome, ct, automatic: true), ct).ConfigureAwait(false);
-                                await PushAsync(ct).ConfigureAwait(false);
-                            }, ct).ConfigureAwait(false);
+                        var subscriptions = Subscriptions();
+                        await subscriptions.AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, targets,
+                            OfferSettingsChangedAsync, outcome => SubscriptionRefreshedAsync(outcome, ct), ct).ConfigureAwait(false);
                         initial = false;
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)

@@ -88,16 +88,27 @@ internal static class LinkedProfileReader
         return address;
     }
 
-    internal static (long Revision, string Digest, string Text)? Merge(LinkedNodes nodes, LinkedAccess access, string text,
-        byte[] response, DateTimeOffset now, long minimum)
+    internal static (long Revision, string Digest, string Text)? Merge(
+        LinkedNodes nodes,
+        LinkedAccess access,
+        string text,
+        byte[] response,
+        DateTimeOffset now,
+        long minimum,
+        bool allowTransfer = false)
     {
         if (ConfigServices.Target(text) is not { } target || target.ServerKey != nodes.ServerKey
             || !Curve25519.IsKey(target.PrivateKey) || Curve25519.PublicOf(target.PrivateKey) != nodes.ClientKey
             || JsonSerializer.Deserialize<LinkedProfile>(response, Json) is not { Proof: { } proof } profile
-            || profile.ClientPublicKey != nodes.ClientKey || profile.ServerPublicKey != nodes.ServerKey
-            || profile.MemberId != nodes.Member || Verify<ProfileStamp>(proof, nodes) is not { Purpose: "profile-v1" } stamp
+            || profile.ClientPublicKey != nodes.ClientKey || !Curve25519.IsKey(profile.ServerPublicKey)
+            || profile.ServerPublicKey != nodes.ServerKey && !allowTransfer
+            || profile.MemberId != nodes.Member || Verify<ProfileStamp>(proof, nodes) is not { } stamp
+            || stamp.Purpose != "profile-v1" && !(allowTransfer && stamp.Purpose == "profile-v2")
             || stamp.Issuer != nodes.Issuer || stamp.Subscription != nodes.Subscription || stamp.Role != access.Role
-            || stamp.Member != nodes.Member || stamp.Vpn != nodes.Vpn || stamp.Revision < minimum
+            || stamp.Member != nodes.Member || stamp.Vpn <= 0 || stamp.Revision < minimum
+            || (stamp.Vpn != nodes.Vpn || profile.ServerPublicKey != nodes.ServerKey)
+                && (!allowTransfer || stamp.Purpose != "profile-v2" || access.Role != "subscriptions"
+                    || stamp.Revision <= nodes.Revision)
             || stamp.Revision > now.UtcTicks + 3 * TimeSpan.TicksPerMinute || stamp.Revision < now.UtcTicks - TimeSpan.TicksPerDay
             || stamp.Revision < nodes.Revision && stamp.Digest != access.Baseline
             || stamp.Digest != Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(profile with { Proof = null }, Json)))
@@ -123,9 +134,17 @@ internal static class LinkedProfileReader
         }
 
         var privateKey = Curve25519.Bytes(target.PrivateKey);
-        var shared = Curve25519.Product(privateKey, Curve25519.Bytes(target.ServerKey));
+        var remote = Curve25519.Bytes(profile.ServerPublicKey);
+        var shared = Curve25519.Product(privateKey, remote);
         CryptographicOperations.ZeroMemory(privateKey);
-        var binding = HMACSHA256.HashData(shared, Encoding.UTF8.GetBytes("profile-keys-v1:" + psk));
+        if (shared.All(value => value == 0))
+        {
+            return null;
+        }
+
+        var input = stamp.Purpose == "profile-v2" ? TransportBinding(keys, psk) : "profile-keys-v1:" + psk;
+        var context = Encoding.UTF8.GetBytes(input);
+        var binding = HMACSHA256.HashData(shared, context);
         CryptographicOperations.ZeroMemory(shared);
         if (!CryptographicOperations.FixedTimeEquals(binding, Convert.FromHexString(stamp.Binding)))
         {
@@ -142,6 +161,11 @@ internal static class LinkedProfileReader
             ["AllowedIPs"] = string.Join(", ", profile.AllowedIps),
             ["PersistentKeepalive"] = profile.Keepalive.ToString(CultureInfo.InvariantCulture),
         };
+        if (profile.ServerPublicKey != nodes.ServerKey)
+        {
+            updated["PublicKey"] = profile.ServerPublicKey;
+        }
+
         var result = new List<string>();
         var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in lines)
@@ -179,6 +203,18 @@ internal static class LinkedProfileReader
                 result.Add($"{key} = {updated[key]}");
             }
         }
+    }
+
+    private static string TransportBinding(ILookup<string, string> keys, string psk)
+    {
+        var fields = keys.SelectMany(group => group.Select(value => (Key: group.Key.ToLowerInvariant(), Value: value.Trim())))
+            .Where(item => item.Key is "jc" or "jmin" or "jmax" or "s1" or "s2" or "s3" or "s4"
+                or "h1" or "h2" or "h3" or "h4" or "i1" or "i2" or "i3" or "i4" or "i5"
+                or "headerprotectionkey" or "contentpaddingaddition" or "rekeyaftertime" or "rekeytimeout"
+                or "rejectaftertime" or "keepalivetimeout" or "maxhandshakeattempts" or "randomtrailers" or "disablecookies")
+            .Select(item => $"{item.Key}={item.Value}")
+            .Order(StringComparer.Ordinal);
+        return "profile-keys-v2:" + psk + "\n" + string.Join("\n", fields);
     }
 
     internal static bool Valid(LinkedProfile profile) =>

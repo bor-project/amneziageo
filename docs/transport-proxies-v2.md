@@ -1,17 +1,35 @@
 # Transport proxy catalog v2
 
-The shared client catalog stores local proxies and publications from authenticated
-server hello responses. A configuration selects one `source/id`, or direct UDP.
-A configuration without an explicit choice can select a compatible proxy
-published for it by its provider. A saved reference and its enabled state
-survive catalog refreshes. Disabling the selected proxy uses direct UDP and
-retains the reference. After a network failure the client can try a different
-address of the same proxy, keeping the selection.
+The shared catalog combines local entries with authenticated server publications.
+Each configuration stores its own ordered list of `source/id` references, disabled
+entries and a separate switch for using the list. An automatic publication can
+preselect entries for a new configuration. Proxy use starts off. Turning it off
+keeps the selection and connects directly over UDP. Deselecting the last entry
+turns the switch off. Selecting an entry again leaves the switch off.
+
+## Connection order
+
+With proxies on, the client tries selected entries in list order. It may retry
+another IP address for the same proxy. A transport failure or a missing VPN
+handshake can advance the attempt to the next selected entry. A fresh VPN
+handshake ends the search. If the cycle fails, the client reports the error
+without switching to direct UDP. Cancellation and configuration errors stop
+the cycle.
+
+Windows allows up to 20 seconds per attempt and 70 seconds per cycle. Linux,
+Android and Android TV use 10 and 40 seconds respectively. The cycle deadline
+can expire before every entry has been tried.
+
+Refreshing a publication updates connection details. After a manual reorder,
+the client keeps the chosen order and appends new entries. Disabled entries are
+skipped. A change of priority alone keeps the active connection if its proxy
+is still selected. A legacy single choice remains usable.
 
 ## Published contract
 
 `features.proxiesV2` contains `version: 2`, a stable source GUID, `items`, and the
-existing source proof. Each item retains its stable `id`, name, public host,
+source proof. The `automatic` flag identifies an ordered offer for the configuration.
+Each item retains its stable `id`, name, public host,
 port, path, update time, authorization and destination restrictions.
 
 | Transport | Descriptor | Authorization | Certificate |

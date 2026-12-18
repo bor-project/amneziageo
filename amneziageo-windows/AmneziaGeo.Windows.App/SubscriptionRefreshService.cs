@@ -1,3 +1,4 @@
+using AmneziaGeo.Geo;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -16,7 +17,15 @@ internal sealed class SubscriptionRefreshService(
     private static readonly TimeSpan _tick = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan _afterFailure = TimeSpan.FromHours(1);
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    protected override Task ExecuteAsync(CancellationToken ct)
+    {
+        var changes = LinkedChangeMonitor.RunAsync(broker.WatchLinkedChangesAsync,
+            ex => logger.LogWarning(ex, "subscription notifications could not be checked"), ct);
+        var scheduled = RefreshScheduledAsync(ct);
+        return Task.WhenAll(changes, scheduled);
+    }
+
+    private async Task RefreshScheduledAsync(CancellationToken ct)
     {
         var initial = true;
         while (!ct.IsCancellationRequested)

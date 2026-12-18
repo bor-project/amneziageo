@@ -201,7 +201,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     private bool? _planAttributed;
     private bool _geoAutoCheck = true;
     private int _geoCheckIntervalHours = 24;
-    private bool _subscriptionAutoRefresh = true;
+    private volatile bool _subscriptionAutoRefresh = true;
     private CancellationTokenSource? _subscriptionChecks;
     private int _subscriptionIntervalHours = DefaultSubscriptionIntervalHours;
     private DateTimeOffset _geoCheckedAt;
@@ -3553,7 +3553,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         try
         {
             var offered = new Dictionary<string, ServerOffer>(StringComparer.Ordinal);
-            foreach (var (name, text) in _configs.ToList())
+            foreach (var (name, text) in _configNames.Snapshot())
             {
                 offered[name] = await _offers.OfferAsync(name, text, CancellationToken.None).ConfigureAwait(false);
             }
@@ -3578,7 +3578,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     // Every configuration with its text, for their servers to be asked what they offer.
     private IReadOnlyList<(string Config, string? Text)> OfferTargets() =>
-        [.. _configs.ToList().Select(entry => (entry.Key, (string?)entry.Value))];
+        [.. _configNames.Snapshot().Select(entry => (entry.Key, (string?)entry.Value))];
 
     private async Task<IpcAck> ResetHelloCacheAsync(IReadOnlyList<string> args)
     {
@@ -5533,35 +5533,72 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         else if (!_disposed && _subscriptionChecks is null)
         {
             _subscriptionChecks = CancellationTokenSource.CreateLinkedTokenSource(_geoChecks.Token);
-            _ = RefreshSubscriptionsAsync(_subscriptionChecks.Token);
+            var ct = _subscriptionChecks.Token;
+            _ = Task.Run(() => MonitorSubscriptionsAsync(ct), ct);
         }
+    }
+
+    private async Task MonitorSubscriptionsAsync(CancellationToken ct)
+    {
+        try
+        {
+            var init = EnsureInitAsync();
+            await init.WaitAsync(ct).ConfigureAwait(false);
+            var scheduled = RefreshSubscriptionsAsync(ct);
+            var changes = LinkedChangeMonitor.RunAsync(WatchLinkedChangesAsync,
+                ex => _log.Error("sub", "subscription notifications could not be checked", ex), ct);
+            await Task.WhenAll(scheduled, changes).ConfigureAwait(false);
+        }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log.Error("sub", "automatic subscription checks stopped", ex);
+        }
+    }
+
+    private Task WatchLinkedChangesAsync(CancellationToken ct)
+    {
+        var subscriptions = Subscriptions();
+        return subscriptions.WatchLinkedChangesAsync(_ => Task.FromResult(_subscriptionAutoRefresh),
+            SubscriptionRefreshedAsync, ct);
+    }
+
+    private async Task SubscriptionRefreshedAsync(SubscriptionOutcome outcome)
+    {
+        if (!outcome.Ack.Ok)
+        {
+            _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
+        }
+
+        FlagRewritten(outcome, automatic: true);
+        if (outcome.Rewritten.Count > 0)
+        {
+            await RefreshOffersAsync().ConfigureAwait(false);
+        }
+
+        await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
+        PushSnapshot();
     }
 
     private async Task RefreshSubscriptionsAsync(CancellationToken ct)
     {
         var initial = true;
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(SubscriptionTickSeconds));
+        var interval = TimeSpan.FromSeconds(SubscriptionTickSeconds);
+        using var timer = new PeriodicTimer(interval);
         try
         {
-            await EnsureInitAsync().WaitAsync(ct).ConfigureAwait(false);
             do
             {
                 if (_subscriptionAutoRefresh)
                 {
                     try
                     {
-                        await Subscriptions().AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, OfferTargets(),
-                            OfferSettingsChangedAsync, async outcome =>
-                            {
-                                if (!outcome.Ack.Ok)
-                                {
-                                    _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
-                                }
-
-                                FlagRewritten(outcome, automatic: true);
-                                await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
-                                PushSnapshot();
-                            }, ct).ConfigureAwait(false);
+                        var subscriptions = Subscriptions();
+                        var targets = OfferTargets();
+                        await subscriptions.AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, targets,
+                            OfferSettingsChangedAsync, SubscriptionRefreshedAsync, ct).ConfigureAwait(false);
                         initial = false;
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -5643,7 +5680,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
         public Task<string?> TextAsync(string name, CancellationToken ct)
         {
-            return Task.FromResult(agent._configs.TryGetValue(name, out var text) ? text : null);
+            var text = agent._configNames.Read(name);
+            return Task.FromResult(text);
         }
 
         public Task AddAsync(string name, string confText, CancellationToken ct)

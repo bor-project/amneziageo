@@ -66,15 +66,22 @@ public sealed partial class SubscriptionRefresher
             System.Diagnostics.Debug.WriteLine(ex);
             return new(0, rewritten.Count, 0, rewritten);
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or WgConfigFormatException)
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or WgConfigFormatException or InvalidDataException)
         {
             System.Diagnostics.Debug.WriteLine(ex);
             return new(0, rewritten.Count, 0, rewritten, "configuration-update-write-failed");
         }
     }
 
-    private async Task<SubscriptionResult?> UpdatePublicAsync(Subscription? subscription, List<string> rewritten,
-        string? onlyConfig, bool preview, string? expectedRevision, string? expectedBase, CancellationToken ct)
+    private async Task<SubscriptionResult?> UpdatePublicAsync(
+        Subscription? subscription,
+        List<string> rewritten,
+        string? onlyConfig,
+        bool preview,
+        string? expectedRevision,
+        string? expectedBase,
+        CancellationToken ct,
+        Verification? verification = null)
     {
         ct.ThrowIfCancellationRequested();
         var members = subscription is null
@@ -88,6 +95,11 @@ public sealed partial class SubscriptionRefresher
         foreach (var member in members.Where(one => one.Present))
         {
             var name = member.ConfigName;
+            if (verification is not null && !verification.Changes.ContainsKey(name))
+            {
+                continue;
+            }
+
             var selected = onlyConfig is null || onlyConfig == name;
             var generation = ServerOfferStore.CacheGeneration(store, name);
             var text = await library.TextAsync(name, ct).ConfigureAwait(false);
@@ -154,8 +166,19 @@ public sealed partial class SubscriptionRefresher
                 return NeedOriginal();
             }
 
-            var key = string.Create(CultureInfo.InvariantCulture,
-                $"profile-revision:{nodes.Issuer:D}:{nodes.Subscription}:{nodes.Member}:{nodes.Vpn}:{nodes.ClientKey}");
+            if (verification is not null)
+            {
+                var listener = verification.Changes[name].Listener;
+                var origin = listener.Source!;
+                if (origin.Generation != generation || origin.Before != text || origin.Member != member
+                    || origin.Nodes.Revision != nodes.Revision || origin.Nodes.Issuer != nodes.Issuer
+                    || origin.Nodes.SigningKey != nodes.SigningKey || !mirrors.Any(item => item.Entry == listener.Entry))
+                {
+                    return Stale();
+                }
+            }
+
+            var key = RevisionKey(nodes);
             sources.Add(new PublicSource(member, text, generation, nodes, key, offer, mirrors));
         }
 
@@ -164,7 +187,7 @@ public sealed partial class SubscriptionRefresher
             return null;
         }
 
-        if (missingSource)
+        if (missingSource || verification is not null && sources.Count != verification.Changes.Count)
         {
             return NeedOriginal();
         }
@@ -175,7 +198,8 @@ public sealed partial class SubscriptionRefresher
         {
             var held = await store.GetSettingAsync(source.Key, ct).ConfigureAwait(false);
             var budget = (_fetchTimeout - Stopwatch.GetElapsedTime(started)) / (sources.Count - changes.Count);
-            var (update, failure) = await ReadPublicAsync(source, held, subscription, budget, ct).ConfigureAwait(false);
+            var notice = verification?.Changes[source.Member.ConfigName];
+            var (update, failure) = await ReadPublicAsync(source, held, subscription, budget, ct, notice).ConfigureAwait(false);
             if (update is null)
             {
                 return failure is null ? null : new(0, 0, 0, [], failure);
@@ -216,6 +240,12 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
+            if (verification is not null && (!await verification.Enabled(ct).ConfigureAwait(false)
+                || subscription?.Expires <= DateTimeOffset.UtcNow))
+            {
+                return Stale();
+            }
+
             foreach (var (source, update) in changes)
             {
                 var name = source.Member.ConfigName;
@@ -247,7 +277,7 @@ public sealed partial class SubscriptionRefresher
             }
         }
 
-        if (subscription is null)
+        if (subscription is null || verification is not null)
         {
             return new(0, rewritten.Count, 0, rewritten);
         }
@@ -280,11 +310,22 @@ public sealed partial class SubscriptionRefresher
         string? held,
         Subscription? subscription,
         TimeSpan budget,
-        CancellationToken ct)
+        CancellationToken ct,
+        Notice? notice)
     {
         var nodes = source.Nodes;
         var saved = held?.Split(':', 2);
         var minimum = long.TryParse(saved?[0], NumberStyles.None, CultureInfo.InvariantCulture, out var previous) ? previous : 0;
+        if (notice is not null)
+        {
+            if (notice.Revision <= minimum)
+            {
+                return (null, NeedsOriginal);
+            }
+
+            minimum = notice.Revision;
+        }
+
         var entries = source.Mirrors;
         var started = Stopwatch.GetTimestamp();
         var unreachable = false;
@@ -293,7 +334,12 @@ public sealed partial class SubscriptionRefresher
         var digests = new Dictionary<long, string>();
         if (saved is [_, var digest])
         {
-            digests[minimum] = digest;
+            digests[previous] = digest;
+        }
+
+        if (notice is not null)
+        {
+            digests[notice.Revision] = notice.Digest;
         }
 
         for (var index = 0; index < entries.Count; index++)
@@ -328,9 +374,12 @@ public sealed partial class SubscriptionRefresher
                 var share = remaining / (entries.Count - index);
                 attempt.CancelAfter(share < TimeSpan.FromSeconds(5) ? share : TimeSpan.FromSeconds(5));
                 var pass = JsonSerializer.SerializeToUtf8Bytes(entry.Pass, LinkedProfileReader.Json);
-                var response = await (ReadLinked ?? http.ReadPublicProfileAsync)(address, pass, attempt.Token).ConfigureAwait(false);
+                var endpoint = notice is null ? address : new Uri(address.AbsoluteUri + "/current");
+                var response = await (ReadLinked ?? http.ReadPublicProfileAsync)(endpoint, pass, attempt.Token).ConfigureAwait(false);
                 attempt.Token.ThrowIfCancellationRequested();
-                if (LinkedProfileReader.Merge(nodes, entry, source.Before, response, DateTimeOffset.UtcNow, minimum) is not { } update)
+                var now = DateTimeOffset.UtcNow;
+                var transfer = notice is not null;
+                if (LinkedProfileReader.Merge(nodes, entry, source.Before, response, now, minimum, transfer) is not { } update)
                 {
                     continue;
                 }
@@ -359,7 +408,7 @@ public sealed partial class SubscriptionRefresher
                     tlsError ??= SubscriptionTls.Message(ex, address.AbsoluteUri);
                 }
             }
-            catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException)
+            catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException or WgConfigFormatException or InvalidDataException)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
             }

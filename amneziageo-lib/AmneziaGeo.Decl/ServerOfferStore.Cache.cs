@@ -81,7 +81,9 @@ public static partial class ServerOfferStore
     public static async Task RetainLinksUnderLeaseAsync(IStateStore store, string config, ServerOffer offer, string text)
     {
         await ClearCacheAsync(store, config, Cache(store, config), CancellationToken.None).ConfigureAwait(false);
-        if (ConfigServices.Target(text) is { } point)
+        var now = DateTimeOffset.UtcNow;
+        if (ConfigServices.Target(text) is { } point && LinkedNodes.Read(offer, now) is { } linked
+            && linked.ServerKey == point.ServerKey)
         {
             var retained = offer.Features.Where(pair => pair.Key is LinkedNodes.Feature or LinkedNodes.Access or LinkedNodes.VpnFeature
                 or ServerOffer.SubscriptionFeature).ToDictionary(StringComparer.Ordinal);

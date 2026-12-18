@@ -52,6 +52,9 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
     // the repeat gets through once the verdict lands. IPv6 stays on ALE - no verdict is ever learned for it.
     private Guid _outboundV4 = LayerAleAuthConnectV4;
     private IntPtr _engine = IntPtr.Zero;
+    private readonly List<ulong> _signalFilters = [];
+    private ulong _inboundLuid;
+    private Guid _inboundLayer;
     // Second, non-dynamic handle: only the event options and the subscription live on it.
     private IntPtr _eventEngine = IntPtr.Zero;
     private IntPtr _eventSubscription = IntPtr.Zero;
@@ -595,6 +598,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _others.Clear();
         _otherServers.Clear();
         _offTunnel.Clear();
+        _signalFilters.Clear();
+        _inboundLuid = 0;
         _tunnelLuid = 0;
         logger.LogInformation("Removed this session's traffic filters");
     }
@@ -862,6 +867,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                 logger.LogWarning("part of the tunnel traffic towards this machine is not held off (0x{Code:X8}); the address inside the tunnel stays reachable over what is missing", rest);
             }
 
+            _inboundLuid = luid;
+            _inboundLayer = sublayer;
             var passed = PermitSignal(engine, luidPtr, sublayer, signal);
             if (passed != 0)
             {
@@ -894,6 +901,44 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // The signal of the server to disconnect is the one connection the tunnel may open towards this machine: a
     // permit that names the port and the server beside what the block names outranks it at the same weight.
+    public void UpdateSignal(SignalPlace? signal)
+    {
+        lock (_gate)
+        {
+            if (_engine == IntPtr.Zero || _inboundLuid == 0)
+            {
+                return;
+            }
+
+            var size = sizeof(ulong);
+            var luidPtr = Marshal.AllocHGlobal(size);
+            try
+            {
+                var luid = (long)_inboundLuid;
+                Marshal.WriteInt64(luidPtr, luid);
+                foreach (var filter in _signalFilters)
+                {
+                    var error = FwpmFilterDeleteById0(_engine, filter);
+                    if (error != 0)
+                    {
+                        logger.LogWarning("Could not remove a retired signal filter (0x{Code:X8})", error);
+                    }
+                }
+
+                _signalFilters.Clear();
+                var result = PermitSignal(_engine, luidPtr, _inboundLayer, signal);
+                if (result != 0)
+                {
+                    logger.LogWarning("Could not update the tunnel signal filters (0x{Code:X8})", result);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(luidPtr);
+            }
+        }
+    }
+
     private uint PermitSignal(IntPtr engine, IntPtr luidPtr, Guid sublayer, SignalPlace? signal)
     {
         var failed = 0u;
@@ -922,7 +967,14 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                     Condition(CondIpLocalPort, MatchEqual, FwpUint16, (ushort)signal!.Port),
                     Condition(CondIpRemoteAddress, MatchEqual, six ? FwpV6AddrMask : FwpV4AddrMask, (ulong)maskPtr),
                 ];
-                failed |= AddRaw(engine, sublayer, six ? LayerAleAuthRecvAcceptV6 : LayerAleAuthRecvAcceptV4, WeightInbound, ActionPermit, 0, cond, "Permit the signal of the server to disconnect", out _);
+                var layer = six ? LayerAleAuthRecvAcceptV6 : LayerAleAuthRecvAcceptV4;
+                var error = AddRaw(engine, sublayer, layer, WeightInbound, ActionPermit, 0, cond, "Permit the signal of the server to disconnect", out var filter);
+                if (error == 0)
+                {
+                    _signalFilters.Add(filter);
+                }
+
+                failed |= error;
             }
             finally
             {

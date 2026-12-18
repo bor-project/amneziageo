@@ -46,6 +46,45 @@ public sealed class ServerOffersTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OnlySuccessfulHelloNotifiesTheOwningTunnel()
+    {
+        var events = new List<string>();
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        var answer = Offer(8446, expires);
+        var reply = new HelloReply(answer, true);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        offers.Received += events.Add;
+        await offers.AskAsync("one", Text, CancellationToken.None).ConfigureAwait(false);
+        reply = new HelloReply(null, false);
+        await offers.AskAsync("one", Text, CancellationToken.None).ConfigureAwait(false);
+        await offers.AskAsync("two", Text, CancellationToken.None).ConfigureAwait(false);
+        Assert.Equal(["one"], events);
+    }
+
+    [Fact]
+    public async Task ResetAndRefreshDeliversTheSavedDnsToTheRunningTunnel()
+    {
+        const string json = """
+            {"server":"amneziageo","version":"1","client":"c","features":{"dns":{"mode":"routing","servers":["10.217.85.3"]}}}
+            """;
+        var answer = ServerOffer.Parse(json);
+        var reply = new HelloReply(answer, true);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        await ServerOfferStore.ResetAsync(_store, "one", CancellationToken.None).ConfigureAwait(false);
+        var notified = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        offers.Received += name => notified.TrySetResult(name);
+        offers.WarmFresh("one", Text, null, CancellationToken.None);
+        var timeout = TimeSpan.FromSeconds(10);
+        var config = await notified.Task.WaitAsync(timeout).ConfigureAwait(false);
+        var offer = await ServerOfferStore.ReadAsync(_store, config, Text, CancellationToken.None).ConfigureAwait(false);
+        var dns = offer.Dns();
+
+        Assert.Equal("one", config);
+        Assert.NotNull(dns);
+        Assert.Equal(["10.217.85.3"], dns.Servers);
+    }
+
+    [Fact]
     public async Task AnAnswer_IsKeptAndASilenceLeavesIt()
     {
         var replies = new Queue<HelloReply>([new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true), new HelloReply(null, false)]);

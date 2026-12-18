@@ -1681,14 +1681,20 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         return new IpcAck(true, string.Empty);
     }
 
-    public void RefreshConnectedOffer(string config, CancellationToken ct, Func<Task>? followSignal = null)
+    public ServerOffers ConnectedOffers => ScopeFor(activeScope.OwnerRoot, activeScope.OwnerSid).Offers;
+
+    public void RefreshConnectedOffer(string config, CancellationToken ct)
     {
         var root = activeScope.OwnerRoot;
         var sid = activeScope.OwnerSid;
-        _ = Task.Run(() => RefreshConnectedOfferAsync(root, sid, config, followSignal, ct));
+        _ = Task.Run(() => RefreshConnectedOfferAsync(root, sid, config, ct));
     }
 
-    private async Task RefreshConnectedOfferAsync(string root, string? sid, string config, Func<Task>? followSignal, CancellationToken ct)
+    private async Task RefreshConnectedOfferAsync(
+        string root,
+        string? sid,
+        string config,
+        CancellationToken ct)
     {
         var prior = _connectionScope.Value;
         try
@@ -1696,9 +1702,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             var scope = ScopeFor(root, sid);
             _connectionScope.Value = scope;
             var text = await scope.Store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
-            scope.Offers.WarmFresh(config, text, name => ScopedOfferChangedAsync(scope, name), ct,
-                refreshed: () => !ct.IsCancellationRequested && followSignal is not null && activeScope.IsOwnedBy(root, sid)
-                    ? followSignal() : Task.CompletedTask);
+            scope.Offers.WarmFresh(config, text, name => ScopedOfferChangedAsync(scope, name), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

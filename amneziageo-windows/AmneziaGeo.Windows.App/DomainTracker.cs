@@ -25,6 +25,8 @@ internal sealed class DomainTracker(
     SynSentReset? synReset = null)
 {
     private readonly object _lock = new();
+    private IReadOnlyList<string> _services = [];
+
     private readonly Dictionary<string, HashSet<string>> _current = [];
     // App-discovered remote IPs, unioned into allowed-ips so the watcher and DNS path share one authority. Each
     // carries its last contact and ages on the same idle window as a name: an address nobody talks to is reclaimed
@@ -995,7 +997,9 @@ internal sealed class DomainTracker(
     // True when an IP is still held by another tracked domain or _appIps, excluding the just-applied set.
     private bool IsStillReferenced(string ip, string excludeKey)
     {
-        if (_appIps.ContainsKey(ip))
+        var prefix = ip.Contains(':') ? 128 : 32;
+        var route = $"{ip}/{prefix}";
+        if (_services.Contains(route) || _appIps.ContainsKey(ip))
         {
             return true;
         }
@@ -1052,9 +1056,38 @@ internal sealed class DomainTracker(
         return $"{ip}/{prefix}";
     }
 
-    // Reconciles the routing list's static geoip ranges live on a list change: adds ranges new to the list and
-    // removes ranges that left it. Only the list subset (_listRoutes) is touched; infrastructure routes such as
-    // the tunnel-DNS /32s are never removed.
+    public void SetServices(IReadOnlyList<string> routesInUse)
+    {
+        lock (_lock)
+        {
+            foreach (var old in _services)
+            {
+                if (!_listRoutes.Contains(old))
+                {
+                    _staticRoutes.Remove(old);
+                }
+            }
+
+            _services = routesInUse;
+            _staticRoutes.UnionWith(routesInUse);
+        }
+    }
+
+    public bool KeepsRoute(string route)
+    {
+        lock (_lock)
+        {
+            if (_listRoutes.Contains(route))
+            {
+                return true;
+            }
+
+            var slash = route.IndexOf('/');
+            var ip = slash < 0 ? route : route[..slash];
+            return _appIps.ContainsKey(ip) || _current.Values.Any(set => set.Contains(ip));
+        }
+    }
+
     private void ReconcileStaticRoutes(IReadOnlyList<string> freshRoutes)
     {
         var addedCidrs = new List<string>();
@@ -1097,6 +1130,11 @@ internal sealed class DomainTracker(
             foreach (var cidr in _listRoutes.Where(c => !fresh.Contains(c)).ToList())
             {
                 _listRoutes.Remove(cidr);
+                if (_services.Contains(cidr))
+                {
+                    continue;
+                }
+
                 _staticRoutes.Remove(cidr);
                 routes.RemoveTunnelCidr(cidr, index.Value);
                 removed++;

@@ -114,7 +114,7 @@ internal sealed class DnsProxy
     // leaves the names to it, which then follows the network the machine is on.
     private volatile IPAddress _tunnelUpstream;
     private volatile IPAddress? _tunnelUpstreamSecondary;
-    private readonly bool _network;
+    private volatile bool _network;
     // The index of the adapter a query to the tunnel's resolver leaves by; null while it is not known.
     private readonly Func<uint?>? _tunnelInterface;
     private volatile IPAddress _localUpstream;
@@ -154,7 +154,8 @@ internal sealed class DnsProxy
     private IPAddress? _clientAddress;
 
     // How the resolver behind the tunnel is asked, and the transport that answered last.
-    private readonly NameUpstream _tunnelAsk;
+    private volatile NameUpstream _tunnelAsk;
+    private readonly string _dnsTransport;
     private readonly DohResolver? _doh;
     // Addresses the system got in place of the real ones; null while nothing looks for them.
     private SubstitutedAddresses? _substituted;
@@ -166,7 +167,8 @@ internal sealed class DnsProxy
     /// </summary>
     public DnsProxy(IReadOnlyList<GeoDomain> domains, IReadOnlyList<GeoDomain> blockDomains, IPAddress tunnelUpstream, IPAddress localUpstream, IPAddress? lanUpstream, IReadOnlyList<IPAddress> lanPool, bool localIsLan, IReadOnlyList<string> localDomains, IReadOnlyList<GeoDomain> directDomains, DomainTracker? tracker, ILogger<DnsProxy> logger, bool stripV6, IPAddress? tunnelSecondary = null, AppDnsTracker? appDns = null, RoutingCache? routing = null, bool listen = true, Func<uint?>? tunnelInterface = null, string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Default, AppDnsTracker? passDns = null, bool networkAnswers = false, NameUpstream? tunnelResolver = null)
     {
-        _tunnelInterface = tunnelInterface;
+        _dnsTransport = dnsTransport;
+        _tunnelInterface = () => _network ? null : tunnelInterface?.Invoke();
         _network = networkAnswers;
         _appDns = appDns;
         _passDns = passDns;
@@ -189,12 +191,7 @@ internal sealed class DnsProxy
         _doh = AmneziaGeo.Ipc.DnsTransports.Of(dnsTransport) == AmneziaGeo.Ipc.DnsTransports.Plain
             ? null
             : new DohResolver(DohResolver.DefaultUrl, DohResolver.DefaultAddress, TimeSpan.FromMilliseconds(UpstreamTimeoutMs * 2), PinToTunnel);
-        _tunnelAsk = tunnelResolver ?? new NameUpstream(
-            dnsTransport,
-            (query, token) => ForwardAsync(query, _tunnelUpstream, _tunnelUpstreamSecondary, token, _tunnelInterface?.Invoke()),
-            (query, token) => StreamDns.AskAsync(query, _tunnelUpstream, TimeSpan.FromMilliseconds(UpstreamTimeoutMs), PinToTunnel, token),
-            _doh is null ? null : (query, token) => _doh.AskAsync(query, token),
-            line => _logger.LogInformation("{Line}", line));
+        _tunnelAsk = tunnelResolver ?? CreateUpstream();
 
         if (!listen)
         {
@@ -525,6 +522,69 @@ internal sealed class DnsProxy
         // A tracked name a Direct or Block rule now claims leaves the tunnel at once.
         PruneDepartedDomains();
         return true;
+    }
+
+    /// <summary>
+    /// Selects the DNS transport for the active upstream.
+    /// </summary>
+    private NameUpstream CreateUpstream()
+    {
+        var transport = _network ? AmneziaGeo.Ipc.DnsTransports.Plain : _dnsTransport;
+        var timeout = TimeSpan.FromMilliseconds(UpstreamTimeoutMs);
+        return new NameUpstream(
+            transport,
+            (query, token) =>
+            {
+                var index = _tunnelInterface?.Invoke();
+                return ForwardAsync(query, _tunnelUpstream, _tunnelUpstreamSecondary, token, index);
+            },
+            (query, token) => StreamDns.AskAsync(query, _tunnelUpstream, timeout, PinToTunnel, token),
+            _network || _doh is null ? null : (query, token) => _doh.AskAsync(query, token),
+            line => _logger.LogInformation("{Line}", line));
+    }
+
+    internal bool UpdateTunnel(IReadOnlyList<string> resolvers, bool network)
+    {
+        if (resolvers.Count == 0 || !IPAddress.TryParse(resolvers[0], out var primary))
+        {
+            return false;
+        }
+
+        var secondary = resolvers.Count > 1 && IPAddress.TryParse(resolvers[1], out var other) ? other : null;
+        lock (_localGate)
+        {
+            if (network && _lanUpstream is { } lan)
+            {
+                primary = lan;
+                secondary = _lanPool.FirstOrDefault(one => !one.Equals(lan));
+            }
+
+            if (_network == network && primary.Equals(_tunnelUpstream) && Equals(secondary, _tunnelUpstreamSecondary))
+            {
+                return false;
+            }
+
+            if (_localUpstream.Equals(_tunnelUpstream))
+            {
+                _localUpstream = primary;
+            }
+
+            _tunnelUpstream = primary;
+            _tunnelUpstreamSecondary = secondary;
+            if (_network != network)
+            {
+                _network = network;
+                _tunnelAsk = CreateUpstream();
+            }
+            else
+            {
+                _tunnelAsk.Reset();
+            }
+
+            _cache.Clear();
+            _bypass.Clear();
+            return true;
+        }
     }
 
     /// <summary>

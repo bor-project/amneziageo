@@ -322,56 +322,29 @@ internal sealed class TunnelRunner(
         // the config DNS, reached through the tunnel; add its /32 to routes. The network of the machine answers them
         // past the tunnel where the config picks it.
         var lanResolvers = dns.CaptureUpstream();
-        var vpnDns = VpnDns.Pick(await store.GetConfigDnsAsync(name), offer.Dns(), ConfigResolvers(config), PrivateNetworks.Beside(routes.LocalSubnets()));
-        var configDns = vpnDns.Network ? lanResolvers : V4(vpnDns.Servers);
-        var echoes = vpnDns.Network ? TunnelResolvers([]) : TunnelResolvers(configDns);
-        var tunnelResolver = vpnDns.Network && lanResolvers.Count > 0 ? lanResolvers : echoes;
-        // Resolvers take this tunnel only while it looks names up itself; the ones of the network never do.
-        var routedResolvers = vpnDns.Network
-            ? RoutedResolvers(echoes, false, false, useCarrier)
-            : RoutedResolvers(tunnelResolver, duties.HoldsResolver, trackDomains, useCarrier);
-        if (vpnDns.Network)
+        var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
+        var handlesNames = duties.HoldsResolver || trackDomains;
+        var encrypted = DnsTransports.Of(appSettings.DnsTransport) != DnsTransports.Plain;
+        var ipv6 = !stripV6;
+        var allowSignal = transport?.AllowSignal ?? true;
+        TunnelServices PlanServices(ServerOffer server)
         {
-            logger.LogInformation("{Name}: the names through the tunnel are asked of the network of this machine, {Resolvers}, past the tunnel", name, string.Join(", ", tunnelResolver));
-        }
-        else if (routedResolvers.Count < tunnelResolver.Count)
-        {
-            logger.LogInformation("{Name}: another tunnel looks this machine's names up, so {Resolvers} are left to it and take no route here", name, string.Join(", ", tunnelResolver));
+            var local = routes.LocalSubnets();
+            return TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, handlesNames, useCarrier, encrypted, geoSplit);
         }
 
-        // The resolver asked over HTTPS rides the tunnel as well, or its answers are no safer than the plain ones.
-        if (routedResolvers.Count > 0 && AmneziaGeo.Ipc.DnsTransports.Of(appSettings.DnsTransport) != AmneziaGeo.Ipc.DnsTransports.Plain)
+        var services = PlanServices(offer);
+        var configDns = services.Servers;
+        var echoes = services.Echoes;
+        var tunnelResolver = services.Resolvers;
+        var routedResolvers = services.Routed;
+        var signal = services.Signal;
+        var resolverRoutes = new HashSet<string>(services.Routes, StringComparer.Ordinal);
+        foreach (var route in services.Routes)
         {
-            routedResolvers = [.. routedResolvers, DohResolver.DefaultAddress.ToString()];
-        }
-
-        // A resolver inside a network this machine stands in stays on the adapter of that network.
-        var resolversAtHome = PrivateNetworks.InsideLocal(routedResolvers, routes.LocalSubnets());
-        if (resolversAtHome.Count > 0)
-        {
-            routedResolvers = [.. routedResolvers.Except(resolversAtHome, StringComparer.Ordinal)];
-            logger.LogWarning("{Name}: {Resolvers} lie inside a network this machine stands in, so they stay on its own adapter and take no route into the tunnel; what is asked of them is answered by the host of that network, not by the server of the tunnel", name, string.Join(", ", resolversAtHome));
-        }
-
-        // Resolver /32s are infrastructure: routed through the tunnel so the tunnel DNS stays reachable. Collect
-        // them so they can be excluded from the reconcilable list set below - a list range that happens to equal a
-        // resolver IP must never be torn down by the live reconcile, or DNS through the tunnel dies.
-        var resolverRoutes = new HashSet<string>(StringComparer.Ordinal);
-        if (geoSplit)
-        {
-            foreach (var server in routedResolvers)
+            if (!geoRoutes.Contains(route))
             {
-                if (!IPAddress.TryParse(server, out _))
-                {
-                    continue;
-                }
-
-                var route = $"{server}/32";
-                resolverRoutes.Add(route);
-                if (!geoRoutes.Contains(route))
-                {
-                    geoRoutes.Add(route);
-                }
+                geoRoutes.Add(route);
             }
         }
 
@@ -390,30 +363,13 @@ internal sealed class TunnelRunner(
             }
         }
 
-        // The server takes the tunnel down by a signal from its own address inside it: the way back to that
-        // address rides along with the resolver infrastructure, so the signal is answered through the tunnel.
-        var signal = TunnelSignal.Of(offer, config, !stripV6, transport?.AllowSignal ?? true);
-        if (signal is not null && PrivateNetworks.InsideLocal(signal.Sources, routes.LocalSubnets()) is { Count: > 0 } signalAtHome)
-        {
-            logger.LogWarning("{Name}: its server sends the signal to disconnect from {Sources}, inside a network this machine stands in, so that address stays on its own adapter and the signal is not listened for; a tunnel the server takes down is noticed by its silence", name, string.Join(", ", signalAtHome));
-            signal = null;
-        }
-
-        IReadOnlyList<string> signalRoutes = signal?.Routes ?? [];
-        foreach (var route in signalRoutes)
-        {
-            resolverRoutes.Add(route);
-            if (!geoRoutes.Contains(route))
-            {
-                geoRoutes.Add(route);
-            }
-        }
-
+        // Keep list ownership independent of changing service addresses.
+        var infrastructure = new HashSet<string>(inboundRoutes, StringComparer.Ordinal);
         // The private networks the configuration itself reaches, less the ones this machine stands in.
         var ownNetworks = geoSplit ? PrivateNetworks.ForTunnel(config, routes.LocalSubnets()) : [];
         // The ranges the list keeps on the adapter beside the infrastructure.
         var listRules = activeList?.Rules ?? geo?.Rules ?? [];
-        var standing = StandingRanges.Of(carriedRoutes, listRules, geoSplit, inboundRoutes.Count > 0, ownNetworks, resolverRoutes);
+        var standing = StandingRanges.Of(carriedRoutes, listRules, geoSplit, inboundRoutes.Count > 0, ownNetworks, infrastructure);
         var inboundReturn = standing.Return;
         foreach (var route in inboundReturn)
         {
@@ -433,9 +389,7 @@ internal sealed class TunnelRunner(
             logger.LogInformation("{Name}: answers to {Ranges} take the tunnel from the start, so a request that arrives first is answered too", name, string.Join(", ", inboundReturn));
         }
 
-        // Reconcilable list ranges = the list's own ranges MINUS resolver infrastructure, so a range that
-        // coincides with a tunnel-DNS resolver /32 stays advertised (in _staticRoutes) but is never in _listRoutes.
-        var listRoutes = carriedRoutes.Where(r => !resolverRoutes.Contains(r)).ToList();
+        var listRoutes = carriedRoutes.Where(r => !infrastructure.Contains(r)).ToList();
 
         // A range a rule names outright stands from the start: it is one line, not a database, and a destination
         // inside it is otherwise reached only by contact the tracker sees, which an echo request never makes.
@@ -472,7 +426,7 @@ internal sealed class TunnelRunner(
 
         // Split starts with those and the resolver infrastructure, and a database destination earns its /32 on
         // contact. Materializing a geo database up front is what put thousands of routes on the adapter.
-        var startupRoutes = geoSplit ? resolverRoutes.Concat(standing.All).ToList() : geoRoutes;
+        var startupRoutes = geoSplit ? resolverRoutes.Union(standing.All).ToList() : geoRoutes;
         var allowedIps = AllowedIpsResolver.Build(geoSplit, WgConfigEditor.GetAllowedIps(config), startupRoutes);
         if (stripV6)
         {
@@ -489,6 +443,12 @@ internal sealed class TunnelRunner(
             // Everything rides the tunnel, but the default belongs to the tunnel carrying the machine: this one
             // takes the ranges its own rules name, and they win over the default by being the longer match.
             allowedIps = [.. allowedIps.Union(geoRoutes, StringComparer.Ordinal)];
+        }
+
+        IReadOnlyList<string> fixedRoutes = geoSplit ? inboundRoutes : WgConfigEditor.GetAllowedIps(original);
+        if (!geoSplit)
+        {
+            allowedIps = [.. allowedIps.Union(services.Routes)];
         }
 
         if (allowedIps.Count == 0)
@@ -597,7 +557,7 @@ internal sealed class TunnelRunner(
 
         // The own network's resolvers outside the ranges kept off the tunnel keep their own path in a full tunnel, and
         // in a split one as well where the names through the tunnel are left to them: a range of the list may cover them.
-        var lanResolverRoutes = geoSplit && !vpnDns.Network ? new List<string>() : OffLinkResolvers(lanResolvers, vpnDns.Network ? routedResolvers : [.. tunnelResolver, .. routedResolvers], exclusionCidrs);
+        var lanResolverRoutes = geoSplit && !services.Network ? new List<string>() : OffLinkResolvers(lanResolvers, services.Network ? routedResolvers : [.. tunnelResolver, .. routedResolvers], exclusionCidrs);
         foreach (var cidr in lanResolverRoutes)
         {
             if (seenCidrs.Add(cidr))
@@ -668,12 +628,13 @@ internal sealed class TunnelRunner(
         session.Clear();
         // The inbound ranges join the resolvers outside the cache: a Direct rule covering the tunnel network would
         // otherwise pull the answers onto the physical path.
-        var pinnedRoutes = new List<string>(routedResolvers);
+        var initialPins = services.Pins(geoSplit);
+        var pinnedRoutes = new List<string>(initialPins);
         pinnedRoutes.AddRange(inboundRoutes);
-        pinnedRoutes.AddRange(signalRoutes);
         // What the rules and the connection itself send through the tunnel stays open to the programs the list
         // keeps direct.
         _throughPinned = [.. pinnedRoutes];
+        _throughRanges = proxyRanges;
         _throughTunnel = [.. proxyRanges, .. _throughPinned];
         // The server and the own network's resolvers keep the routes set up for them.
         var bypassed = new List<string>(lanResolverRoutes);
@@ -684,7 +645,7 @@ internal sealed class TunnelRunner(
 
         pinnedRoutes.AddRange(bypassed);
 
-        _standingBasis = new StandingBasis(geoSplit, ownNetworks, new HashSet<string>(resolverRoutes, StringComparer.Ordinal), [.. pinnedRoutes], inboundRoutes, inboundAddresses);
+        _standingBasis = new StandingBasis(geoSplit, ownNetworks, infrastructure, [.. pinnedRoutes], inboundRoutes, inboundAddresses);
         _standing = standing;
         pinnedRoutes.AddRange(inboundReturn);
         var routing = new RoutingCache(applier, liveDestinations, geoSplit, proxyRanges, listDirect, blockRoutes, appSettings.RouteTtlSeconds, loggerFactory.CreateLogger<RoutingCache>(), pinnedRoutes, duties.CarriesDefault);
@@ -707,8 +668,80 @@ internal sealed class TunnelRunner(
         // The agent answers the UI from its own process, where these caches do not exist, and a rule change is
         // announced the same way instead of being polled for.
         var runningPeer = DescribePeer(node, original, config);
+        var signalOpened = false;
+        var firewallReady = Task.CompletedTask;
+        var changes = new SemaphoreSlim(1, 1);
+        var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
+        async Task<string> ChangeAsync(string op, CancellationToken ct)
+        {
+            await changes.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (op == RuntimeSnapshotPipe.OpRules)
+                {
+                    await ApplyRulesAsync(routing, name, ct).ConfigureAwait(false);
+                    return "ok";
+                }
+
+                if (linked || peerKeyForServices is null || _standingBasis is not { } basis)
+                {
+                    return "-";
+                }
+
+                var fresh = await ServerOfferStore.ReadAsync(store, name, original, ct).ConfigureAwait(false);
+                if (!fresh.Ours)
+                {
+                    return "-";
+                }
+
+                var next = PlanServices(fresh);
+                var newSignal = !TunnelSignal.Same(services.Signal, next.Signal);
+                if (newSignal)
+                {
+                    await firewallReady.WaitAsync(ct).ConfigureAwait(false);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                if (!RefreshRoutes(name, peerKeyForServices, routing, basis, fixedRoutes, services, next))
+                {
+                    return "-";
+                }
+
+                if (newSignal)
+                {
+                    firewall.UpdateSignal(next.Signal);
+                    if (next.Signal is { } place)
+                    {
+                        signalOpened = InboundFirewall.AllowSignal(name, place, logger);
+                    }
+                    else if (signalOpened)
+                    {
+                        InboundFirewall.RemoveSignal(name, logger);
+                        signalOpened = false;
+                    }
+                }
+
+                if (session.Proxy?.UpdateTunnel(next.Resolvers, next.Network) == true && duties.HoldsResolver)
+                {
+                    dns.FlushCache();
+                }
+
+                services = next;
+                return "ok";
+            }
+            finally
+            {
+                changes.Release();
+            }
+        }
+
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
+            if (op is RuntimeSnapshotPipe.OpOffer or RuntimeSnapshotPipe.OpRules)
+            {
+                return ChangeAsync(op, ct);
+            }
+
             if (op == RuntimeSnapshotPipe.OpVpnPeer)
             {
                 return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(runningPeer with { Guarded = killSwitch && firewall.Enabled }));
@@ -744,6 +777,7 @@ internal sealed class TunnelRunner(
                 var trackerStatic = geoSplit ? startupRoutes : geoRoutes;
                 var trackerList = geoSplit ? standing.All.ToList() : listRoutes;
                 tracker = new DomainTracker(store, routes, uapi, loggerFactory.CreateLogger<DomainTracker>(), name, peer, trackerStatic, trackerList, appSettings.RouteTtlSeconds, stripV6, routing, synReset);
+                tracker.SetServices(services.Routes);
                 session.SetTracker(tracker);
                 routing.SetAdoptionCheck(tracker.Holds);
             }
@@ -846,8 +880,8 @@ internal sealed class TunnelRunner(
 
         // The names the network of the machine answers leave by the routing table, over plain DNS, and follow it when
         // the machine moves to another network.
-        var networkAnswers = vpnDns.Network;
-        var proxy = StartProxy(trackDomains ? domains : [], blockDomains, stripV6, geoSplit, tunnelResolver, localResolver, lanResolvers, exclusionDomains, directDomains, tracker, appDns, passDns, routing, duties.HoldsResolver, networkAnswers ? () => null : TunnelInterface, networkAnswers ? AmneziaGeo.Ipc.DnsTransports.Plain : appSettings.DnsTransport, appSettings.RouteTtlSeconds, networkAnswers);
+        var networkAnswers = services.Network;
+        var proxy = StartProxy(trackDomains ? domains : [], blockDomains, stripV6, geoSplit, tunnelResolver, localResolver, lanResolvers, exclusionDomains, directDomains, tracker, appDns, passDns, routing, duties.HoldsResolver, TunnelInterface, appSettings.DnsTransport, appSettings.RouteTtlSeconds, networkAnswers);
         session.SetProxy(proxy);
 
         // The names kept on the own network with these suffixes.
@@ -1067,12 +1101,12 @@ internal sealed class TunnelRunner(
             [.. inboundRoutes.Concat(inboundReturn).Distinct(StringComparer.OrdinalIgnoreCase)], logger);
 
         // The signal of the server reaches the port the agent listens on, from the server alone.
-        var signalOpened = signal is not null && InboundFirewall.AllowSignal(name, signal, logger);
+        signalOpened = signal is not null && InboundFirewall.AllowSignal(name, signal, logger);
 
         // Permits the selected carrier executable.
         var underlayAppPath = selectedProxy?.Record.Proxy.Transport is "http" or "xhttp" or "quic" ? XHttpProcess.ExecutablePath
             : legacyCarrier ? TunnelPaths.WsTunnelExe() : useCarrier ? Environment.ProcessPath : null;
-        _ = Task.Run(() => ArmFirewallAsync(name, killSwitch, !stripV6, underlayAppPath, bypassCidrs, peers, endpoint, routing, inboundRoutes.Count == 0, signal, otherVpns, sessionCts.Token));
+        firewallReady = Task.Run(() => ArmFirewallAsync(name, killSwitch, !stripV6, underlayAppPath, bypassCidrs, peers, endpoint, routing, inboundRoutes.Count == 0, signal, otherVpns, sessionCts.Token));
 
         // Re-flush after the adapter appears to drop bring-up-window poison.
         if (applied)
@@ -1176,11 +1210,13 @@ internal sealed class TunnelRunner(
             logger.LogInformation("{Name}: the session ended after {Elapsed} ms; removing its routes, firewall rules and DNS changes", name, connectSw.ElapsedMilliseconds);
             uapi.Close(name);
             var cleanup = new SessionCleanup(logger, name);
-            cleanup.Run("the state of the session", () =>
+            await cleanup.RunAsync("the state of the session", async () =>
             {
                 proxy?.MarkEnding();
                 // Cancel before disabling: arming re-checks the token after Enable, so a late arm undoes itself.
                 sessionCts.Cancel();
+                await changes.WaitAsync().ConfigureAwait(false);
+                changes.Release();
                 session.Clear();
                 _appGateway?.Dispose();
                 _appGateway = null;
@@ -1188,7 +1224,7 @@ internal sealed class TunnelRunner(
                 _directAppMatcher = null;
                 _blockAppMatcher = null;
                 _processImages = null;
-            });
+            }).ConfigureAwait(false);
             if (routing is not null)
             {
                 // Written out before the entries go, so the next session starts from the destinations this one used.
@@ -2136,6 +2172,7 @@ internal sealed class TunnelRunner(
 
     // The ranges that stay open on the tunnel adapter to the programs the list keeps direct: the ones the
     // connection itself holds there, and those with what the rules send through the tunnel.
+    private IReadOnlyList<string> _throughRanges = [];
     private IReadOnlyList<string> _throughPinned = [];
     private IReadOnlyList<string> _throughTunnel = [];
     // The bring-up facts the standing ranges of an edited list are worked out from.
@@ -2153,12 +2190,6 @@ internal sealed class TunnelRunner(
     // Answers the agent: the cache snapshot it renders, or a rule change it just persisted.
     private async Task<string> ServeAsync(string op, RoutingCache routing, string tunnelName, CancellationToken ct)
     {
-        if (op == RuntimeSnapshotPipe.OpRules)
-        {
-            await ApplyRulesAsync(routing, tunnelName, ct);
-            return "ok";
-        }
-
         if (op == RuntimeSnapshotPipe.OpLent)
         {
             return await AdoptLentAsync(tunnelName, ct) ? "ok" : "-";
@@ -2388,6 +2419,7 @@ internal sealed class TunnelRunner(
     // list keeps direct has changed.
     private bool Opens(IReadOnlyList<string> tunneled)
     {
+        _throughRanges = tunneled;
         IReadOnlyList<string> through = [.. tunneled, .. _throughPinned];
         if (through.SequenceEqual(_throughTunnel, StringComparer.Ordinal))
         {
@@ -2445,7 +2477,79 @@ internal sealed class TunnelRunner(
     // infrastructure, what the cache holds outside it and the inbound access.
     private sealed record StandingBasis(bool Split, IReadOnlyList<string> OwnNetworks, IReadOnlySet<string> Infrastructure, IReadOnlyList<string> Pinned, IReadOnlyList<string> InboundRoutes, IReadOnlyList<string> InboundAddresses);
 
-    // Works out the ranges the edited list keeps standing and hands the answers to inbound access to the cache and the firewall.
+    private bool RefreshRoutes(
+        string name,
+        string peer,
+        RoutingCache routing,
+        StandingBasis basis,
+        IReadOnlyList<string> fixedRoutes,
+        TunnelServices previous,
+        TunnelServices next)
+    {
+        var sameResolvers = basis.Split || previous.Routed.SequenceEqual(next.Routed);
+        if (sameResolvers && previous.Routes.SequenceEqual(next.Routes))
+        {
+            return true;
+        }
+
+        var tracker = session.Tracker;
+        var index = routes.FindTunnelIndex(name);
+        if (index is null)
+        {
+            return false;
+        }
+
+        bool Retained(string route) => fixedRoutes.Contains(route)
+            || basis.Infrastructure.Contains(route) || _standing.All.Contains(route)
+            || tracker?.KeepsRoute(route) == true;
+
+        var servicePins = next.Pins(basis.Split);
+        var pinned = new List<string>(servicePins);
+        pinned.AddRange(basis.InboundRoutes);
+        var through = pinned.ToArray();
+        pinned.AddRange(session.Bypassed);
+        var protection = pinned.Concat(_standing.Return).ToList();
+        var previousPins = routing.PinnedRoutes;
+        var combined = protection.Union(previousPins).ToList();
+        routing.Pin(combined);
+        uapi.FlushWithdrawals();
+
+        void Withdraw(IReadOnlyList<string> retired)
+        {
+            if (!uapi.RemoveAllowedIps(name, peer, retired))
+            {
+                logger.LogWarning("{Name}: the engine could not withdraw {Count} obsolete service prefixes", name, retired.Count);
+            }
+        }
+
+        var applied = TunnelServices.Apply(previous.Routes, next.Routes, Retained,
+            added => uapi.AddAllowedIps(name, peer, added),
+            route => routes.AddTunnelCidr(route, index.Value),
+            route => routes.RemoveTunnelCidr(route, index.Value),
+            Withdraw);
+        if (!applied)
+        {
+            routing.Pin(previousPins);
+            logger.LogWarning("{Name}: could not install the new service routes", name);
+            return false;
+        }
+
+        tracker?.SetServices(next.Routes);
+        _standingBasis = basis with { Pinned = pinned };
+        _throughPinned = through;
+        routing.Pin(protection);
+        if (Opens(_throughRanges))
+        {
+            KeepOffTunnel(name);
+        }
+
+        var retired = previous.Routes.Where(route => !Retained(route));
+        var updated = session.ConfigRoutes.Except(retired).Union(next.Routes).ToList();
+        session.SetPlan(session.Mode, session.ListName, updated);
+        logger.LogInformation("{Name}: applied the service routes from hello without reconnecting", name);
+        return true;
+    }
+
     private StandingRanges? Restand(RoutingCache routing, string tunnelName, RoutingList? list, IReadOnlyList<string> carried)
     {
         if (_standingBasis is not { } basis)

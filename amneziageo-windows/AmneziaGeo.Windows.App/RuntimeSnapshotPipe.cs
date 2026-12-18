@@ -28,6 +28,7 @@ internal static class RuntimeSnapshotPipe
     /// Announces that the routing rules changed and the cache must be re-decided.
     /// </summary>
     public const string OpRules = "rules";
+    public const string OpOffer = "offer";
 
     /// <summary>
     /// Asks only for the live counts, without serialising every held destination.

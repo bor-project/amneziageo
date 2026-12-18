@@ -11,6 +11,8 @@ namespace AmneziaGeo.Geo;
 /// </summary>
 public sealed class ServerOffers
 {
+    public event Action<string>? Received;
+
     /// <summary>
     /// How long a pass must still stand for a speed run to take it.
     /// </summary>
@@ -105,7 +107,7 @@ public sealed class ServerOffers
     /// as it stands. Returns the offer that holds afterwards.
     /// </summary>
     public async Task<ServerOffer> AskAsync(string config, string? text, CancellationToken ct) =>
-        (await AskBindingAsync(config, text, false, ct).ConfigureAwait(false)).Offer;
+        (await AskBindingAsync(config, text, false, ct, received: Received).ConfigureAwait(false)).Offer;
 
     /// <summary>
     /// Asks the server of a config now and returns the websocket front that holds for its tunnel afterwards: null
@@ -228,7 +230,7 @@ public sealed class ServerOffers
                 try
                 {
                     var before = await OfferAsync(target.Config, target.Text, deadline.Token).ConfigureAwait(false);
-                    var (after, bound) = await AskBindingAsync(target.Config, target.Text, true, deadline.Token, manual: true).ConfigureAwait(false);
+                    var (after, bound) = await AskBindingAsync(target.Config, target.Text, true, deadline.Token, manual: true, received: Received).ConfigureAwait(false);
                     if (changed is not null && (bound || !before.Settles(after)))
                     {
                         await changed(target.Config).ConfigureAwait(false);
@@ -319,8 +321,14 @@ public sealed class ServerOffers
         return (selected.Record.Proxy.Host, selected.Record.Proxy.Port);
     }
 
-    private async Task<(ServerOffer Offer, bool Bound)> AskBindingAsync(string config, string? text,
-        bool refresh, CancellationToken ct, bool manual = false, ServerOffer? connectedOffer = null)
+    private async Task<(ServerOffer Offer, bool Bound)> AskBindingAsync(
+        string config,
+        string? text,
+        bool refresh,
+        CancellationToken ct,
+        bool manual = false,
+        ServerOffer? connectedOffer = null,
+        Action<string>? received = null)
     {
         if (ConfigServices.Target(text) is not { } point)
         {
@@ -424,6 +432,11 @@ public sealed class ServerOffers
         }
 
         await ServerOfferStore.WriteAsync(_store, config, point, offer, now, ct).ConfigureAwait(false);
+        if (offer.Ours)
+        {
+            received?.Invoke(config);
+        }
+
         if (offer.Ours != (kept?.Offer.Ours ?? false))
         {
             _note?.Invoke(offer.Ours
@@ -700,7 +713,9 @@ public sealed class ServerOffers
 
             var generation = ServerOfferStore.CacheGeneration(_store, config);
             var before = await OfferAsync(config, text, ct).ConfigureAwait(false);
-            var (after, bound) = await AskBindingAsync(config, text, refresh, ct, connectedOffer: connectedOffer).ConfigureAwait(false);
+            var received = false;
+            var (after, bound) = await AskBindingAsync(config, text, refresh, ct, connectedOffer: connectedOffer,
+                received: _ => received = true).ConfigureAwait(false);
             if (generation != ServerOfferStore.CacheGeneration(_store, config))
             {
                 return;
@@ -723,8 +738,18 @@ public sealed class ServerOffers
 
             if (routingChanged && ConfigServices.Target(text) is { } point)
             {
-                await ServerOfferStore.ResetIfCurrentAsync(_store, config, generation, ct,
-                    token => ServerOfferStore.WriteAsync(_store, config, point, after, _time.GetUtcNow(), token)).ConfigureAwait(false);
+                var now = _time.GetUtcNow();
+                var keptFresh = await ServerOfferStore.ResetIfCurrentAsync(_store, config, generation, ct,
+                    token => ServerOfferStore.WriteAsync(_store, config, point, after, now, token)).ConfigureAwait(false);
+                if (!keptFresh)
+                {
+                    return;
+                }
+            }
+
+            if (received)
+            {
+                Received?.Invoke(config);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

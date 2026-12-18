@@ -105,6 +105,10 @@ internal sealed partial class ConfigRunner(
 
     // The listener the server of the session takes the tunnel down through.
     private CancellationTokenSource? _signalRun;
+    private readonly object _signalGate = new();
+    private ServerOffers? _connectedOffers;
+    private Action<string>? _received;
+    private SignalPlace? _listening;
 
     /// <summary>
     /// Runs sessions per target change.
@@ -350,7 +354,6 @@ internal sealed partial class ConfigRunner(
                 }
 
                 _failedNode = _linkedPeer?.Id ?? LinkedVpn.Original;
-                StopSignal();
                 StopLossProbe();
                 _linkedPeer = null;
 
@@ -407,7 +410,6 @@ internal sealed partial class ConfigRunner(
         }
         finally
         {
-            StopSignal();
             StopLossProbe();
             sessions.Of(config).Closed();
 
@@ -1510,14 +1512,40 @@ internal sealed partial class ConfigRunner(
         _ = Task.Run(() => probe.RunAsync(token), token);
         if (peer is null)
         {
+            var offers = broker.ConnectedOffers;
+            var updates = new SemaphoreSlim(1, 1);
+            void Received(string name)
+            {
+                if (name == config && !token.IsCancellationRequested)
+                {
+                    _ = Task.Run(() => FollowOfferAsync(config, offers, updates, token), token);
+                }
+            }
+
+            _connectedOffers = offers;
+            _received = Received;
+            offers.Received += Received;
             StartSignal(config, place, token);
-            broker.RefreshConnectedOffer(config, token, () => FollowSignalAsync(config, place, token));
+            Received(config);
+            broker.RefreshConnectedOffer(config, token);
         }
     }
 
     private void StopLossProbe()
     {
-        _lossRun?.Cancel();
+        if (_connectedOffers is { } offers)
+        {
+            offers.Received -= _received;
+            _connectedOffers = null;
+            _received = null;
+        }
+
+        lock (_signalGate)
+        {
+            _lossRun?.Cancel();
+            StopSignal();
+        }
+
         _lossRun?.Dispose();
         _lossRun = null;
         _loss = null;
@@ -1540,23 +1568,68 @@ internal sealed partial class ConfigRunner(
         return TunnelSignal.Of(offer, text, Ipv6Plan.Enabled(transport, text), transport?.AllowSignal ?? true);
     }
 
-    private async Task FollowSignalAsync(string config, SignalPlace? current, CancellationToken ct)
+    private async Task FollowOfferAsync(
+        string config,
+        ServerOffers offers,
+        SemaphoreSlim updates,
+        CancellationToken ct)
     {
-        var wanted = await SignalForAsync(config, ct).ConfigureAwait(false);
-        if (!ct.IsCancellationRequested && wanted is not null && !TunnelSignal.Same(current, wanted))
+        try
         {
-            control.Invalidate();
+            await updates.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (offers != broker.ConnectedOffers || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                var reply = RuntimeSnapshotPipe.Send(config, RuntimeSnapshotPipe.OpOffer, logger);
+                if (reply == "ok" && !ct.IsCancellationRequested)
+                {
+                    var wanted = await SignalForAsync(config, ct).ConfigureAwait(false);
+                    if (offers == broker.ConnectedOffers)
+                    {
+                        StartSignal(config, wanted, ct);
+                    }
+                }
+            }
+            finally
+            {
+                updates.Release();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "{Config}: could not refresh live service addresses", config);
         }
     }
 
     private void StartSignal(string config, SignalPlace? place, CancellationToken ct)
     {
-        StopSignal();
-        if (place is null)
+        lock (_signalGate)
         {
-            return;
-        }
+            if (ct.IsCancellationRequested || TunnelSignal.Same(_listening, place))
+            {
+                return;
+            }
 
+            StopSignal();
+            if (place is null)
+            {
+                return;
+            }
+
+            _listening = place;
+            Listen(config, place, ct);
+        }
+    }
+
+    private void Listen(string config, SignalPlace place, CancellationToken ct)
+    {
         var run = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var session = run.Token;
         _signalRun = run;
@@ -1564,7 +1637,7 @@ internal sealed partial class ConfigRunner(
             () => ServerSignal.ListenAsync(place, () => ServerAskedDownAsync(config, session),
                 (message, ex) => OfferNote($"{config}: {message}", ex), session, () =>
                 {
-                    broker.RefreshConnectedOffer(config, session, () => FollowSignalAsync(config, place, session));
+                    broker.RefreshConnectedOffer(config, session);
                     return Task.CompletedTask;
                 }),
             CancellationToken.None);
@@ -1576,6 +1649,7 @@ internal sealed partial class ConfigRunner(
         _signalRun?.Cancel();
         _signalRun?.Dispose();
         _signalRun = null;
+        _listening = null;
     }
 
     // Takes the machine off the tunnel on the signal of its server, the way its user does.

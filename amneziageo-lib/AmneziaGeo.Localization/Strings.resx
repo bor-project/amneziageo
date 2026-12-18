@@ -3050,6 +3050,9 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Main_AppProxyDirectHint" xml:space="preserve">
     <value>Apps are added under «Through VPN» and «Direct».</value>
   </data>
+  <data name="Main_AppDirectBlockHint" xml:space="preserve">
+    <value>You can add apps under “{0}” and “{1}”.</value>
+  </data>
   <data name="Main_AppOnlyDirectHint" xml:space="preserve">
     <value>Apps are added under «Direct» only.</value>
   </data>

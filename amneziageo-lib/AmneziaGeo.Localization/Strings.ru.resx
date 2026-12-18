@@ -3050,6 +3050,9 @@
   <data name="Main_AppProxyDirectHint" xml:space="preserve">
     <value>Приложения добавляются в «Через VPN» и «Напрямую».</value>
   </data>
+  <data name="Main_AppDirectBlockHint" xml:space="preserve">
+    <value>Приложения можно добавить в разделы «{0}» и «{1}».</value>
+  </data>
   <data name="Main_AppOnlyDirectHint" xml:space="preserve">
     <value>Приложения добавляются только в «Напрямую».</value>
   </data>

@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -36,11 +37,20 @@ public sealed partial class SubscriptionRefreshTests
         using var client = new HttpClient(mirrors);
         using var http = NotificationHttp(client);
         var service = new SubscriptionService(http, _store, _library);
+        var before = Assert.Single(await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false));
         var applied = new List<SubscriptionOutcome>();
         await service.WatchLinkedChangesAsync(Enabled, Applied, ct).ConfigureAwait(false);
         var result = Assert.Single(applied);
         Assert.True(result.Ack.Ok, result.Ack.Message);
         Assert.Equal(2, result.Updated);
+        var after = Assert.Single(await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false));
+        Assert.Equal(before.CheckedAt, after.CheckedAt);
+        Assert.Equal(before.Revision, after.Revision);
+        Assert.NotNull(after.LinkedAppliedAt);
+        var listed = await service.ListAsync(ct).ConfigureAwait(false);
+        var entries = JsonSerializer.Deserialize<List<SubscriptionEntry>>(listed.Message, IpcJson.Options);
+        var entry = Assert.Single(entries!);
+        Assert.Equal(after.LinkedAppliedAt.Value.ToUnixTimeSeconds(), entry.CheckedAt);
         var changed = result.Rewritten.Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(["one", "two"], changed);
         Assert.Equal(4, mirrors.Notices.Count);

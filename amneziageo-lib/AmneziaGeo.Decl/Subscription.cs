@@ -27,7 +27,8 @@ public sealed record Subscription(
     string Pin = "",
     bool FromHello = false,
     string Fault = "",
-    string FaultDetail = "")
+    string FaultDetail = "",
+    DateTimeOffset? LinkedAppliedAt = null)
 {
     /// <summary>
     /// Whether the server holds another revision than the one read last.

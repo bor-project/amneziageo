@@ -85,6 +85,17 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             name);
     }
 
+    private static long DisplayMoment(Subscription item)
+    {
+        if (item.LastError.Length == 0 && item.LinkedAppliedAt is { } applied
+            && (item.CheckedAt is null || applied > item.CheckedAt))
+        {
+            return applied.ToUnixTimeSeconds();
+        }
+
+        return item.CheckedAt?.ToUnixTimeSeconds() ?? 0;
+    }
+
     /// <summary>
     /// Отдаёт подписки списком записей в JSON.
     /// </summary>
@@ -101,7 +112,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             item.Download,
             item.Total,
             item.Expires?.ToUnixTimeSeconds() ?? 0,
-            item.CheckedAt?.ToUnixTimeSeconds() ?? 0,
+            DisplayMoment(item),
             item.LastError,
             members.Count(member => Belongs(member, item.Name) && member.Present),
             members.Count(member => Belongs(member, item.Name) && !member.Present),

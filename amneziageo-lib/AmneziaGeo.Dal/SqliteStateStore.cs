@@ -424,6 +424,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
 
             // Why the server of a config keeps the subscription off.
             await AddColumnAsync(connection, schema, "subscriptions", "fault", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "subscriptions", "linked_applied_at", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscriptions", "fault_detail", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
 
             // Whether the server keeps a list read-only, and the configuration whose server last handed the list out.
@@ -1430,7 +1431,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.CommandText =
                     """
                     SELECT name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error,
-                           revision, offered, pin, from_hello, fault, fault_detail
+                           revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at
                     FROM subscriptions
                     ORDER BY name;
                     """;
@@ -1456,7 +1457,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                             reader.GetString(12),
                             reader.GetInt64(13) != 0,
                             reader.GetString(14),
-                            reader.GetString(15)));
+                            reader.GetString(15),
+                            ReadMoment(reader.GetString(16))));
                     }
                 }
             }
@@ -1478,8 +1480,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             {
                 command.CommandText =
                     """
-                    INSERT INTO subscriptions (name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error, revision, offered, pin, from_hello, fault, fault_detail, created_at, updated_at)
-                    VALUES ($name, $url, $title, $interval, $upload, $download, $total, $expires, $checked, $error, $revision, $offered, $pin, $hello, $fault, $faultDetail, $updated, $updated)
+                    INSERT INTO subscriptions (name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error, revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, created_at, updated_at)
+                    VALUES ($name, $url, $title, $interval, $upload, $download, $total, $expires, $checked, $error, $revision, $offered, $pin, $hello, $fault, $faultDetail, $applied, $updated, $updated)
                     ON CONFLICT(name) DO UPDATE SET
                         url            = excluded.url,
                         title          = excluded.title,
@@ -1496,6 +1498,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                         from_hello     = excluded.from_hello,
                         fault          = excluded.fault,
                         fault_detail   = excluded.fault_detail,
+                        linked_applied_at = excluded.linked_applied_at,
                         updated_at     = excluded.updated_at;
                     """;
                 command.Parameters.AddWithValue("$name", subscription.Name);
@@ -1506,6 +1509,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.Parameters.AddWithValue("$download", subscription.Download);
                 command.Parameters.AddWithValue("$total", subscription.Total);
                 command.Parameters.AddWithValue("$expires", WriteMoment(subscription.Expires));
+                var applied = WriteMoment(subscription.LinkedAppliedAt);
+                command.Parameters.AddWithValue("$applied", applied);
                 command.Parameters.AddWithValue("$checked", WriteMoment(subscription.CheckedAt));
                 command.Parameters.AddWithValue("$error", subscription.LastError);
                 command.Parameters.AddWithValue("$revision", subscription.Revision);

@@ -70,7 +70,8 @@
         <TextBlock Text="{l:Tr Transport_ServicesPortHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
       </StackPanel>
       <TextBox Classes="field" Width="110" HorizontalAlignment="Left" Text="{Binding ServicesPort}" PlaceholderText="{Binding ServicesPortDefault}"
-               ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
+               ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.AllowEmpty="True"
+               controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
                Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
                Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}"
                Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gapTop8}" />

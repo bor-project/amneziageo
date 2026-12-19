@@ -1601,7 +1601,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                 break;
             case VpnStage.Connected:
                 _active = true;
-                if (_boundStatus != ConnectionStatus.Connected)
+                var connected = _boundStatus != ConnectionStatus.Connected || _boundTarget != session;
+                _boundStatus = ConnectionStatus.Connected;
+                _boundTarget = session;
+                if (connected)
                 {
                     FindAppsLater();
                     if (!string.IsNullOrEmpty(session))
@@ -1611,8 +1614,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                     }
                 }
 
-                _boundStatus = ConnectionStatus.Connected;
-                _boundTarget = session;
                 ClearConnectFailure();
                 break;
             case VpnStage.Disconnected:
@@ -3590,6 +3591,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var connected = await _offers.OfferAsync(args[0], text, CancellationToken.None).ConfigureAwait(false);
         await ServerOfferStore.ResetAsync(_store, args[0], CancellationToken.None).ConfigureAwait(false);
         await RefreshOffersAsync().ConfigureAwait(false);
+        PushSnapshot();
         _offers.WarmFresh(args[0], text, OfferChangedAsync, CancellationToken.None, connected);
         return Ok();
     }

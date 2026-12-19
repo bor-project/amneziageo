@@ -347,7 +347,8 @@ public sealed class ServerOffers
         var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
         var selected = state.Selections.FirstOrDefault(one => one.Config == config);
         var proxied = selected is not null ? (selected.Reference is not null || selected.Automatic) && selected.Enabled : transport?.UseWebSocket == true;
-        var inside = manual ? null : await InsideAsync(config, asked, kept?.Offer ?? connectedOffer, proxied, ct).ConfigureAwait(false);
+        var previous = kept?.Offer ?? connectedOffer;
+        var inside = manual ? null : await InsideAsync(config, asked, previous, text, proxied, ct).ConfigureAwait(false);
         if (!manual && proxied && inside is null && _carried?.Invoke(config) == true && _askConfined is { } confined)
         {
             var carried = await confined(config, asked with { InsideTunnel = true }, ct).ConfigureAwait(false);
@@ -471,16 +472,43 @@ public sealed class ServerOffers
         return changed || before != (await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false)).Revision;
     }
 
-    // Asks the server inside the tunnel, while the tunnel of the config carries and the server named where it answers
-    // there; null when no server of ours answered there, so the question goes past the tunnel.
-    private async Task<HelloReply?> InsideAsync(string config, ServiceTarget point, ServerOffer? offer, bool proxied, CancellationToken ct)
+    // Asks the service through the connected tunnel.
+    private async Task<HelloReply?> InsideAsync(
+        string config,
+        ServiceTarget point,
+        ServerOffer? offer,
+        string? text,
+        bool proxied,
+        CancellationToken ct)
     {
-        if (offer is null || _carried?.Invoke(config) != true)
+        if (_carried?.Invoke(config) != true)
         {
             return null;
         }
 
-        var origin = offer.Inside() is { Length: > 0 } plain ? plain : offer.ServicesInside();
+        var origin = offer?.Inside() is { Length: > 0 } plain ? plain : offer?.ServicesInside() ?? string.Empty;
+        if (origin.Length == 0 && proxied && text is not null && _insidePath is not null && _askConfined is not null)
+        {
+            foreach (var gateway in ConfiguredGateways(text))
+            {
+                if (!await _insidePath(config, gateway, ct).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                var host = gateway.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{gateway}]" : gateway.ToString();
+                var endpoint = string.Create(CultureInfo.InvariantCulture, $"http://{host}:{point.Port}");
+                var target = point with { Origin = endpoint, InsideTunnel = true };
+                var answer = await _askConfined(config, target, ct).ConfigureAwait(false);
+                if (answer.Offer is { Ours: true })
+                {
+                    return answer;
+                }
+            }
+
+            return null;
+        }
+
         if (origin.Length == 0 || proxied && (_insidePath is null || _askConfined is null
             || !Uri.TryCreate(origin, UriKind.Absolute, out var uri)
             || !IPAddress.TryParse(uri.Host.Trim('[', ']'), out var address)
@@ -497,6 +525,32 @@ public sealed class ServerOffers
         return reply.Offer is { Ours: true } ? reply : null;
     }
 
+    // Selects private tunnel gateways listed as DNS servers in the profile.
+    private static IEnumerable<IPAddress> ConfiguredGateways(string text)
+    {
+        var addresses = WgConfigEditor.GetAddresses(text);
+        var allowed = WgConfigEditor.GetAllowedIps(text);
+        var ranges = TunnelInbound.Ranges(addresses, allowed, false);
+        var hosts = TunnelInbound.Hosts(ranges);
+        var own = TunnelInbound.Hosts(addresses);
+        var dns = WgConfigEditor.GetDns(text);
+        var reachable = PrivateNetworks.Reachable(text);
+        var servers = PrivateNetworks.InsideLocal(dns, reachable);
+        foreach (var server in servers)
+        {
+            if (!IPAddress.TryParse(server, out var address))
+            {
+                continue;
+            }
+
+            var ip = address.ToString();
+            if (hosts.Contains(ip) && !own.Contains(ip))
+            {
+                yield return address;
+            }
+        }
+    }
+
     private async Task<HelloReply?> AtRunningProxyAsync(string config, ServiceTarget point, int servicesPort, CancellationToken ct)
     {
         var port = servicesPort > 0 ? servicesPort : point.Port;
@@ -507,7 +561,13 @@ public sealed class ServerOffers
             return null;
         }
 
-        var reply = await _askManual(point with { Port = port }, ct).ConfigureAwait(false);
+        var target = point with { Port = port };
+        var reply = await _askManual(target, ct).ConfigureAwait(false);
+        if (reply.Offer is not { Ours: true })
+        {
+            _note?.Invoke($"{config}: hello at the active WebSocket service failed ({reply.Fault})", null);
+        }
+
         return reply.Offer is { Ours: true } ? reply : null;
     }
 

@@ -277,7 +277,7 @@ public sealed partial class SubscriptionRefresher
             }
         }
 
-        if (subscription is null || verification is not null)
+        if (subscription is null || (verification is not null && rewritten.Count == 0))
         {
             return new(0, rewritten.Count, 0, rewritten);
         }
@@ -286,7 +286,11 @@ public sealed partial class SubscriptionRefresher
             .FirstOrDefault(one => one.Name == subscription.Name && one.Url == subscription.Url);
         if (latestSubscription is not null)
         {
-            await store.SaveSubscriptionAsync(latestSubscription with { CheckedAt = DateTimeOffset.UtcNow, LastError = "" }, ct)
+            var now = DateTimeOffset.UtcNow;
+            var saved = verification is null
+                ? latestSubscription with { CheckedAt = now, LastError = "" }
+                : latestSubscription with { LinkedAppliedAt = now };
+            await store.SaveSubscriptionAsync(saved, ct)
                 .ConfigureAwait(false);
         }
 

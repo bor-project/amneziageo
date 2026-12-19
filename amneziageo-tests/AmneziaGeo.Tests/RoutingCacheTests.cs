@@ -12,6 +12,38 @@ namespace AmneziaGeo.Tests;
 /// </summary>
 public sealed class RoutingCacheTests
 {
+    [Fact]
+    public void PeerHostRouteWinsOverRangeUntilPeerReleasesIt()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true, proxy: [YandexRange]);
+        var address = IPAddress.Parse(YandexAddress);
+        var held = true;
+        cache.SetRangeOwnerCheck(ip => held && ip.Equals(address));
+
+        cache.Note(address);
+        cache.Note(address);
+        Assert.Empty(applier.Tunneled);
+        held = false;
+        cache.Note(address);
+        var installed = Assert.Single(applier.Tunneled);
+        Assert.Equal(YandexAddress, installed);
+    }
+
+    [Fact]
+    public async Task WarmRangeCannotReclaimPeerHost()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true, proxy: [YandexRange], hot: 1);
+        var now = DateTimeOffset.UtcNow;
+        var route = new RememberedRoute(YandexAddress, nameof(RouteVerdict.Proxy), false, false, now);
+        cache.SetRangeOwnerCheck(_ => true);
+        var count = cache.Restore([route]);
+        Assert.Equal(1, count);
+        await cache.WarmAsync(CancellationToken.None).ConfigureAwait(false);
+        Assert.Empty(applier.Tunneled);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

@@ -135,7 +135,24 @@ public sealed class RoutingCache
     private Func<IPAddress, bool>? _adopted;
     // Takes the destination of a dropped datagram into the tunnel where every datagram rides it.
     private Func<IPAddress, bool>? _datagrams;
+    private Func<IPAddress, bool>? _rangeOwnedElsewhere;
     private RuleSet _rules;
+
+    public void SetRangeOwnerCheck(Func<IPAddress, bool> check)
+    {
+        Volatile.Write(ref _rangeOwnedElsewhere, check);
+    }
+
+    private bool RangeOwnedElsewhere(Entry entry)
+    {
+        if (entry.ByApp || entry.ByName)
+        {
+            return false;
+        }
+
+        var check = Volatile.Read(ref _rangeOwnedElsewhere);
+        return check?.Invoke(entry.Address) == true;
+    }
     private int _size;
     private int _applied;
     private int _installed;
@@ -891,7 +908,10 @@ public sealed class RoutingCache
 
             if (pair.Value.Plan == RoutePlan.Tunnel)
             {
-                tunnelled.Add(pair.Value);
+                if (!RangeOwnedElsewhere(pair.Value))
+                {
+                    tunnelled.Add(pair.Value);
+                }
             }
             else if (pair.Value.Plan is RoutePlan.Bypass or RoutePlan.Permit or RoutePlan.Drop)
             {
@@ -1572,7 +1592,7 @@ public sealed class RoutingCache
             // leaves through the tunnel interface, which the kill-switch permits wholesale.
             if (entry.Plan == RoutePlan.Tunnel)
             {
-                if (!_applier.TryTunnel(entry.Address))
+                if (RangeOwnedElsewhere(entry) || !_applier.TryTunnel(entry.Address))
                 {
                     return false;
                 }

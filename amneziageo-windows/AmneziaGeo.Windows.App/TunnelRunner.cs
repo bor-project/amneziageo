@@ -652,6 +652,9 @@ internal sealed partial class TunnelRunner(
         pinnedRoutes.AddRange(inboundReturn);
         var routing = new RoutingCache(applier, liveDestinations, geoSplit, proxyRanges, listDirect, blockRoutes, appSettings.RouteTtlSeconds, loggerFactory.CreateLogger<RoutingCache>(), pinnedRoutes, duties.CarriesDefault);
         routing.Spare(TunnelAddressCheck.Expected(WgConfigEditor.GetAddresses(config)));
+        var adapterIndex = default(uint?);
+        uint? TunnelInterface() => adapterIndex ??= routes.FindTunnelIndex(name);
+        SetRangeOwners(routing, standing, peers, TunnelInterface);
         routing.Stand(aroundLocal.Kept);
         // What the previous session used most is taken back from the store: the verdicts an address settled are
         // taken again under the list in force now, and each takes its path with the connection.
@@ -889,10 +892,6 @@ internal sealed partial class TunnelRunner(
             tracker.SetAppMemoryCheck(appMemory.Holds);
             _ = Task.Run(() => appMemory.RunAsync(sessionCts.Token));
         }
-
-        // The adapter this tunnel's own lookups leave by.
-        var adapterIndex = default(uint?);
-        uint? TunnelInterface() => adapterIndex ??= routes.FindTunnelIndex(name);
 
         // The names the network of the machine answers leave by the routing table, over plain DNS, and follow it when
         // the machine moves to another network.

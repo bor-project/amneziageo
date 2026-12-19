@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.NetworkInformation;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Routing;
@@ -10,6 +12,127 @@ internal sealed partial class TunnelRunner
 {
     private IReadOnlyList<string> _knownPeers = [];
     private PreparedRules? _prepared;
+
+    private void SetRangeOwners(
+        RoutingCache routing,
+        StandingRanges standing,
+        IReadOnlyList<string> peers,
+        Func<uint?> tunnelInterface)
+    {
+        var hosts = new HashSet<IPAddress>();
+        foreach (var range in standing.Named)
+        {
+            if (TryHost(range, out var address))
+            {
+                hosts.Add(address);
+            }
+        }
+
+        routing.SetRangeOwnerCheck(Owned);
+
+        bool Owned(IPAddress address)
+        {
+            if (hosts.Contains(address))
+            {
+                return true;
+            }
+
+            if (peers.Count == 0)
+            {
+                return false;
+            }
+
+            var index = tunnelInterface();
+            return HeldByPeer(address, index, peers);
+        }
+    }
+
+    private static bool TryHost(
+        string range,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? address)
+    {
+        address = null;
+        if (!range.EndsWith("/32", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var text = range[..^3];
+        return IPAddress.TryParse(text, out address);
+    }
+
+    private bool HeldByPeer(
+        IPAddress address,
+        uint? index,
+        IReadOnlyList<string> peers)
+    {
+        var holder = routes.HolderOf(address, index);
+        return holder.HasValue && peers.Any(peer => routes.FindTunnelIndex(peer) == holder);
+    }
+
+    private async Task WaitForHandoffAsync(
+        string tunnelName,
+        StandingRanges standing,
+        IReadOnlyList<string> peers,
+        CancellationToken ct)
+    {
+        var added = standing.Named.Except(_standing.Named);
+        var hosts = new HashSet<IPAddress>();
+        var index = default(uint?);
+        foreach (var range in added)
+        {
+            if (!TryHost(range, out var address))
+            {
+                continue;
+            }
+
+            index ??= routes.FindTunnelIndex(tunnelName);
+            if (HeldByPeer(address, index, peers))
+            {
+                hosts.Add(address);
+            }
+        }
+
+        if (hosts.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var network = IPGlobalProperties.GetIPGlobalProperties();
+            await DrainAsync(hosts, network.GetActiveTcpConnections, ct).ConfigureAwait(false);
+        }
+        catch (NetworkInformationException ex)
+        {
+            logger.LogWarning(ex, "Unable to inspect TCP sessions before the route change");
+        }
+    }
+
+    internal static async Task DrainAsync(
+        HashSet<IPAddress> hosts,
+        Func<TcpConnectionInformation[]> connections,
+        CancellationToken ct)
+    {
+        var until = Environment.TickCount64 + 2000;
+        while (Environment.TickCount64 < until)
+        {
+            ct.ThrowIfCancellationRequested();
+            var active = connections();
+            if (!active.Any(IsBusy))
+            {
+                return;
+            }
+
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+
+        bool IsBusy(TcpConnectionInformation connection)
+        {
+            return connection.State is TcpState.SynSent or TcpState.SynReceived or TcpState.Established
+                && hosts.Contains(connection.RemoteEndPoint.Address);
+        }
+    }
 
     private sealed record PreparedRules(
         ActiveRoutingListMaterialization Current,
@@ -112,6 +235,11 @@ internal sealed partial class TunnelRunner
             return null;
         }
 
+        if (tracker is not null && peers.Length > 0 && standing is { Named.Count: > 0 })
+        {
+            await WaitForHandoffAsync(tunnelName, standing, peers, ct).ConfigureAwait(false);
+        }
+
         var fresh = Squared(carried, standing);
         if (tracker is not null && fresh is not null && !tracker.PrepareRanges(fresh))
         {
@@ -153,6 +281,12 @@ internal sealed partial class TunnelRunner
         var held = routing.Snapshot();
         var named = ApplyAppRules(routing, edited, tunnelName);
         var standing = pending.Standing;
+        if (standing is not null)
+        {
+            var index = default(uint?);
+            SetRangeOwners(routing, standing, pending.Peers, () => index ??= routes.FindTunnelIndex(tunnelName));
+        }
+
         Restand(routing, tunnelName, standing);
         var tunneled = current.Routes;
         if (standing is { Networks.Count: > 0 })

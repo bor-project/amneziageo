@@ -4,6 +4,8 @@ using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Routing;
+using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Windows.App;
 using AmneziaGeo.Windows.App.Fleet;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -25,6 +27,76 @@ public sealed class FleetNameTransferTests
     private static readonly GeoDomain Exact = new(GeoDomainKind.Full, Host);
     private static readonly NameRules Category = new([Broad], [], []);
     private static readonly NameRules Specific = new([Exact], [], []);
+
+    [Theory]
+    [InlineData("reserve", RouteVerdict.Proxy)]
+    [InlineData("block", RouteVerdict.Block)]
+    [InlineData("direct", RouteVerdict.Direct)]
+    public void OfflineTargetAndReturnReuseBothAddressFamilies(
+        string fallback,
+        RouteVerdict expected)
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        fleet.SetOrder(["reserve", "target"]);
+        fleet.SetRole("reserve", TunnelRoles.Primary);
+        fleet.SetRole("target", TunnelRoles.Reserve);
+        fleet.Add("reserve");
+        fleet.Add("target");
+        var key = FleetTargets.Key(ListId, "domain:" + Host);
+        var target = RuleTarget.Parse("target");
+        var spare = RuleTarget.Parse(fallback);
+        var route = new RuleRoute(target, spare);
+        fleet.SetTarget(key, route);
+        var rule = new GeoRule(GeoRuleKind.Domain, Host);
+        var now = DateTimeOffset.UtcNow;
+        var answer = new DomainResolution(Host, [First, V6], now);
+        var snapshot = new KnownNames(ListId, [answer]);
+
+        Check("target", RouteVerdict.Proxy);
+        fleet.Remove("target");
+        Check("reserve", expected);
+        if (expected == RouteVerdict.Block)
+        {
+            var alternate = RuleTarget.Parse("reserve");
+            var updated = new RuleRoute(target, alternate);
+            fleet.SetTarget(key, updated);
+            Check("reserve", RouteVerdict.Proxy);
+        }
+
+        fleet.Add("target");
+        Check("target", RouteVerdict.Proxy);
+        var released = fleet.Share("reserve", ListId, [rule]);
+        Assert.Empty(released);
+
+        void Check(string name, RouteVerdict verdict)
+        {
+            var share = fleet.Share(name, ListId, [rule]);
+            var current = Assert.Single(share);
+            var rules = current.Role switch
+            {
+                RouteRole.Block => new NameRules([], [], [Exact]),
+                RouteRole.Direct => new NameRules([], [Exact], []),
+                _ => Specific
+            };
+            var owner = new FleetLentOwner(name, rules);
+            var transfer = FleetNameTransfer.Select(name, ListId, [owner], [snapshot], now, Lifetime);
+            if (verdict == RouteVerdict.Proxy)
+            {
+                var ips = transfer.Tunnel.SelectMany(row => row.Ips).ToArray();
+                Assert.Equal([First, V6], ips);
+                return;
+            }
+
+            Assert.Empty(transfer.Tunnel);
+            foreach (var ip in answer.Ips)
+            {
+                var address = IPAddress.Parse(ip);
+                var actual = transfer.Verdict(address);
+                Assert.Equal(verdict, actual);
+            }
+        }
+    }
 
     [Fact]
     public void OnlyCurrentAnswersFromTheSameListSurvive()

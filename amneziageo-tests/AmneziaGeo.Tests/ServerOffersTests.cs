@@ -513,6 +513,76 @@ public sealed class ServerOffersTests : IAsyncLifetime
         Assert.Equal("first", (await offers.OfferAsync("office", Text, CancellationToken.None).ConfigureAwait(false)).WebSocketPath);
     }
 
+    [Theory]
+    [InlineData("10.217.85.5/32", "10.217.85.1", "10.217.85.0/24", "http://10.217.85.1:17851")]
+    [InlineData("fd00:1::5/128", "fd00:1::1", "fd00:1::/64", "http://[fd00:1::1]:17851")]
+    public async Task ColdProxyAsksTheConfiguredGatewayInsideItsTunnel(
+        string address,
+        string dns,
+        string network,
+        string origin)
+    {
+        var text = $"[Interface]\nAddress = {address}\nDNS = 1.1.1.1, {dns}\nPrivateKey = a\n"
+            + $"[Peer]\nPublicKey = b\nAllowedIPs = {network}\nEndpoint = vpn.example:17851\n";
+        var transport = new ConfigTransport("office", true, AllowSignal: false) { ServicesPort = 17852 };
+        await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
+        var reply = ServerOffer.Parse("""
+            {"server":"amneziageo","version":"2","client":"office","features":{"disconnect":{"port":28561,"allowed":true}}}
+            """);
+        var hello = new HelloReply(reply, true);
+        var requests = new List<ServiceTarget>();
+        var offers = new ServerOffers(
+            _store,
+            ask: (_, _) => throw new InvalidOperationException("Unexpected external hello."),
+            carried: name => name == "office",
+            insidePath: (name, ip, _) => Task.FromResult(name == "office" && ip.ToString() == dns),
+            askConfined: (_, point, _) =>
+            {
+                requests.Add(point);
+                return Task.FromResult(hello);
+            });
+        await ServerOfferStore.ResetAsync(_store, "office", CancellationToken.None).ConfigureAwait(false);
+        var result = await offers.AskAsync("office", text, CancellationToken.None).ConfigureAwait(false);
+        var sent = Assert.Single(requests);
+        Assert.True(sent.InsideTunnel);
+        Assert.Equal(origin, sent.Origin);
+        Assert.Equal("vpn.example", sent.Host);
+        Assert.False(sent.TakesSignal);
+        Assert.True(result.SignalAllowed);
+        var kept = await offers.OfferAsync("office", text, CancellationToken.None).ConfigureAwait(false);
+        Assert.True(kept.SignalAllowed);
+    }
+
+    [Theory]
+    [InlineData("10.217.85.1", false)]
+    [InlineData("10.217.85.2", true)]
+    [InlineData("10.217.85.5", true)]
+    [InlineData("8.8.8.8", true)]
+    public async Task AColdProxySkipsUnroutedOrUnrelatedResolvers(
+        string dns,
+        bool reachable)
+    {
+        var text = $"[Interface]\nAddress = 10.217.85.5/32\nDNS = {dns}\nPrivateKey = a\n"
+            + "[Peer]\nPublicKey = b\nAllowedIPs = 10.217.85.0/24\nEndpoint = vpn.example:17851\n";
+        var transport = new ConfigTransport("office", true);
+        await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
+        var unknown = new HelloReply(null, false);
+        var offers = new ServerOffers(
+            _store,
+            ask: (_, _) => throw new InvalidOperationException("Unexpected external hello."),
+            carried: _ => true,
+            insidePath: (_, _, _) => Task.FromResult(reachable),
+            askConfined: (_, point, _) =>
+            {
+                Assert.Empty(point.Origin);
+                Assert.True(point.InsideTunnel);
+                return Task.FromResult(unknown);
+            });
+        var error = await Assert.ThrowsAsync<TransportProxyFault>(
+            () => offers.AskAsync("office", text, CancellationToken.None)).ConfigureAwait(false);
+        Assert.Equal("proxy-service-unavailable", error.Code);
+    }
+
     [Fact]
     public async Task AProxyUsesATunnelConfinedFreshHelloAfterCacheReset()
     {

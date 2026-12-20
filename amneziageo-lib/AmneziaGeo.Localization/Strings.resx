@@ -920,7 +920,7 @@
     <value>Traffic for addresses and apps in this list will go directly, without VPN.</value>
   </data>
   <data name="Main_RoleBlockHint" xml:space="preserve">
-    <value>Traffic for addresses in this list will be blocked.</value>
+    <value>Traffic for addresses and apps in this list will be blocked.</value>
   </data>
   <data name="Main_RoleProxyRouteHint" xml:space="preserve">
     <value>Traffic for addresses in this list will go by the route picked on the entry.</value>

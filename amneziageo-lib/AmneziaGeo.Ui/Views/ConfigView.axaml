@@ -300,13 +300,17 @@
 
             <StackPanel Spacing="8" IsVisible="{Binding HasVpnPriorities}">
               <TextBlock Text="{l:Tr Main_VpnPriority}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
-              <ItemsControl ItemsSource="{Binding VpnPriorities}" IsEnabled="{Binding !VpnPriorityBusy}">
+              <ItemsControl Grid.IsSharedSizeScope="True" ItemsSource="{Binding VpnPriorities}" IsEnabled="{Binding !VpnPriorityBusy}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:VpnPriorityRow">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,2">
+                    <Grid ColumnSpacing="8" Margin="0,2">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="VpnPriority" />
+                      </Grid.ColumnDefinitions>
                       <TextBlock Text="{Binding Address}" TextWrapping="Wrap" VerticalAlignment="Center" />
                       <Button Grid.Column="1" Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
-                              Click="OnVpnPriority" VerticalAlignment="Center" AutomationProperties.Name="{Binding Address}">
+                              Click="OnVpnPriority" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Center" AutomationProperties.Name="{Binding Address}">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                           <TextBlock Text="{Binding Slot.Text}" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center" />
                           <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />

@@ -1,6 +1,6 @@
 # AmneziaGeo
 
-**English** | [Русский](README.ru.md)
+**English** | [Русский](README.ru.md) | [简体中文](README.zh-CN.md)
 
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-0078D6)
 ![engine](https://img.shields.io/badge/engine-AmneziaWG-2E7D32)

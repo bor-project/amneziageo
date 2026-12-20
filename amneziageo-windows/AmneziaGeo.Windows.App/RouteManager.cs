@@ -1245,6 +1245,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
             return true;
         }
 
+        var requested = row.Metric;
         if (result != ErrorObjectAlreadyExists || GetIpForwardEntry2(ref row) != NoError
             || !MatchesTunnelPrefix(adapter, prefix, row.InterfaceIndex, row.DestinationPrefix.PrefixLength))
         {
@@ -1253,6 +1254,16 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
 
         if (Managed(row.Protocol))
         {
+            var promote = PromoteHostMetric(ip.AddressFamily, prefix, row.Metric, requested);
+            if (promote)
+            {
+                row.Metric = NameMetric;
+                if (SetIpForwardEntry2(ref row) != NoError)
+                {
+                    return false;
+                }
+            }
+
             Remember(ip, prefix, adapter, row);
         }
 
@@ -1279,7 +1290,37 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
     /// <summary>
     /// Adds an on-link host route for an IP through the tunnel interface.
     /// </summary>
-    public bool AddTunnelRoute(IPAddress ip, uint tunnelInterfaceIndex)
+    public bool AddTunnelRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex)
+    {
+        return AddHostRoute(ip, tunnelInterfaceIndex, NameMetric);
+    }
+
+    internal const uint NameMetric = 1;
+    internal const uint RangeMetric = 2;
+
+    internal static bool PromoteHostMetric(
+        AddressFamily family,
+        byte prefix,
+        uint existing,
+        uint requested)
+    {
+        var host = family == AddressFamily.InterNetworkV6 ? 128 : 32;
+        return prefix == host && existing == RangeMetric && requested == NameMetric;
+    }
+
+    internal bool AddRangeRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex)
+    {
+        return AddHostRoute(ip, tunnelInterfaceIndex, RangeMetric);
+    }
+
+    private bool AddHostRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex,
+        uint metric)
     {
         if (Own(ip, _own))
         {
@@ -1290,6 +1331,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
         var row = ip.AddressFamily == AddressFamily.InterNetworkV6
             ? NewRowV6(ip, 128, tunnelInterfaceIndex, nextHop: null) // on-link (no gateway)
             : NewRow(ip, 32, tunnelInterfaceIndex, nextHop: null);
+        row.Metric = metric;
         var result = CreateIpForwardEntry2(ref row);
         var ok = ConfirmTunnelRoute(ip, prefix, tunnelInterfaceIndex, row, result);
 
@@ -1830,6 +1872,9 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
 
     [LibraryImport("iphlpapi.dll")]
     private static partial uint CreateIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);
+
+    [LibraryImport("iphlpapi.dll")]
+    private static partial uint SetIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);
 
     [LibraryImport("iphlpapi.dll")]
     private static partial uint DeleteIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);

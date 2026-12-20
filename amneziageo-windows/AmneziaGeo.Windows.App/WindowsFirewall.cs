@@ -612,7 +612,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     public static WindowsFirewall? HoldAcrossDial(ILogger<WindowsFirewall> log)
     {
-        var guard = new WindowsFirewall(log) { SublayerKey = Guid.NewGuid() };
+        var guard = new WindowsFirewall(log);
         if (guard.HoldOutbound())
         {
             return guard;
@@ -620,6 +620,86 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
         guard.Dispose();
         return null;
+    }
+
+    internal static WindowsFirewall HoldDestinations(
+        ILogger<WindowsFirewall> log,
+        IReadOnlyCollection<IPAddress> addresses)
+    {
+        var guard = new WindowsFirewall(log);
+        var key = guard.SublayerKey;
+        var session = new FWPM_SESSION0 { flags = SessionFlagDynamic };
+        var opened = FwpmEngineOpen0(IntPtr.Zero, RpcCAuthnWinnt, IntPtr.Zero, ref session, out var engine);
+        if (opened != 0)
+        {
+            throw new InvalidOperationException($"FwpmEngineOpen0 failed 0x{opened:X8}");
+        }
+
+        try
+        {
+            var begin = FwpmTransactionBegin0(engine, 0);
+            if (begin != 0)
+            {
+                throw new InvalidOperationException($"FwpmTransactionBegin0 failed 0x{begin:X8}");
+            }
+
+            guard.CreateSublayer(engine);
+            foreach (var address in addresses)
+            {
+                guard.HoldDestination(engine, address);
+            }
+
+            var commit = FwpmTransactionCommit0(engine);
+            if (commit != 0)
+            {
+                throw new InvalidOperationException($"FwpmTransactionCommit0 failed 0x{commit:X8}");
+            }
+
+            guard._engine = engine;
+            return guard;
+        }
+        finally
+        {
+            if (guard._engine == IntPtr.Zero)
+            {
+                FwpmEngineClose0(engine);
+            }
+        }
+    }
+
+    private void HoldDestination(
+        IntPtr engine,
+        IPAddress address)
+    {
+        var six = address.AddressFamily == AddressFamily.InterNetworkV6;
+        var length = six ? 17 : 8;
+        var mask = Marshal.AllocHGlobal(length);
+        try
+        {
+            var bytes = address.GetAddressBytes();
+            if (six)
+            {
+                Marshal.Copy(bytes, 0, mask, 16);
+                Marshal.WriteByte(mask, 16, 128);
+            }
+            else
+            {
+                var ip = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes);
+                Marshal.WriteInt32(mask, 0, ip);
+                Marshal.WriteInt32(mask, 4, -1);
+            }
+
+            var layer = six ? LayerAleAuthConnectV6 : LayerAleAuthConnectV4;
+            var type = six ? FwpV6AddrMask : FwpV4AddrMask;
+            var pointer = (ulong)mask;
+            var remote = Condition(CondIpRemoteAddress, MatchEqual, type, pointer);
+            FWPM_FILTER_CONDITION0[] conditions = [remote];
+            Add(engine, layer, WeightBlockList, ActionBlock, 0, conditions, "Hold destination during VPN handoff");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mask);
+        }
     }
 
     private bool HoldOutbound()
@@ -1514,7 +1594,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // ---- interop ------------------------------------------------------------------------------
 
-    private Guid SublayerKey { get; init; } = new("c3a4f1d2-8b6e-4a2f-9c5d-1e7a3b9f4d80");
+    private Guid SublayerKey { get; } = Guid.NewGuid();
 
     // Base of the per-adapter group holding the inbound block.
     private static readonly Guid InboundSublayerBase = new("5f2d7c14-9a3e-4b6d-8f21-0c4e9a7b35d0");

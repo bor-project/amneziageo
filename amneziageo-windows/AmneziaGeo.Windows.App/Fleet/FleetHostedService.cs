@@ -1,5 +1,7 @@
+using System.Net;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Routing;
 using AmneziaGeo.Ipc.Fleet;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -21,12 +23,100 @@ internal sealed class FleetHostedService(
     SettingsStore settingsStore,
     NetworkReconciler reconciler,
     ActiveTunnelScope activeScope,
+    ILogger<WindowsFirewall> firewallLog,
     ILogger<FleetHostedService> logger) : BackgroundService
 {
     private readonly Dictionary<string, FleetMember> _members = new(StringComparer.Ordinal);
     private readonly HashSet<string> _changedApps = new(StringComparer.Ordinal);
     private HashSet<string> _appliedMembers = new(StringComparer.Ordinal);
     private bool _retryRules;
+    private WindowsFirewall? _handoff;
+    private readonly HashSet<IPAddress> _held = [];
+
+    /// <inheritdoc/>
+    public override void Dispose()
+    {
+        base.Dispose();
+        ReleaseHandoff();
+    }
+
+    private void ReleaseHandoff()
+    {
+        _handoff?.Dispose();
+        _handoff = null;
+        _held.Clear();
+    }
+
+    internal static void CollectDestinations(
+        HashSet<IPAddress> addresses,
+        NameRules rules,
+        IReadOnlyList<DomainResolution> answers)
+    {
+        foreach (var answer in answers)
+        {
+            var match = rules.Match(answer.Domain);
+            if (match?.Verdict != RouteVerdict.Proxy)
+            {
+                continue;
+            }
+
+            foreach (var ip in answer.Ips)
+            {
+                if (IPAddress.TryParse(ip, out var address))
+                {
+                    addresses.Add(address);
+                }
+            }
+        }
+    }
+
+    private async Task<bool> ProtectHandoffAsync(CancellationToken ct)
+    {
+        try
+        {
+            var addresses = new HashSet<IPAddress>(_held);
+            foreach (var member in _members.Values)
+            {
+                var name = member.Name;
+                var config = await store.GetActiveTunnelGeoAsync(name, ct).ConfigureAwait(false);
+                if (config is null || config.Domains.Count == 0)
+                {
+                    continue;
+                }
+
+                var owner = FleetLentOwner.From(config);
+                var known = await RuntimeSnapshotPipe.ReadKnownNamesAsync(name, logger, ct).ConfigureAwait(false);
+                if (known is not null)
+                {
+                    CollectDestinations(addresses, owner.Rules, known.Answers);
+                }
+                if (known is null || known.Answers.Count == 0)
+                {
+                    var id = await store.GetActiveRoutingListIdAsync(name, ct).ConfigureAwait(false);
+                    if (id is not null)
+                    {
+                        var saved = await store.ListRoutingAnswersAsync(name, id.Value, ct).ConfigureAwait(false);
+                        CollectDestinations(addresses, owner.Rules, saved);
+                    }
+                }
+            }
+
+            if (addresses.Count > _held.Count)
+            {
+                var next = WindowsFirewall.HoldDestinations(firewallLog, addresses);
+                _handoff?.Dispose();
+                _handoff = next;
+                _held.UnionWith(addresses);
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "Unable to protect destinations during VPN handoff");
+            return false;
+        }
+    }
 
     // The tunnels carrying nothing addressed to them at the last look.
     private IReadOnlySet<string> _fallen = new HashSet<string>(StringComparer.Ordinal);
@@ -236,6 +326,13 @@ internal sealed class FleetHostedService(
         {
             if (leaving.Count > 0)
             {
+                var ready = await ProtectHandoffAsync(ct).ConfigureAwait(false);
+                if (!ready)
+                {
+                    _retryRules = true;
+                    return;
+                }
+
                 var remaining = Receivers(wanted);
                 if (remaining.Length > 0 && !await ReaddressAsync(remaining, ct, change).ConfigureAwait(false))
                 {
@@ -246,7 +343,7 @@ internal sealed class FleetHostedService(
 
             foreach (var name in leaving)
             {
-                await StopAsync(name);
+                await StopAsync(name).ConfigureAwait(false);
             }
         }
 
@@ -284,7 +381,18 @@ internal sealed class FleetHostedService(
         // ahead of it left the set - is dialled again; readdressed rules it takes up while it runs.
         // Every such tunnel is down before any comes back, so the one taking the lookups over finds them let go.
         var redialled = Ordered([.. _members.Values.Where(member => fleet.For(member.Name) != member.Duties).Select(member => member.Name)]);
-        foreach (var name in Enumerable.Reverse(redialled))
+        if (redialled.Count > 0)
+        {
+            var ready = await ProtectHandoffAsync(ct).ConfigureAwait(false);
+            if (!ready)
+            {
+                _retryRules = true;
+                return;
+            }
+        }
+
+        var stopping = Enumerable.Reverse(redialled);
+        foreach (var name in stopping)
         {
             logger.LogInformation("{Name}: what it carries changed, so it is connected again to take it up", name);
             await StopAsync(name);
@@ -314,6 +422,11 @@ internal sealed class FleetHostedService(
             {
                 return;
             }
+        }
+
+        if (wanted.Count == 0 || (receivers.Length > 0 && !change.IsCancellationRequested))
+        {
+            ReleaseHandoff();
         }
 
         // The tunnel that holds the lookups of the machine reads again which names the others carry.

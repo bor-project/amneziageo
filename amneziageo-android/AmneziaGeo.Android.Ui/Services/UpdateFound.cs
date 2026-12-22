@@ -16,8 +16,11 @@ internal static class UpdateFound
     private const int NotificationId = 0x7A21;
     private const string MarkerName = "update-found";
 
+    private static readonly Lock _gate = new();
+    private static volatile string? _pending;
+
     /// <summary>
-    /// Сообщает о найденной версии один раз; пустая версия снимает уведомление.
+    /// Сообщает о новой версии или снимает уведомление.
     /// </summary>
     public static void Tell(Context context, string version)
     {
@@ -27,8 +30,49 @@ internal static class UpdateFound
             return;
         }
 
-        if (!string.Equals(Announced(context), version, StringComparison.Ordinal) && Post(context, version))
+        lock (_gate)
         {
+            var announced = Announced(context);
+            _pending = string.Equals(announced, version, StringComparison.Ordinal) ? null : version;
+            PostPending(context);
+        }
+    }
+
+    /// <summary>
+    /// Повторяет отложенное уведомление после изменения разрешений.
+    /// </summary>
+    public static void RetryPending()
+    {
+        if (_pending is null)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            lock (_gate)
+            {
+                PostPending(Application.Context);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Отменяет отложенное уведомление предыдущего источника.
+    /// </summary>
+    public static void ForgetPending()
+    {
+        lock (_gate)
+        {
+            _pending = null;
+        }
+    }
+
+    private static void PostPending(Context context)
+    {
+        if (_pending is { } version && Post(context, version))
+        {
+            _pending = null;
             Mark(context, version);
         }
     }
@@ -49,37 +93,48 @@ internal static class UpdateFound
     {
         try
         {
-            if (context.GetSystemService(Context.NotificationService) is not NotificationManager manager)
+            if (context.GetSystemService(Context.NotificationService) is not NotificationManager manager
+                || !manager.AreNotificationsEnabled())
             {
                 return false;
             }
 
             if (OperatingSystem.IsAndroidVersionAtLeast(26))
             {
-                manager.CreateNotificationChannel(
-                    new NotificationChannel(ChannelId, Loc.Instance.Get("Android_UpdateFoundChannel"), NotificationImportance.Low));
+                var name = Loc.Instance.Get("Android_UpdateFoundChannel");
+                using var channel = new NotificationChannel(ChannelId, name, NotificationImportance.Low);
+                manager.CreateNotificationChannel(channel);
+                using var active = manager.GetNotificationChannel(ChannelId);
+                if (active is null || active.Importance == NotificationImportance.None)
+                {
+                    return false;
+                }
             }
 
-            var builder = OperatingSystem.IsAndroidVersionAtLeast(26)
+            var text = Loc.Instance.Get("Android_UpdateFound", version);
+            using var builder = OperatingSystem.IsAndroidVersionAtLeast(26)
                 ? new Notification.Builder(context, ChannelId)
                 : new Notification.Builder(context);
             builder
                 .SetContentTitle("AmneziaGeo")
-                .SetContentText(Loc.Instance.Get("Android_UpdateFound", version))
+                .SetContentText(text)
                 .SetSmallIcon(global::Android.Resource.Drawable.StatSysDownloadDone)
                 .SetShowWhen(false);
             if (TunnelNotices.Icon(context) is { } launch)
             {
-                builder.SetContentIntent(PendingIntent.GetActivity(
-                    context, NotificationId, launch, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent));
+                var flags = PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent;
+                var intent = PendingIntent.GetActivity(context, NotificationId, launch, flags);
+                builder.SetContentIntent(intent);
             }
 
-            manager.Notify(NotificationId, builder.Build());
+            using var notification = builder.Build();
+            manager.Notify(NotificationId, notification);
             return true;
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("AmneziaGeo", "the notification of the update was not posted: " + ex);
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("AmneziaGeo", error, "the notification of the update was not posted");
             return false;
         }
     }
@@ -89,14 +144,21 @@ internal static class UpdateFound
     /// </summary>
     public static void Withdraw(Context context)
     {
-        try
+        lock (_gate)
         {
-            (context.GetSystemService(Context.NotificationService) as NotificationManager)?.Cancel(NotificationId);
-            System.IO.File.Delete(MarkerPath(context));
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("AmneziaGeo", "the notification of the update was not taken off: " + ex);
+            _pending = null;
+            try
+            {
+                var manager = context.GetSystemService(Context.NotificationService) as NotificationManager;
+                manager?.Cancel(NotificationId);
+                var marker = MarkerPath(context);
+                System.IO.File.Delete(marker);
+            }
+            catch (Exception ex)
+            {
+                using var error = global::Java.Lang.Throwable.FromException(ex);
+                global::Android.Util.Log.Warn("AmneziaGeo", error, "the notification of the update was not taken off");
+            }
         }
     }
 

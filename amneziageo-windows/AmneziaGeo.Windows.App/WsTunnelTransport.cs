@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
@@ -78,6 +79,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     private int _redials;
     private int _handing;
     private long _startedAtMs;
+    private Action<ProtectionIssue, int>? _reportProtection;
 
     private WsTunnelTransport(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, int carrierPort, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, IPAddress? dialAddress)
     {
@@ -158,6 +160,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             _carrierPort = port;
             _leaving = old;
             _process = fresh;
+            _reportProtection?.Invoke(ProtectionIssue.None, 0);
             Volatile.Write(ref _startedAtMs, Environment.TickCount64);
             adopted = true;
             _logger.LogInformation("the fresh websocket carrier (process {Pid}) has the tunnel after {Elapsed} ms{Outcome}; the one before is stopped",
@@ -376,7 +379,20 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     /// The first callback fires once when the carrier reports a permanent rejection (TLS certificate); the second is
     /// asked, once the front refused the carrier, which front the carrier moves to.
     /// </summary>
-    public static async Task<WsTunnelTransport?> StartAsync(string serverHost, int wsPort, int targetPort, string pathPrefix, string credentials, Func<string>? header, string headersFile, Action<string>? onRejected, Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved, ILogger logger, CancellationToken ct, IPAddress? dialAddress = null)
+    public static async Task<WsTunnelTransport?> StartAsync(
+        string serverHost,
+        int wsPort,
+        int targetPort,
+        string pathPrefix,
+        string credentials,
+        Func<string>? header,
+        string headersFile,
+        Action<string>? onRejected,
+        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? moved,
+        ILogger logger,
+        CancellationToken ct,
+        IPAddress? dialAddress = null,
+        Action<ProtectionIssue, int>? reportProtection = null)
     {
         var exe = TunnelPaths.WsTunnelExe();
         if (!File.Exists(exe))
@@ -391,6 +407,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             return null;
         }
 
+        transport._reportProtection = reportProtection;
         transport.WriteHeaders();
         transport.Spawn();
         transport._supervisor = Task.Run(() => transport.SuperviseAsync(transport._cts.Token));
@@ -461,6 +478,11 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     private void Spawn()
     {
         _process = Launch(_carrierPort);
+        if (_process is not null)
+        {
+            _reportProtection?.Invoke(ProtectionIssue.None, 0);
+        }
+
         Volatile.Write(ref _startedAtMs, Environment.TickCount64);
     }
 
@@ -516,6 +538,13 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            if (port == _carrierPort)
+            {
+                var issue = WindowsProtection.Classify(ex);
+                var code = WindowsProtection.Code(ex);
+                _reportProtection?.Invoke(issue, code);
+            }
+
             _logger.LogError(ex, "the websocket carrier could not be launched; this connection cannot be disguised as web traffic and will not come up");
             return null;
         }

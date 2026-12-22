@@ -30,10 +30,34 @@ internal sealed class AgentControl
     private volatile LinkLossProbe? _probe;
     private volatile bool _awaitingRetry;
     private volatile DnsFailure? _dnsFailure;
+    private ProtectionWarning? _protection;
     private volatile bool _wakePending;
     private CancellationTokenSource _change = new();
     private CancellationTokenSource _wake = new();
     private CancellationTokenSource _status = new();
+
+    internal ProtectionWarning? ProtectionFor(string? target)
+    {
+        var current = Volatile.Read(ref _protection);
+        return (Running || ConnectFailed) && current?.Target == target ? current : null;
+    }
+
+    internal bool SetProtection(string target, ProtectionWarning? warning, CancellationToken ct)
+    {
+        lock (_gate)
+        {
+            if (ct.IsCancellationRequested || !_running || _runningTarget != target || _protection == warning
+                || (warning is not null && warning.Target != target))
+            {
+                return false;
+            }
+
+            Volatile.Write(ref _protection, warning);
+        }
+
+        SignalStatus();
+        return true;
+    }
 
     /// <summary>
     /// Whether the agent keeps a tunnel up.
@@ -261,6 +285,7 @@ internal sealed class AgentControl
     public void SetRunning(bool value)
     {
         _running = value;
+        Volatile.Write(ref _protection, null);
         SetConnected(false);
         _connectFailed = false;
         _connectFailReason = ConnectFailureReason.Unknown;
@@ -306,6 +331,11 @@ internal sealed class AgentControl
     public void SetTarget(string name)
     {
         // No signal: selecting does not switch a live tunnel.
+        if (_target != name)
+        {
+            Volatile.Write(ref _protection, null);
+        }
+
         _target = name;
     }
 
@@ -314,6 +344,7 @@ internal sealed class AgentControl
     /// </summary>
     public void ClearTarget()
     {
+        Volatile.Write(ref _protection, null);
         _target = null;
     }
 
@@ -340,6 +371,7 @@ internal sealed class AgentControl
             return;
         }
 
+        Volatile.Write(ref _protection, null);
         _runningTarget = newName;
         if (_running)
         {

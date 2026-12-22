@@ -514,6 +514,17 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public IBrush LinkChurnBrush => _orange;
 
+    private (string? Key, string? Product) _protectionWarning;
+
+    public bool ShowProtectionWarning => _protectionWarning.Key is not null;
+
+    public string ProtectionWarningText => _protectionWarning switch
+    {
+        ({ } key, { } product) => Loc.Instance.Get(key, product),
+        ({ } key, null) => Loc.Instance.Get(key),
+        _ => string.Empty,
+    };
+
     private string? _dnsFailureReason;
     private string? _dnsConflictProcess;
 
@@ -603,7 +614,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     internal static string AttemptText(int failures) =>
         failures > 0 ? Loc.Instance.Get("MainVm_ConnectAttempt", failures + 1) : string.Empty;
 
-    public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
+    public bool ShowRetryPathError => !ShowProtectionWarning && RetryPathIssue != DialPathIssue.None;
 
     public string RetryPathErrorText => PathErrorText(RetryPathIssue);
 
@@ -644,7 +655,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         _ => _glyphGray,
     };
 
-    public IBrush ConnectStatusBrush => ServerSilent || ShowNamesUnrouted ? _orange : ConnState switch
+    public IBrush ConnectStatusBrush => ServerSilent || ShowNamesUnrouted || ShowProtectionWarning ? _orange : ConnState switch
     {
         2 => _textBlue,
         1 => _orange,
@@ -653,7 +664,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     public IBrush ConnectHintBrush => _hintBrush;
 
-    public Color TrayStatusColor => ServerSilent || ShowNamesUnrouted ? Color.FromRgb(0xE0, 0x90, 0x2F) : ConnState switch
+    public Color TrayStatusColor => ServerSilent || ShowNamesUnrouted || ShowProtectionWarning ? Color.FromRgb(0xE0, 0x90, 0x2F) : ConnState switch
     {
         2 => Color.FromRgb(0x2A, 0x6F, 0xDB),
         1 => Color.FromRgb(0xE0, 0x90, 0x2F),
@@ -701,6 +712,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         DisconnectFailed = false;
         TakeoverPending = false;
         ApplyDnsWarning(null);
+        ApplyProtectionWarning(null);
     }
 
     /// <summary>
@@ -729,6 +741,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
         ApplySelection(snapshot);
         ApplyRetryPath(snapshot);
+        ApplyProtectionWarning(snapshot);
 
         // First catalogue in hand: measure every server once, so the home list opens carrying real numbers.
         if (!_probedOnce && _host.HasConfigs)
@@ -761,7 +774,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         // notice, not re-armed while the same one holds.
         string? notice = null;
         var reconnect = false;
-        if (snapshot.ConnectFailed)
+        if (snapshot.ConnectFailed && (!ShowProtectionWarning || KeptOnAnother(snapshot)))
         {
             notice = ConnectFailureNotice(snapshot);
             // Offer a retry from the banner: the failed dial left the tunnel down, so reconnect just re-dials (#11).
@@ -864,6 +877,39 @@ internal partial class ConnectionViewModel : ViewModelBase
             && RetryAttempt >= DialPathProbe.FailedAttempts
             && string.Equals(snapshot.RetryPathTarget, config.Name, StringComparison.Ordinal)
             ? snapshot.RetryPathIssue : DialPathIssue.None;
+    }
+
+    private void ApplyProtectionWarning(StatusSnapshot? snapshot)
+    {
+        var warning = default((string? Key, string? Product));
+        if (snapshot is not null && !_clearingActive && _retryPathSelection is null && _askedActive != false
+            && (!ToggleInFlight || IsTunnelActive) && ActiveConfig is { } config
+            && string.Equals(snapshot.ProtectionTarget, config.Name, StringComparison.Ordinal)
+            && snapshot.BoundStatus != ConnectionStatus.Disconnecting
+            && (snapshot.Active || snapshot.ConnectFailed || snapshot.BoundStatus == ConnectionStatus.Connecting || snapshot.RetryAttempt > 0))
+        {
+            var product = string.IsNullOrWhiteSpace(snapshot.ProtectionProduct) ? null : snapshot.ProtectionProduct;
+            warning = snapshot.ProtectionIssue switch
+            {
+                ProtectionIssue.LaunchDenied when product is not null => ("Main_ProtectionLaunchDeniedBy", product),
+                ProtectionIssue.LaunchDenied => ("Main_ProtectionLaunchDenied", null),
+                ProtectionIssue.NetworkDenied when product is not null => ("Main_ProtectionNetworkDeniedBy", product),
+                ProtectionIssue.NetworkDenied => ("Main_ProtectionNetworkDenied", null),
+                ProtectionIssue.GatewayDenied when product is not null => ("Main_ProtectionGatewayDeniedBy", product),
+                ProtectionIssue.GatewayDenied => ("Main_ProtectionGatewayDenied", null),
+                ProtectionIssue.GatewayOverload => ("Main_ProtectionGatewayOverload", null),
+                ProtectionIssue.InterferenceSuspected => ("Main_ProtectionInterferenceSuspected", null),
+                _ => default,
+            };
+        }
+
+        if (SetProperty(ref _protectionWarning, warning, nameof(ProtectionWarningText)))
+        {
+            OnPropertyChanged(nameof(ShowProtectionWarning));
+            OnPropertyChanged(nameof(ShowRetryPathError));
+            OnPropertyChanged(nameof(ConnectStatusBrush));
+            OnPropertyChanged(nameof(TrayStatusColor));
+        }
     }
 
     private void ApplyDnsWarning(StatusSnapshot? snapshot)
@@ -971,6 +1017,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     partial void OnActiveConfigChanged(ConfigItemViewModel? oldValue, ConfigItemViewModel? newValue)
     {
         RetryPathIssue = DialPathIssue.None;
+        ApplyProtectionWarning(null);
         if (!_suppressActivePush)
         {
             _retryPathSelection = newValue?.Name;
@@ -1072,6 +1119,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
         _clearingActive = true;
         RetryPathIssue = DialPathIssue.None;
+        ApplyProtectionWarning(null);
         try
         {
             if (IsTunnelActive && !await DisconnectAsync())
@@ -1180,6 +1228,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     // к прежнему виду, и она мигнула бы.
     protected void AskActive(bool active)
     {
+        ApplyProtectionWarning(null);
         _askedActive = KeepsAsked ? active : null;
         _askedUntil = Environment.TickCount64 + AskWait;
         IsTunnelActive = active;

@@ -31,6 +31,8 @@ internal sealed partial class TunnelRunner(
     ILoggerFactory loggerFactory,
     ILogger<TunnelRunner> logger)
 {
+    private readonly WindowsProtection _protection = new();
+
     // Effective MTU when a config has no explicit value.
 
     // Proactively refresh the peer handshake/NAT mapping so a lossy underlay can't let the session age out.
@@ -107,6 +109,7 @@ internal sealed partial class TunnelRunner(
     /// </summary>
     public async Task RunAsync(string name)
     {
+        var attempt = DateTime.UtcNow;
         using var turn = await TunnelTurn.TakeAsync(TunnelPaths.TurnFile(name), _turnBudget, passing: true).ConfigureAwait(false);
         if (!turn.Held)
         {
@@ -142,11 +145,30 @@ internal sealed partial class TunnelRunner(
             var reason = ex is ConnectFailureException cfe ? cfe.Reason : ConnectFailureReason.Unknown;
             try
             {
-                await store.SetSettingAsync(TunnelPaths.ConnectMessageKey(name), ex.Message);
-                await store.SetSettingAsync(TunnelPaths.ConnectReasonKey(name), reason.ToString());
+                var signal = _protection.StartupFailure(ex, attempt);
+                if (signal is not null)
+                {
+                    var key = TunnelPaths.ProtectionKey(name);
+                    var value = System.Text.Json.JsonSerializer.Serialize(signal);
+                    await store.SetSettingAsync(key, value).ConfigureAwait(false);
+                }
             }
-            catch
+            catch (Exception failure)
             {
+                logger.LogWarning(failure, "Could not record the component failure");
+            }
+
+            try
+            {
+                var messageKey = TunnelPaths.ConnectMessageKey(name);
+                var reasonKey = TunnelPaths.ConnectReasonKey(name);
+                var failureReason = reason.ToString();
+                await store.SetSettingAsync(messageKey, ex.Message).ConfigureAwait(false);
+                await store.SetSettingAsync(reasonKey, failureReason).ConfigureAwait(false);
+            }
+            catch (Exception failure)
+            {
+                logger.LogWarning(failure, "Could not record the connection failure");
             }
 
             throw;
@@ -974,7 +996,8 @@ internal sealed partial class TunnelRunner(
                 loggerFactory.CreateLogger<NamedProxyOutbound>());
             substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
-            var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note, loggerFactory.CreateLogger<HotspotGateway>(), substituted);
+            var gatewayLogger = loggerFactory.CreateLogger<HotspotGateway>();
+            var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note, gatewayLogger, substituted, _protection.Gateway);
             sessionCts.Token.Register(gateway.Dispose);
             _ = Task.Run(() => gateway.RunAsync(sessionCts.Token));
         }
@@ -1151,6 +1174,7 @@ internal sealed partial class TunnelRunner(
 
             blockRefresh = RefreshApplicationBlocksAsync(_blockAppMatcher, sessionCts.Token);
             carrier = await StartCarrierAsync(name, selectedProxy, front, wsServerIp, legacyCarrier, config, original, sessionCts.Token).ConfigureAwait(false);
+            _protection.StartingCarrier = false;
             var wsTransport = carrier?.Legacy;
             if (carrier is not null)
             {
@@ -1378,6 +1402,8 @@ internal sealed partial class TunnelRunner(
         {
             try
             {
+                _protection.Carrier = ProtectedComponent.HttpProxy;
+                _protection.StartingCarrier = true;
                 var process = await XHttpProcess.StartTransportAsync(selected, address, ct, Note, Pressure).ConfigureAwait(false);
                 return new TransportCarrier(xhttp: process);
             }
@@ -1399,9 +1425,13 @@ internal sealed partial class TunnelRunner(
         var token = named.Offered ? ServiceToken.HeaderOf(config) : null;
         if (legacy)
         {
+            _protection.Carrier = ProtectedComponent.WebSocket;
+            _protection.StartingCarrier = true;
+            var headers = TunnelPaths.WsHeadersFile(name);
+            var wsLogger = loggerFactory.CreateLogger<WsTunnelTransport>();
             var carried = await WsTunnelTransport.StartAsync(named.Host, named.Port, selected.TargetPort, named.PathPrefix, named.Credentials,
-                token, TunnelPaths.WsHeadersFile(name), line => RecordRejection(name, line),
-                (dialed, stop) => MovedFrontAsync(name, original, dialed, stop), loggerFactory.CreateLogger<WsTunnelTransport>(), ct, address).ConfigureAwait(false);
+                token, headers, line => RecordRejection(name, line),
+                (dialed, stop) => MovedFrontAsync(name, original, dialed, stop), wsLogger, ct, address, _protection.WebSocket).ConfigureAwait(false);
             return carried is null
                 ? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The WebSocket carrier did not start.")
                 : new TransportCarrier(legacy: carried);
@@ -2228,6 +2258,16 @@ internal sealed partial class TunnelRunner(
         if (op == RuntimeSnapshotPipe.OpSessions)
         {
             return inspector.Sessions().ToPayload();
+        }
+
+        if (op == RuntimeSnapshotPipe.OpProtection)
+        {
+            var signal = _protection.Current;
+            if (!signal.Pending)
+            {
+                signal = signal with { Component = _protection.Carrier };
+            }
+            return System.Text.Json.JsonSerializer.Serialize(signal);
         }
 
         if (op == RuntimeSnapshotPipe.OpDnsListener)

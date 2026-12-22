@@ -1,0 +1,204 @@
+using System.ComponentModel;
+using System.Net.Sockets;
+using System.Text.Json;
+using AmneziaGeo.Ipc;
+using Microsoft.Extensions.Logging;
+
+namespace AmneziaGeo.Windows.App;
+
+internal enum ProtectedComponent
+{
+    Tunnel,
+    Gateway,
+    WebSocket,
+    HttpProxy
+}
+
+internal sealed record ProtectionSignal(
+    ProtectedComponent Component,
+    ProtectionIssue Issue,
+    int Code,
+    DateTime SinceUtc,
+    bool CheckLaunch = false)
+{
+    internal static readonly ProtectionSignal Clear = new(ProtectedComponent.Tunnel, ProtectionIssue.None, 0, DateTime.MinValue);
+
+    internal bool Pending => Issue != ProtectionIssue.None || CheckLaunch;
+
+    internal static ProtectionSignal? Read(string? value, DateTime attempt, ILogger logger)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        try
+        {
+            var signal = JsonSerializer.Deserialize<ProtectionSignal>(value);
+            if (signal is null || signal.SinceUtc < attempt || signal.SinceUtc > DateTime.UtcNow
+                || !Enum.IsDefined(signal.Component) || !Enum.IsDefined(signal.Issue))
+            {
+                return null;
+            }
+
+            return signal;
+        }
+        catch (JsonException ex)
+        {
+            logger.LogDebug(ex, "Invalid component failure record");
+            return null;
+        }
+    }
+}
+
+internal sealed record ProtectionWarning(string Target, ProtectionIssue Issue, string? Product);
+
+/// <summary>
+/// Tracks access failures and sustained gateway pressure for one tunnel.
+/// </summary>
+internal sealed class WindowsProtection
+{
+    private volatile ProtectionSignal _gateway = ProtectionSignal.Clear;
+    private volatile ProtectionSignal _transport = ProtectionSignal.Clear;
+
+    internal ProtectedComponent Carrier { get; set; }
+    internal bool StartingCarrier { get; set; }
+    internal ProtectionSignal Current => _transport is { Pending: true } fault ? fault : _gateway;
+
+    internal void Gateway(ProtectionIssue issue, int code)
+    {
+        var component = code == GatewayPressure.UdpSendDenied ? ProtectedComponent.Tunnel : ProtectedComponent.Gateway;
+        _gateway = Record(_gateway, component, issue, code);
+    }
+
+    internal void WebSocket(ProtectionIssue issue, int code)
+    {
+        _transport = Record(_transport, ProtectedComponent.WebSocket, issue, code);
+    }
+
+    private static ProtectionSignal Record(
+        ProtectionSignal previous,
+        ProtectedComponent component,
+        ProtectionIssue issue,
+        int code)
+    {
+        var missing = component == ProtectedComponent.Gateway && code == 2;
+        if (issue == ProtectionIssue.None && !missing)
+        {
+            return ProtectionSignal.Clear;
+        }
+
+        if (previous.Component == component && previous.Issue == issue && previous.Code == code)
+        {
+            return previous;
+        }
+
+        var lookback = code == GatewayPressure.UdpSendDenied ? -5 : -2;
+        var since = DateTime.UtcNow.AddSeconds(lookback);
+        return new ProtectionSignal(component, issue, code, since, missing);
+    }
+
+    internal ProtectionSignal? StartupFailure(Exception error, DateTime started)
+    {
+        if (_transport is { Issue: not ProtectionIssue.None } failure)
+        {
+            return failure with { SinceUtc = started };
+        }
+
+        var code = Code(error);
+        var issue = Classify(error);
+        if (error is ConnectFailureException { Reason: ConnectFailureReason.LoopbackBlocked })
+        {
+            issue = ProtectionIssue.InterferenceSuspected;
+        }
+
+        if (issue == ProtectionIssue.None && !StartingCarrier)
+        {
+            return null;
+        }
+
+        var component = StartingCarrier ? Carrier : ProtectedComponent.Tunnel;
+        return new ProtectionSignal(component, issue, code, started, StartingCarrier);
+    }
+
+    internal static int Code(Exception error)
+    {
+        for (var cause = error; cause is not null; cause = cause.InnerException)
+        {
+            if (cause is Win32Exception native)
+            {
+                return native.NativeErrorCode;
+            }
+
+            if (cause is UnauthorizedAccessException)
+            {
+                return 5;
+            }
+        }
+
+        return 0;
+    }
+
+    internal static ProtectionIssue Classify(Exception error, bool gateway = false)
+    {
+        var code = Code(error);
+        return Classify(code, gateway);
+    }
+
+    internal static ProtectionIssue Classify(int code, bool gateway = false)
+    {
+        return code switch
+        {
+            225 or 226 or 1260 => gateway ? ProtectionIssue.GatewayDenied : ProtectionIssue.LaunchDenied,
+            5 or (int)SocketError.AccessDenied => ProtectionIssue.InterferenceSuspected,
+            _ => ProtectionIssue.None
+        };
+    }
+
+    internal static string Executable(ProtectedComponent component)
+    {
+        if (component == ProtectedComponent.Tunnel)
+        {
+            return ServiceManager.ServiceHost();
+        }
+
+        var file = component switch
+        {
+            ProtectedComponent.Gateway => "gateway.exe",
+            ProtectedComponent.WebSocket => "wstunnel.exe",
+            ProtectedComponent.HttpProxy => "http-get-proxy.exe",
+            _ => throw new ArgumentOutOfRangeException(nameof(component))
+        };
+        return Path.Combine(AppContext.BaseDirectory, file);
+    }
+
+    internal static ProtectionIssue Operation(ProtectionSignal signal)
+    {
+        if (signal.Issue == ProtectionIssue.GatewayOverload)
+        {
+            return ProtectionIssue.GatewayOverload;
+        }
+
+        return signal.CheckLaunch || signal.Component == ProtectedComponent.Gateway
+            || signal.Issue == ProtectionIssue.LaunchDenied || signal.Code == 5
+            ? ProtectionIssue.LaunchDenied : ProtectionIssue.NetworkDenied;
+    }
+
+    internal static ProtectionWarning? Resolve(
+        string target,
+        ProtectionSignal signal,
+        string? product)
+    {
+        var issue = signal.Issue;
+        if (issue == ProtectionIssue.GatewayOverload)
+        {
+            product = null;
+        }
+        else if (product is not null)
+        {
+            issue = signal.Component == ProtectedComponent.Gateway ? ProtectionIssue.GatewayDenied : Operation(signal);
+        }
+
+        return issue == ProtectionIssue.None ? null : new ProtectionWarning(target, issue, product);
+    }
+}

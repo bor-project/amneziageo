@@ -13,6 +13,7 @@ namespace AmneziaGeo.Windows.App;
 internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
+    public const string OpProtection = "protection";
     public const string OpDnsListener = "dns-listener";
     public const string OpVpnPeer = "vpn-peer";
 
@@ -225,6 +226,12 @@ internal static class RuntimeSnapshotPipe
             logger.LogDebug(ex, "startup cancellation did not reach {Tunnel}", tunnel);
         }
     }
+
+    internal static Task<ProtectionSignal?> ReadProtectionAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct) =>
+        ReadAsync<ProtectionSignal>(tunnel, OpProtection, logger, ct);
 
     public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
         ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);

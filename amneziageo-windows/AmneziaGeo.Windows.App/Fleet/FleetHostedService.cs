@@ -641,11 +641,19 @@ internal sealed class FleetHostedService(
     {
         var stood = member.Control.Connected;
         var gaveUp = member.Control.ConnectFailed;
+        var protection = member.Control.ProtectionFor(member.Name);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await member.Control.WaitForStatusAsync(ct);
+                await member.Control.WaitForStatusAsync(ct).ConfigureAwait(false);
+                var current = member.Control.ProtectionFor(member.Name);
+                if (protection != current)
+                {
+                    protection = current;
+                    selected.SignalStatus();
+                }
+
                 if (member.Control.Connected == stood && member.Control.ConnectFailed == gaveUp)
                 {
                     continue;

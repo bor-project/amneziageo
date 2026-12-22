@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Routing;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32;
@@ -16,7 +17,7 @@ namespace AmneziaGeo.Windows.App;
 /// a socket of this machine, which the routing table then carries exactly as it carries this machine's own
 /// traffic. It stands only while the access point does.
 /// </summary>
-internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager routes, WindowsFirewall firewall, IProxyOutbound outbound, int mtu, Action<IPAddress> note, ILogger<HotspotGateway> logger, SubstitutedAddresses? substituted = null) : IDisposable
+internal sealed class HotspotGateway : IDisposable
 {
     private const string AdapterName = "AmneziaGeo Gateway";
     // Address the adapter answers on.
@@ -33,6 +34,16 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
     private const int StopWaitMs = 5000;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
 
+    private readonly string _tunnel;
+    private readonly DnsProxy _proxy;
+    private readonly RouteManager _routes;
+    private readonly WindowsFirewall _firewall;
+    private readonly IProxyOutbound _outbound;
+    private readonly int _mtu;
+    private readonly Action<IPAddress> _note;
+    private readonly ILogger<HotspotGateway> _logger;
+    private readonly SubstitutedAddresses? _substituted;
+    private readonly GatewayPressure _pressure;
     private readonly HotspotNames _names = new();
     private HotspotProxy? _relay;
     private Process? _process;
@@ -46,13 +57,40 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
     private uint? _takenIndex;
 
     /// <summary>
+    /// ctor
+    /// </summary>
+    public HotspotGateway(
+        string tunnel,
+        DnsProxy proxy,
+        RouteManager routes,
+        WindowsFirewall firewall,
+        IProxyOutbound outbound,
+        int mtu,
+        Action<IPAddress> note,
+        ILogger<HotspotGateway> logger,
+        SubstitutedAddresses? substituted = null,
+        Action<ProtectionIssue, int>? report = null)
+    {
+        _tunnel = tunnel;
+        _proxy = proxy;
+        _routes = routes;
+        _firewall = firewall;
+        _outbound = outbound;
+        _mtu = mtu;
+        _note = note;
+        _logger = logger;
+        _substituted = substituted;
+        _pressure = new GatewayPressure(logger, report);
+    }
+
+    /// <summary>
     /// Follows the access point up and down until the session ends.
     /// </summary>
     public async Task RunAsync(CancellationToken ct)
     {
-        if (substituted is not null)
+        if (_substituted is not null)
         {
-            substituted.Added += OnSubstituted;
+            _substituted.Added += OnSubstituted;
         }
 
         try
@@ -68,11 +106,12 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         }
         finally
         {
-            if (substituted is not null)
+            if (_substituted is not null)
             {
-                substituted.Added -= OnSubstituted;
+                _substituted.Added -= OnSubstituted;
             }
 
+            _pressure.Stopped();
             Lower();
         }
     }
@@ -89,7 +128,14 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
     {
         try
         {
-            if (_process is null || _process.HasExited)
+            var process = _process;
+            var stopped = process is null || process.HasExited;
+            if (process is not null)
+            {
+                Sample(process, stopped);
+            }
+
+            if (stopped)
             {
                 Lower();
                 Raise();
@@ -97,7 +143,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
 
             // The leak protection lets the gateway's adapter through by index, and the index moves with every
             // raise of the gateway, so the permit follows every pass.
-            firewall.PermitGateway(_process is null ? null : routes.FindInterfaceIndex(AdapterName));
+            _firewall.PermitGateway(_process is null ? null : _routes.FindInterfaceIndex(AdapterName));
 
             if (_process is null)
             {
@@ -111,7 +157,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             {
                 if (_served is not null)
                 {
-                    proxy.StopServingClients();
+                    _proxy.StopServingClients();
                     _served = null;
                 }
 
@@ -120,8 +166,8 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
 
             if (_served is null || !_served.Equals(point))
             {
-                proxy.StopServingClients();
-                _served = proxy.ServeClients(point, _names) ? point : null;
+                _proxy.StopServingClients();
+                _served = _proxy.ServeClients(point, _names) ? point : null;
                 _servingMisses = 0;
             }
 
@@ -129,14 +175,14 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             // one question it answers on the spot, a serving that stays silent is taken up again.
             if (_served is not null)
             {
-                if (proxy.AnswersClients())
+                if (_proxy.AnswersClients())
                 {
                     _servingMisses = 0;
                 }
                 else if (++_servingMisses >= 3)
                 {
-                    logger.LogWarning("the clients of the access point were left without answers for names, so the serving is taken up again");
-                    proxy.StopServingClients();
+                    _logger.LogWarning("the clients of the access point were left without answers for names, so the serving is taken up again");
+                    _proxy.StopServingClients();
                     _served = null;
                     _servingMisses = 0;
                 }
@@ -144,7 +190,28 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "the gateway of the access point could not be moved to what this machine now carries");
+            _logger.LogDebug(ex, "the gateway of the access point could not be moved to what this machine now carries");
+        }
+    }
+
+    private void Sample(Process process, bool stopped)
+    {
+        try
+        {
+            if (stopped)
+            {
+                _pressure.Exited(process.ExitCode, Environment.TickCount64);
+                return;
+            }
+
+            var processorMs = process.TotalProcessorTime.TotalMilliseconds;
+            var flows = _relay?.UdpFlows ?? 0;
+            var denied = _relay?.TakeSendDenial() ?? false;
+            _pressure.Sample(Environment.TickCount64, processorMs, flows, denied);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            _logger.LogDebug(ex, "the gateway process sample was unavailable");
         }
     }
 
@@ -153,16 +220,17 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         var exe = Path.Combine(AppContext.BaseDirectory, GatewayExe);
         if (!File.Exists(exe))
         {
+            _pressure.Missing();
             if (!_reported)
             {
                 _reported = true;
-                logger.LogWarning("what the clients of the access point open keeps leaving past the rules of this machine: {Exe} is not installed", exe);
+                _logger.LogWarning("what the clients of the access point open keeps leaving past the rules of this machine: {Exe} is not installed", exe);
             }
 
             return;
         }
 
-        var relay = new HotspotProxy(_names, outbound, logger, note, substituted);
+        var relay = new HotspotProxy(_names, _outbound, _logger, _note, _substituted);
         if (!relay.Start())
         {
             relay.Dispose();
@@ -177,7 +245,8 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             return;
         }
 
-        logger.LogInformation("the gateway is up: the access point is shared over it, so what its clients open is opened again here and carried by the rules of this machine (proxy on port {Port})", relay.Port);
+        _pressure.Started(Environment.TickCount64);
+        _logger.LogInformation("the gateway is up: the access point is shared over it, so what its clients open is opened again here and carried by the rules of this machine (proxy on port {Port})", relay.Port);
     }
 
     // Gives sharing a way out for everything, not just the addresses this machine hands its clients: a client that
@@ -197,13 +266,13 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             return;
         }
 
-        var index = routes.FindInterfaceIndex(AdapterName);
+        var index = _routes.FindInterfaceIndex(AdapterName);
         if (index is null || !IPAddress.TryParse(AdapterHop, out var hop))
         {
             return;
         }
 
-        if (routes.AddCarriedDefault(index.Value, hop, CarriedMetric))
+        if (_routes.AddCarriedDefault(index.Value, hop, CarriedMetric))
         {
             _carried = index;
         }
@@ -218,7 +287,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "{Address} was not routed into the gateway; the next pass tries again", address);
+            _logger.LogDebug(ex, "{Address} was not routed into the gateway; the next pass tries again", address);
         }
     }
 
@@ -226,12 +295,12 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
     // opened again by the name they carry.
     private void Take()
     {
-        if (substituted is null || _process is null || !IPAddress.TryParse(AdapterHop, out var hop))
+        if (_substituted is null || _process is null || !IPAddress.TryParse(AdapterHop, out var hop))
         {
             return;
         }
 
-        var index = routes.FindInterfaceIndex(AdapterName);
+        var index = _routes.FindInterfaceIndex(AdapterName);
         if (index is null)
         {
             return;
@@ -240,9 +309,9 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         lock (_takenGate)
         {
             _takenIndex = index;
-            foreach (var address in substituted.All)
+            foreach (var address in _substituted.All)
             {
-                if (!_taken.Contains(address) && routes.AddGatewayHost(tunnel, address, index.Value, hop))
+                if (!_taken.Contains(address) && _routes.AddGatewayHost(_tunnel, address, index.Value, hop))
                 {
                     _taken.Add(address);
                 }
@@ -259,7 +328,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             {
                 foreach (var address in _taken)
                 {
-                    routes.RemoveGatewayHost(tunnel, address, index);
+                    _routes.RemoveGatewayHost(_tunnel, address, index);
                 }
             }
 
@@ -276,7 +345,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         }
 
         _carried = null;
-        routes.RemoveCarriedDefault(carried);
+        _routes.RemoveCarriedDefault(carried);
     }
 
     // Whether another adapter of this machine still holds a way out.
@@ -303,7 +372,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
 
     private void Lower()
     {
-        proxy.StopServingClients();
+        _proxy.StopServingClients();
         Uncarry();
         Release();
         var process = _process;
@@ -320,7 +389,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "the gateway of the access point did not come down cleanly");
+                _logger.LogDebug(ex, "the gateway of the access point did not come down cleanly");
             }
 
             process.Dispose();
@@ -332,7 +401,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         if (_served is not null)
         {
             _served = null;
-            logger.LogInformation("the clients of the access point are no longer carried by this machine");
+            _logger.LogInformation("the clients of the access point are no longer carried by this machine");
         }
     }
 
@@ -356,7 +425,7 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
             info.ArgumentList.Add("--proxy");
             info.ArgumentList.Add(string.Concat("127.0.0.1:", port.ToString(CultureInfo.InvariantCulture)));
             info.ArgumentList.Add("--mtu");
-            info.ArgumentList.Add(mtu.ToString(CultureInfo.InvariantCulture));
+            info.ArgumentList.Add(_mtu.ToString(CultureInfo.InvariantCulture));
             info.ArgumentList.Add("--parent");
             info.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
 
@@ -374,7 +443,8 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "the gateway of the access point did not start; what its clients open keeps leaving past the rules of this machine");
+            _pressure.Failed(ex);
+            _logger.LogWarning(ex, "the gateway of the access point did not start; what its clients open keeps leaving past the rules of this machine");
             return null;
         }
     }
@@ -388,11 +458,11 @@ internal sealed class HotspotGateway(string tunnel, DnsProxy proxy, RouteManager
 
         if (warn)
         {
-            logger.LogWarning("gateway: {Line}", line);
+            _logger.LogWarning("gateway: {Line}", line);
             return;
         }
 
-        logger.LogDebug("gateway: {Line}", line);
+        _logger.LogDebug("gateway: {Line}", line);
     }
 
     // The address sharing answers its clients on, while an adapter of this machine carries it.

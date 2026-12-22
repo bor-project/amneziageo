@@ -49,6 +49,8 @@ internal static class TunnelPaths
     /// </summary>
     public static string DialEndpointKey(string name) => $"dial-endpoint:{name}";
 
+    public static string ProtectionKey(string name) => $"connect-protection:{name}";
+
     public static string VpnNodeKey(string name) => $"dial-vpn-node:{name}";
 
     /// <summary>

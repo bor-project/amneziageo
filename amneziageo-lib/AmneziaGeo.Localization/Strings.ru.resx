@@ -2393,6 +2393,30 @@
   <data name="Main_LinkLossUnknown" xml:space="preserve">
     <value>потери в туннеле: пока нет данных</value>
   </data>
+  <data name="Main_ProtectionLaunchDeniedBy" xml:space="preserve">
+    <value>Программа {0} блокирует запуск компонента VPN. Проверьте её отчёт и попробуйте подключиться снова.</value>
+  </data>
+  <data name="Main_ProtectionLaunchDenied" xml:space="preserve">
+    <value>Запуск компонента VPN заблокирован. Подключиться не удаётся. Покажите журнал AmneziaGeo администратору.</value>
+  </data>
+  <data name="Main_ProtectionNetworkDeniedBy" xml:space="preserve">
+    <value>Программа {0} блокирует трафик VPN. Некоторые сайты могут не открываться. Проверьте её отчёт.</value>
+  </data>
+  <data name="Main_ProtectionNetworkDenied" xml:space="preserve">
+    <value>Трафик VPN заблокирован. Некоторые сайты могут не открываться. Покажите журнал AmneziaGeo администратору.</value>
+  </data>
+  <data name="Main_ProtectionGatewayDeniedBy" xml:space="preserve">
+    <value>Программа {0} блокирует шлюз VPN. Могут не работать раздача интернета и некоторые сайты. Проверьте её отчёт.</value>
+  </data>
+  <data name="Main_ProtectionGatewayDenied" xml:space="preserve">
+    <value>Шлюз VPN заблокирован. Могут не работать раздача интернета и некоторые сайты. Покажите журнал AmneziaGeo администратору.</value>
+  </data>
+  <data name="Main_ProtectionGatewayOverload" xml:space="preserve">
+    <value>Шлюз VPN перегружен. Компьютер может работать медленнее. Отключите VPN и обратитесь в поддержку.</value>
+  </data>
+  <data name="Main_ProtectionInterferenceSuspected" xml:space="preserve">
+    <value>Возможно, другая программа мешает работе VPN. Некоторые сайты могут не открываться. Проверьте журнал защиты.</value>
+  </data>
   <data name="Main_NamesUnrouted" xml:space="preserve">
     <value>Не удалось проверить DNS AmneziaGeo. Подробности в журнале.</value>
   </data>

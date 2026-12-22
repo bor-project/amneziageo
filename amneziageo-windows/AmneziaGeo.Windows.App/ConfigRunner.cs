@@ -989,6 +989,7 @@ internal sealed partial class ConfigRunner(
 
         logger.LogInformation("{Member}: starting the tunnel process", member);
         _launched = member;
+        var attempt = DateTime.UtcNow;
         var created = serviceManager.CreateService(member, activeScope.OwnerRoot);
         var startedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var started = await StartServiceAsync(member, ct).ConfigureAwait(false);
@@ -1043,6 +1044,7 @@ internal sealed partial class ConfigRunner(
                     }
 
                     logger.LogInformation("{Member}: the server answered after {Ms} ms, the tunnel is up", member, elapsed);
+                    control.SetProtection(member, null, ct);
                     return ConnectOutcome.Success;
                 }
 
@@ -1086,6 +1088,9 @@ internal sealed partial class ConfigRunner(
         }
 
         var outcome = await ClassifyFailureAsync(member, sawService, serverSilent, startFailed, created, started, ct);
+        var serviceCode = sawService ? 0 : started == 0 ? created : started;
+        var silent = serverSilent && outcome.Reason == ConnectFailureReason.NoHandshake;
+        await CheckProtectionAsync(member, attempt, serviceCode, silent, ct).ConfigureAwait(false);
         // A retryable failure keeps the service installed, so the next attempt only restarts it instead of
         // reinstalling a fresh service on every pass (#206).
         if (rotate || ConnectRetry.IsTransient(outcome.Reason))
@@ -1510,6 +1515,7 @@ internal sealed partial class ConfigRunner(
         _loss = probe;
         control.SetProbe(probe);
         _ = Task.Run(() => probe.RunAsync(token), token);
+        _ = Task.Run(() => MonitorProtectionAsync(config, token), token);
         if (peer is null)
         {
             var offers = broker.ConnectedOffers;

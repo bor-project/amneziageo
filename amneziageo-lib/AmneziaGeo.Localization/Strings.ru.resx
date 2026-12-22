@@ -2227,6 +2227,9 @@
   <data name="FileBrowser_SharedStorage" xml:space="preserve">
     <value>Общее хранилище</value>
   </data>
+  <data name="Android_ImportFileFailed" xml:space="preserve">
+    <value>Не удалось прочитать файл. Выберите непустой текстовый файл конфигурации до 262 144 символов.</value>
+  </data>
   <data name="FileBrowser_Empty" xml:space="preserve">
     <value>Подходящих файлов нет</value>
   </data>

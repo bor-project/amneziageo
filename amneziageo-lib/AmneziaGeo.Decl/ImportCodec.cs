@@ -26,6 +26,24 @@ public static class ImportCodec
     public const string AppScheme = "amneziageo";
 
     /// <summary>
+    /// Читает текст переданного файла целиком в пределах размера черновика.
+    /// </summary>
+    public static string? ReadFile(Stream stream)
+    {
+        const int maxCharacters = 256 * 1024;
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        var buffer = new char[maxCharacters + 1];
+        var count = reader.ReadBlock(buffer, 0, buffer.Length);
+        if (count > maxCharacters)
+        {
+            return null;
+        }
+
+        var content = buffer.AsSpan(0, count).Trim();
+        return content.IsEmpty || content.Contains('\0') ? null : content.ToString();
+    }
+
+    /// <summary>
     /// Разбирает текст из файла, буфера обмена или поля ввода.
     /// </summary>
     public static Recognized Recognize(string? text)

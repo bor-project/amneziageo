@@ -28,6 +28,50 @@ public sealed class ImportCodecTests
     }
 
     [Fact]
+    public void OpenedFileReadsTheWholeConfigWithBom()
+    {
+        var expected = Conf();
+        var content = "\uFEFF" + expected + "\r\n";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        using var stream = new MemoryStream(bytes);
+        var text = ImportCodec.ReadFile(stream);
+        var result = ImportCodec.Recognize(text);
+
+        Assert.Equal(ImportKind.Config, result.Kind);
+        Assert.Equal(expected, result.Config?.ConfText);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  \n")]
+    [InlineData("[Interface]\0[Peer]")]
+    public void EmptyAndBinaryFilesDoNotOpenDrafts(string content)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        using var stream = new MemoryStream(bytes);
+        var text = ImportCodec.ReadFile(stream);
+
+        Assert.Null(text);
+    }
+
+    [Fact]
+    public void OversizedFilesNeverImportAPartialConfig()
+    {
+        var prefix = Conf();
+        var content = prefix.PadRight(256 * 1024, 'x');
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        using var stream = new MemoryStream(bytes);
+        var accepted = ImportCodec.ReadFile(stream);
+        var larger = content + "x";
+        var extra = System.Text.Encoding.UTF8.GetBytes(larger);
+        using var oversized = new MemoryStream(extra);
+        var rejected = ImportCodec.ReadFile(oversized);
+
+        Assert.Equal(content, accepted);
+        Assert.Null(rejected);
+    }
+
+    [Fact]
     public void HttpsAddressIsSubscription()
     {
         var recognized = ImportCodec.Recognize("  https://example.net:2096/sub/abcdef  ");

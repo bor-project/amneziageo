@@ -2227,6 +2227,9 @@ Download the ARM64 installer: the x64 version installs, but its tunnel won't wor
   <data name="FileBrowser_SharedStorage" xml:space="preserve">
     <value>Shared storage</value>
   </data>
+  <data name="Android_ImportFileFailed" xml:space="preserve">
+    <value>Could not read the file. Choose a non-empty configuration text file of up to 262,144 characters.</value>
+  </data>
   <data name="FileBrowser_Empty" xml:space="preserve">
     <value>No matching files here</value>
   </data>

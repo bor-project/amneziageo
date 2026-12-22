@@ -183,6 +183,7 @@ public sealed class MainActivity : AvaloniaMainActivity
         App.FollowSystemTheme(Resources?.Configuration);
         AndroidSystemBars.Refresh();
         Resumed?.Invoke();
+        UpdateFound.RetryPending();
         ReportStartupReady();
 
         // Asked once per process: the update and VPN notices otherwise never post past API 33.
@@ -288,7 +289,13 @@ public sealed class MainActivity : AvaloniaMainActivity
 
         if (requestCode == NotificationRequestCode)
         {
-            _notificationPermission?.TrySetResult(grantResults.Length > 0 && grantResults[0] == Permission.Granted);
+            var granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
+            if (granted)
+            {
+                UpdateFound.RetryPending();
+            }
+
+            _notificationPermission?.TrySetResult(granted);
             _notificationPermission = null;
         }
     }

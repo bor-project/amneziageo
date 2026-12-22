@@ -242,6 +242,14 @@ internal sealed class AndroidUpdater : IDisposable
     /// </summary>
     public void Recheck()
     {
+        lock (_gate)
+        {
+            if (!OfferIsCurrent)
+            {
+                UpdateFound.ForgetPending();
+            }
+        }
+
         var request = _checks.Request();
         _ = Task.Run(() => _checks.RunAsync(request, () => CheckCoreAsync(true, CancellationToken.None), CancellationToken.None), CancellationToken.None);
     }
@@ -508,13 +516,19 @@ internal sealed class AndroidUpdater : IDisposable
         _offeredVersion = Version;
         SweepDownloads(FileFor(Version, name));
         await AdoptAsync(FileFor(Version, name), ct).ConfigureAwait(false);
-        if (!OfferIsCurrent)
+        lock (_gate)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
+            if (!OfferIsCurrent)
+            {
+                var message = IpcMessage.Key("Agent_UpdateOfferChanged");
+                return new IpcAck(false, message);
+            }
+
+            var noticeVersion = Available ? Version : string.Empty;
+            UpdateFound.Tell(Application.Context, noticeVersion);
         }
 
         _log.Info("update", $"{Version} published as {name} for this {_arch} device (installed {_installed})");
-        UpdateFound.Tell(Application.Context, Available ? Version : string.Empty);
         return Available
             ? new IpcAck(true, IpcMessage.Key("Agent_UpdateAvailable", Version))
             : new IpcAck(true, IpcMessage.Key("Agent_UpToDate"));

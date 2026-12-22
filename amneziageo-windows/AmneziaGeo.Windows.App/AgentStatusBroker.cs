@@ -3772,6 +3772,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         var disconnectFailed = owned && control.DisconnectFailed;
         var dnsFailure = owned && control.Running ? control.DnsFailure : null;
         var retryPath = owned ? control.RetryPath : null;
+        var protection = owned ? control.ProtectionFor(boundTarget) : null;
         return Describe(new StatusSnapshot(Version(), boundTarget, await ConfigurationUpdates.DescribeAsync(store, configs, ct).ConfigureAwait(false), routingLists, owned && control.Running, boundStatus, owned && control.RestartRequired, selectedTarget, selectedRouting, sources,
             settings.EffectiveUpdateUrl,
             update?.Available ?? false,
@@ -3823,6 +3824,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             DnsConflictProcess: dnsFailure?.Process,
             RetryPathIssue: retryPath is { Failures: >= DialPathProbe.FailedAttempts } ? retryPath.Issue : DialPathIssue.None,
             RetryPathTarget: retryPath?.Target,
+            ProtectionIssue: protection?.Issue ?? ProtectionIssue.None,
+            ProtectionProduct: protection?.Product,
+            ProtectionTarget: protection?.Target,
             NameTransport: owned && control.Running ? inspector.NameTransport : string.Empty,
             SystemNames: owned && control.Running ? inspector.SystemNames : string.Empty,
             ShareMode: settings.ShareMode,

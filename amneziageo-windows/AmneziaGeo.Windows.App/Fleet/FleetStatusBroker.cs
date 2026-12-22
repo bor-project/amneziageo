@@ -94,6 +94,7 @@ internal sealed class FleetStatusBroker(
         }
 
         var standing = selected.Length > 0 ? live.Of(selected) : null;
+        var protection = standing?.ProtectionFor(selected);
         var retry = described.Servers.FirstOrDefault(entry => string.Equals(entry.Name, selected, StringComparison.Ordinal));
 
         // The header answers for the selected server alone: the machine may hold several, and the rest of the
@@ -115,6 +116,9 @@ internal sealed class FleetStatusBroker(
             ConnectFailDetail = standing?.ConnectFailed == true ? (standing.ConnectFailDetail ?? string.Empty) : string.Empty,
             DisconnectFailed = standing?.DisconnectFailed ?? false,
             DisconnectFailDetail = standing?.DisconnectFailed == true ? (standing.DisconnectFailDetail ?? string.Empty) : string.Empty,
+            ProtectionIssue = protection?.Issue ?? ProtectionIssue.None,
+            ProtectionProduct = protection?.Product,
+            ProtectionTarget = protection?.Target,
             RetryAttempt = retry?.RetryAttempt ?? 0,
             RetryPathIssue = retry?.RetryPathIssue ?? DialPathIssue.None,
             RetryPathTarget = retry is { RetryAttempt: > 0 } ? retry.Name : null,

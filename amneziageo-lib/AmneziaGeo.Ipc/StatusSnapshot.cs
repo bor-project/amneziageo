@@ -249,4 +249,7 @@ public sealed record StatusSnapshot(
     string? DnsFailureReason = null,
     string? DnsConflictProcess = null,
     DialPathIssue RetryPathIssue = DialPathIssue.None,
-    string? RetryPathTarget = null);
+    string? RetryPathTarget = null,
+    ProtectionIssue ProtectionIssue = ProtectionIssue.None,
+    string? ProtectionProduct = null,
+    string? ProtectionTarget = null);

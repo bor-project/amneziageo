@@ -5,6 +5,7 @@ using Android.App;
 using Android.Content;
 using Android.OS;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Routing;
 
@@ -41,7 +42,11 @@ public sealed record VpnRequest(
     string SessionId = "",
     string TransportProxyFault = "",
     bool StartClaimed = false,
-    IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null);
+    IReadOnlyList<ResolvedTransportProxy>? ProxyCandidates = null,
+    bool AllowSignalDisconnect = true,
+    LinkedVpnPlan? Linked = null,
+    ConfigDns? LinkedDns = null,
+    Ipv6Mode LinkedIpv6 = Ipv6Mode.Auto);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that
@@ -96,6 +101,7 @@ public static class VpnBridge
     /// Routing line extra.
     /// </summary>
     public const string ExtraTrace = "trace";
+    public const string ExtraRoutingChanged = "routing-changed";
 
     /// <summary>
     /// Event line extra: one the head keeps whatever its capture floor is.
@@ -116,6 +122,9 @@ public static class VpnBridge
     /// Retry extra: failed attempts in a row of the connect being dialled.
     /// </summary>
     public const string ExtraRetry = "retry";
+
+    public const string ExtraRetryPathIssue = "retry-path-issue";
+    public const string ExtraRetryPathSession = "retry-path-session";
 
     /// <summary>
     /// Peer handshake extra: unix seconds of the server's last answer.
@@ -271,13 +280,20 @@ public static class VpnBridge
     /// Reports a stage to the head.
     /// </summary>
     public static void Publish(Context context, VpnStage stage, string? detail, string? reason = null,
-        bool alwaysOn = false, bool lockdown = false, int retry = 0)
+        bool alwaysOn = false, bool lockdown = false, int retry = 0, DialPathIssue retryPathIssue = DialPathIssue.None,
+        string? retryPathSession = null)
     {
         var intent = Broadcast(context, ActionEvent);
         intent.PutExtra(ExtraStage, (int)stage);
         intent.PutExtra(ExtraAlwaysOn, alwaysOn);
         intent.PutExtra(ExtraLockdown, lockdown);
         intent.PutExtra(ExtraRetry, retry);
+        if (retryPathIssue != DialPathIssue.None)
+        {
+            intent.PutExtra(ExtraRetryPathIssue, (int)retryPathIssue);
+            intent.PutExtra(ExtraRetryPathSession, retryPathSession);
+        }
+
         if (detail is not null)
         {
             intent.PutExtra(ExtraDetail, detail);
@@ -345,6 +361,13 @@ public static class VpnBridge
     {
         var intent = Broadcast(context, ActionEvent);
         intent.PutExtra(ExtraTrace, line);
+        context.SendBroadcast(intent);
+    }
+
+    public static void PublishRoutingChanged(Context context, string config)
+    {
+        var intent = Broadcast(context, ActionEvent);
+        intent.PutExtra(ExtraRoutingChanged, config);
         context.SendBroadcast(intent);
     }
 

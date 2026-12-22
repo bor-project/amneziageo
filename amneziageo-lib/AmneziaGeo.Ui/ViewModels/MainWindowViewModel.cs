@@ -55,6 +55,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCompact))]
     [NotifyPropertyChangedFor(nameof(ShowHeaderName))]
+    [NotifyPropertyChangedFor(nameof(CenterHeaderDownload))]
     [NotifyPropertyChangedFor(nameof(ShowRail))]
     [NotifyPropertyChangedFor(nameof(ShowContent))]
     [NotifyPropertyChangedFor(nameof(ShowSplitter))]
@@ -305,6 +306,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     public bool HeaderDownloadVisible => General.DownloadActive && !UiPlatform.IsTelevision;
 
+    public bool CenterHeaderDownload => IsCompact && HeaderDownloadVisible;
+
     /// <summary>
     /// Whether the settings header shows the app name: the wide layout with no download running, where the platform
     /// keeps the name in the header.
@@ -475,6 +478,16 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     public void ShowUpdateStatus()
     {
         SettingsSection = "general";
+        SettingsDetailOpen = true;
+        Nav = "settings";
+    }
+
+    /// <summary>
+    /// Opens the update source settings.
+    /// </summary>
+    public void ShowUpdateSources()
+    {
+        SettingsSection = "connections";
         SettingsDetailOpen = true;
         Nav = "settings";
     }
@@ -898,21 +911,17 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Writes a line of the window into the journal of the agent.
+    /// Reports a delay after user input.
     /// </summary>
-    public void Note(string message)
-    {
-        _ = NoteAsync(message);
-    }
-
-    private async Task NoteAsync(string message)
+    public async Task LogUiStallAsync(string message)
     {
         try
         {
-            await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpLogClient, [message])).ConfigureAwait(false);
+            await _connection.LogUiStallAsync(message).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine(ex);
         }
     }
 
@@ -1019,6 +1028,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         {
             OnPropertyChanged(nameof(AppUpdateBannerVisible));
             OnPropertyChanged(nameof(HeaderDownloadVisible));
+            OnPropertyChanged(nameof(CenterHeaderDownload));
             OnPropertyChanged(nameof(ShowHeaderName));
             OnPropertyChanged(nameof(ShowHomeName));
         }

@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Extensions.Logging;
 
@@ -12,6 +13,12 @@ namespace AmneziaGeo.Windows.App;
 internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
+    public const string OpDnsListener = "dns-listener";
+    public const string OpVpnPeer = "vpn-peer";
+
+    internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
+        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded);
+
     private const int ConnectTimeoutMs = 1500;
     // More than one instance, so a caller never meets the gap between one connection closing and the next opening.
     private const int MaxInstances = 4;
@@ -22,6 +29,9 @@ internal static class RuntimeSnapshotPipe
     /// Announces that the routing rules changed and the cache must be re-decided.
     /// </summary>
     public const string OpRules = "rules";
+    public const string OpPrepareRules = "prepare-rules";
+    public const string OpKnownNames = "known-names";
+    public const string OpOffer = "offer";
 
     /// <summary>
     /// Asks only for the live counts, without serialising every held destination.
@@ -135,7 +145,23 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                var payload = Encoding.UTF8.GetBytes(await handler(op, ct).ConfigureAwait(false));
+                if (op == OpKnownNames)
+                {
+                    using var service = WindowsIdentity.GetCurrent();
+                    var allowed = false;
+                    server.RunAsClient(() =>
+                    {
+                        using var caller = WindowsIdentity.GetCurrent(true);
+                        allowed = service.User is not null && service.User == caller?.User;
+                    });
+                    if (!allowed)
+                    {
+                        return;
+                    }
+                }
+
+                var reply = await handler(op, ct).ConfigureAwait(false);
+                var payload = Encoding.UTF8.GetBytes(reply);
                 await server.WriteAsync(payload, ct).ConfigureAwait(false);
                 await server.FlushAsync(ct).ConfigureAwait(false);
                 server.WaitForPipeDrain();
@@ -197,6 +223,49 @@ internal static class RuntimeSnapshotPipe
         catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
         {
             logger.LogDebug(ex, "startup cancellation did not reach {Tunnel}", tunnel);
+        }
+    }
+
+    public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
+        ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);
+
+    public static Task<VpnPeer?> ReadVpnPeerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
+        ReadAsync<VpnPeer>(tunnel, OpVpnPeer, logger, ct);
+
+    internal static Task<Fleet.KnownNames?> ReadKnownNamesAsync(string tunnel, ILogger logger, CancellationToken ct)
+    {
+        return ReadAsync<Fleet.KnownNames>(tunnel, OpKnownNames, logger, ct);
+    }
+
+    private static async Task<T?> ReadAsync<T>(string tunnel, string operation, ILogger logger, CancellationToken ct) where T : class
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ConnectTimeoutMs);
+        try
+        {
+            var path = Name(tunnel);
+            var options = PipeOptions.Asynchronous;
+            if (operation == OpKnownNames)
+            {
+                options |= PipeOptions.CurrentUserOnly;
+            }
+
+            using var client = new NamedPipeClientStream(".", path, PipeDirection.InOut, options, TokenImpersonationLevel.Identification);
+            await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
+            await client.WriteAsync(Encoding.UTF8.GetBytes(operation + "\n"), deadline.Token).ConfigureAwait(false);
+            await client.FlushAsync(deadline.Token).ConfigureAwait(false);
+            using var reader = new StreamReader(client, Encoding.UTF8);
+            var reply = await reader.ReadToEndAsync(deadline.Token).ConfigureAwait(false);
+            return System.Text.Json.JsonSerializer.Deserialize<T>(reply);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            logger.LogDebug(ex, "{Operation} could not be read for {Tunnel}", operation, tunnel);
+            return null;
         }
     }
 

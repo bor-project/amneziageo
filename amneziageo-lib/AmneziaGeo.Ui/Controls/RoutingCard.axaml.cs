@@ -54,7 +54,7 @@ internal sealed partial class RoutingCard : UserControl
 
         // Тело карточки берёт фокус там, где по ней ходят клавишами: оно - вход в её контролы.
         FacePart.Focusable = UiPlatform.WalksFocus;
-        _reorder = new ListReorder<RoutingListSummaryViewModel>(this, FacePart, MovePart, FooterPart, MoveFramePart, ReorderPart,
+        _reorder = new ListReorder<RoutingListSummaryViewModel>(this, FacePart, MovePart, ActionsPart, TagsPart, MoveFramePart, ReorderPart,
             () => (DataContext as RoutingListSummaryViewModel)?.Name ?? string.Empty, () => Sheet, ActivePart);
         ApplyStopFocus();
 

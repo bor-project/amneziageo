@@ -1,114 +1,140 @@
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Routing;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App.Fleet;
 
 /// <summary>
-/// The names the tunnels standing alongside carry. A machine looks addresses up through one tunnel, so a name
-/// matched by a rule riding another one arrives here: it is handed to the tunnel that owns it, and that one
-/// resolves it and puts the addresses on its own path.
+/// Chooses the tunnel responsible for a name.
 /// </summary>
-internal sealed class FleetLentNames(IStateStore store, string tunnel, ILogger logger)
+internal sealed class FleetLentNames
 {
-    // Answered when the owner carried nothing, so an empty reply stays what it has always been: no answer.
     private const string Nothing = "-";
-
+    private readonly IStateStore _store;
+    private readonly string _tunnel;
+    private readonly ILogger _logger;
     private volatile IReadOnlyList<FleetLentOwner> _owners = [];
 
     /// <summary>
-    /// How many tunnels standing alongside carry names of their own.
+    /// ctor
+    /// </summary>
+    public FleetLentNames(IStateStore store, string tunnel, ILogger logger)
+    {
+        _store = store;
+        _tunnel = tunnel;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Counts the peers with name rules.
     /// </summary>
     public int Count => _owners.Count;
 
     /// <summary>
-    /// Re-reads which of them carries which names.
+    /// Loads the active name rules of the other tunnels.
     /// </summary>
     public async Task ReloadAsync(CancellationToken ct)
     {
         var owners = new List<FleetLentOwner>();
-        foreach (var peer in TunnelPaths.Peers(await store.GetSettingAsync(TunnelPaths.PeersKey(tunnel), ct)))
+        var key = TunnelPaths.PeersKey(_tunnel);
+        var setting = await _store.GetSettingAsync(key, ct).ConfigureAwait(false);
+        var peers = TunnelPaths.Peers(setting);
+        foreach (var peer in peers)
         {
-            if (string.Equals(peer, tunnel, StringComparison.Ordinal))
+            if (string.Equals(peer, _tunnel, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var domains = (await store.GetActiveTunnelGeoAsync(peer, ct))?.Domains ?? [];
-            if (domains.Count == 0)
+            var geo = await _store.GetActiveTunnelGeoAsync(peer, ct).ConfigureAwait(false);
+            if (geo is null)
             {
                 continue;
             }
 
-            owners.Add(new FleetLentOwner(peer, new DomainMatcher(domains)));
-            logger.LogInformation("{Peer}: {Count} name(s) are named by rules riding it, so this tunnel hands their lookups over instead of answering them", peer, domains.Count);
+            var owner = FleetLentOwner.From(geo);
+            if (!owner.Rules.IsEmpty)
+            {
+                owners.Add(owner);
+            }
         }
 
         _owners = owners;
     }
 
     /// <summary>
-    /// The tunnel a rule named the name on, or null.
+    /// Compares the local rule with active peer rules.
     /// </summary>
-    public string? Owner(string name)
+    public FleetNameMatch Owner(string name, NameMatch? local)
     {
-        return OwnerOf(_owners, name);
+        return Pick(_owners, name, local);
     }
 
     /// <summary>
-    /// The tunnel out of the given ones a rule named the name on, or null.
+    /// Selects the strongest matching rule across tunnels.
     /// </summary>
-    public static string? OwnerOf(IReadOnlyList<FleetLentOwner> owners, string name)
+    public static FleetNameMatch Pick(
+        IReadOnlyList<FleetLentOwner> owners,
+        string name,
+        NameMatch? local = null)
     {
+        var winner = local;
+        var tunnel = default(string);
         foreach (var owner in owners)
         {
-            if (owner.Matcher.IsTunneled(name))
+            if (owner.Rules.Match(name) is not { } match)
             {
-                return owner.Tunnel;
+                continue;
             }
+
+            if (winner is { } current && !NameRules.Wins(match, current))
+            {
+                continue;
+            }
+
+            winner = match;
+            tunnel = match.Verdict == RouteVerdict.Proxy ? owner.Tunnel : null;
         }
 
-        return null;
+        return new FleetNameMatch(winner, tunnel);
     }
 
     /// <summary>
-    /// Has the owner look the name up and carry its addresses; empty when it carried none.
+    /// Asks the selected tunnel to resolve and route a name.
     /// </summary>
     public async Task<IReadOnlyList<string>> CarryAsync(string owner, string name)
     {
-        var answer = await Task.Run(() => RuntimeSnapshotPipe.Send(owner, RuntimeSnapshotPipe.Carry(name), logger));
-        if (answer is null)
-        {
-            Forget(owner);
-            return [];
-        }
-
+        var request = RuntimeSnapshotPipe.Carry(name);
+        var answer = await Task.Run(() => RuntimeSnapshotPipe.Send(owner, request, _logger)).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(answer) || answer.Trim() == Nothing)
         {
             return [];
         }
 
-        return answer.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    }
-
-    // Drops a tunnel that stopped serving its pipe, so the next name is not held up waiting for it again. It
-    // comes back with the next reload, which every connect of the set brings.
-    private void Forget(string owner)
-    {
-        var kept = _owners.Where(known => !string.Equals(known.Tunnel, owner, StringComparison.Ordinal)).ToArray();
-        if (kept.Length == _owners.Count)
-        {
-            return;
-        }
-
-        _owners = kept;
-        logger.LogWarning("{Owner} no longer answers, so the names its rules name are looked up here until it is back", owner);
+        var options = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
+        return answer.Split(',', options);
     }
 }
 
 /// <summary>
-/// One tunnel standing alongside and the names its own rules carry.
+/// Associates a tunnel with its active name rules.
 /// </summary>
-/// <param name="Tunnel">The tunnel the names ride.</param>
-/// <param name="Matcher">The names its rules matched.</param>
-internal sealed record FleetLentOwner(string Tunnel, DomainMatcher Matcher);
+internal sealed record FleetLentOwner(string Tunnel, NameRules Rules)
+{
+    public static FleetLentOwner From(TunnelGeo geo)
+    {
+        var direct = geo.DirectDomains ?? [];
+        var block = geo.BlockDomains ?? [];
+        var rules = new NameRules(geo.Domains, direct, block);
+        return new FleetLentOwner(geo.Name, rules);
+    }
+}
+
+/// <summary>
+/// Identifies the winning rule and the peer responsible for its DNS lookup.
+/// </summary>
+internal readonly record struct FleetNameMatch(NameMatch? Match, string? Owner)
+{
+    public RouteVerdict LocalVerdict => Owner is null ? Match?.Verdict ?? RouteVerdict.None : RouteVerdict.None;
+}

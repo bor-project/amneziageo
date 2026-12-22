@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,37 @@ func TestGETHostsOwnTheirConnections(t *testing.T) {
 	if second.PoolCount() != 0 {
 		t.Fatal("connection leaked")
 	}
+}
+
+func TestStopClosesOwnedSocketsAndRejectsLateConnections(t *testing.T) {
+	server, _ := getServer(t)
+	defer server.Close()
+	host, _ := startTestHost(t, server)
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	tracked, err := host.track(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopHost(t, host)
+	if host.PoolCount() != 0 {
+		t.Fatal("stopped host retained a socket")
+	}
+	assertClosed := func(conn net.Conn) {
+		t.Helper()
+		conn.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("socket not closed: %v", err)
+		}
+	}
+	assertClosed(peer)
+	tracked.Close()
+	late, remote := net.Pipe()
+	defer remote.Close()
+	if _, err := host.track(late); err != context.Canceled {
+		t.Fatalf("late connection: %v", err)
+	}
+	assertClosed(remote)
 }
 
 func TestFailedProtectDoesNotDial(t *testing.T) {

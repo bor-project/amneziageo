@@ -1,3 +1,5 @@
+using System.Buffers.Text;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -51,7 +53,7 @@ public sealed record OfferedDns(string Mode, IReadOnlyList<string> Servers, IRea
 /// <param name="Name">The name the server knows the source by, empty when it names none.</param>
 /// <param name="Kind">geoip or geosite.</param>
 /// <param name="Url">The address the file of the source is fetched from.</param>
-public sealed record OfferedSource(string Name, string Kind, string Url);
+public sealed record OfferedSource(string Name, string Kind, string Url, string Mirror = "", string Pin = "", string Digest = "");
 
 /// <summary>
 /// A routing list a server of ours hands its clients.
@@ -157,6 +159,7 @@ public sealed class ServerOffer
     public const string ProxiesV2Feature = "proxiesV2";
 
     public const string InboundAccessFeature = "inboundAccess";
+    public const string RoutingFeature = "routing";
 
     /// <summary>
     /// The feature that measures the speed of the way to the server.
@@ -217,6 +220,11 @@ public sealed class ServerOffer
     /// The most geo sources one answer is taken for.
     /// </summary>
     public const int MaxSources = 64;
+
+    /// <summary>
+    /// Maximum update sources accepted from one server.
+    /// </summary>
+    public const int MaxUpdateSources = 64;
 
     /// <summary>
     /// The most routing lists one answer is taken for.
@@ -343,8 +351,14 @@ public sealed class ServerOffer
     /// The TCP port the device takes the signal to disconnect on, at its address inside the tunnel; zero when the
     /// server sends none.
     /// </summary>
-    public int SignalPort =>
-        Arguments(DisconnectFeature) is { } arguments
+    public int SignalPort => SignalPortOf(DisconnectFeature);
+    public int RoutingSignalPort => SignalPortOf(RoutingFeature);
+    public string RoutingRevision => Arguments(RoutingFeature) is { ValueKind: JsonValueKind.Object } arguments
+        && Text(arguments, "revision") is { Length: 64 } revision && revision.All(char.IsAsciiHexDigit)
+        ? revision : string.Empty;
+
+    private int SignalPortOf(string feature) =>
+        Arguments(feature) is { ValueKind: JsonValueKind.Object } arguments
         && arguments.TryGetProperty("port", out var port)
         && port.ValueKind == JsonValueKind.Number
         && port.TryGetInt32(out var number)
@@ -452,9 +466,12 @@ public sealed class ServerOffer
     /// <summary>
     /// Returns the addresses the signal to disconnect comes from; none when the server names none.
     /// </summary>
-    public IReadOnlyList<string> SignalSources()
+    public IReadOnlyList<string> SignalSources() => SignalSourcesOf(DisconnectFeature);
+    public IReadOnlyList<string> RoutingSignalSources() => SignalSourcesOf(RoutingFeature);
+
+    private IReadOnlyList<string> SignalSourcesOf(string feature)
     {
-        if (Arguments(DisconnectFeature) is not { } arguments
+        if (Arguments(feature) is not { ValueKind: JsonValueKind.Object } arguments
             || !arguments.TryGetProperty("from", out var from)
             || from.ValueKind != JsonValueKind.Array)
         {
@@ -517,19 +534,76 @@ public sealed class ServerOffer
     }
 
     /// <summary>
-    /// Returns where the server hands out the releases of the client; null when it hands out none.
+    /// Returns the first update source.
     /// </summary>
-    public OfferedUpdates? Updates()
+    public OfferedUpdates? Updates() => UpdateFeeds().FirstOrDefault();
+
+    /// <summary>
+    /// Lists the update sources in server order.
+    /// </summary>
+    public IReadOnlyList<OfferedUpdates> UpdateFeeds()
     {
-        if (Arguments(UpdatesFeature) is not { } arguments
-            || UpdateSources.Base(Text(arguments, "url")) is not { } url)
+        if (Arguments(UpdatesFeature) is not { } arguments || arguments.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+
+        if (!arguments.TryGetProperty("sources", out var sources) || sources.ValueKind != JsonValueKind.Array)
+        {
+            return ReadUpdates(arguments) is { } legacy ? [legacy] : [];
+        }
+
+        return ReadUpdateFeeds(sources);
+    }
+
+    /// <summary>
+    /// Reads the update sources embedded in a configuration.
+    /// </summary>
+    public static IReadOnlyList<OfferedUpdates> UpdateFeedsFromConfig(string? text)
+    {
+        var payload = ConfigServices.UpdateSourceList(text);
+        if (payload.Length is 0 or > 1024 * 1024)
+        {
+            return [];
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(Base64Url.DecodeFromChars(payload));
+            return document.RootElement.ValueKind == JsonValueKind.Array ? ReadUpdateFeeds(document.RootElement) : [];
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            Trace.TraceWarning("Could not read the configuration update sources. {0}", ex);
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<OfferedUpdates> ReadUpdateFeeds(JsonElement sources)
+    {
+        var feeds = new List<OfferedUpdates>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in sources.EnumerateArray().Take(MaxUpdateSources))
+        {
+            if (item.ValueKind == JsonValueKind.Object && ReadUpdates(item) is { } feed && seen.Add(feed.Url))
+            {
+                feeds.Add(feed);
+            }
+        }
+
+        return feeds;
+    }
+
+    private static OfferedUpdates? ReadUpdates(JsonElement source)
+    {
+        if (UpdateSources.Base(Text(source, "url")) is not { } url)
         {
             return null;
         }
 
-        var pin = Text(arguments, "pin").Trim().ToLowerInvariant();
+        var pin = Text(source, "pin").Trim().ToLowerInvariant();
 
-        return new OfferedUpdates(url, Flag(arguments, "default"), pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty);
+        return new OfferedUpdates(url, Flag(source, "default"), pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty);
     }
 
     /// <summary>
@@ -558,7 +632,17 @@ public sealed class ServerOffer
                 && Uri.TryCreate(url, UriKind.Absolute, out var address)
                 && (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp))
             {
-                sources.Add(new OfferedSource(Text(item, "name").Trim(), kind, url));
+                var mirror = Text(item, "mirror").Trim();
+                var pin = Text(item, "pin").Trim().ToLowerInvariant();
+                var digest = Text(item, "digest").Trim().ToLowerInvariant();
+                var validDigest = digest.Length == 64 && digest.All(char.IsAsciiHexDigit);
+                var hasMirror = Uri.TryCreate(mirror, UriKind.Absolute, out var served) && served.UserInfo.Length == 0
+                    && (served.Scheme == Uri.UriSchemeHttps || served.Scheme == Uri.UriSchemeHttp && validDigest
+                        && served.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6);
+                sources.Add(new OfferedSource(Text(item, "name").Trim(), kind, url,
+                    hasMirror ? mirror : string.Empty,
+                    hasMirror && served!.Scheme == Uri.UriSchemeHttps && pin.Length == 64 && pin.All(char.IsAsciiHexDigit) ? pin : string.Empty,
+                    hasMirror && served!.Scheme == Uri.UriSchemeHttp ? digest : string.Empty));
             }
         }
 
@@ -640,11 +724,18 @@ public sealed class ServerOffer
             && WebSocketPort == other.WebSocketPort
             && string.Equals(WebSocketPath, other.WebSocketPath, StringComparison.Ordinal)
             && string.Equals(ProxyMeaning(), other.ProxyMeaning(), StringComparison.Ordinal)
-            && SettlesInbound(other);
+            && SettlesInbound(other)
+            && SettlesSignals(other);
     }
 
     public bool SettlesInbound(ServerOffer other) =>
         string.Equals(InboundMeaning(), other.InboundMeaning(), StringComparison.Ordinal);
+
+    public bool SettlesSignals(ServerOffer other) => SignalPort == other.SignalPort
+        && SignalAllowed == other.SignalAllowed
+        && RoutingSignalPort == other.RoutingSignalPort
+        && SignalSources().SequenceEqual(other.SignalSources(), StringComparer.Ordinal)
+        && RoutingSignalSources().SequenceEqual(other.RoutingSignalSources(), StringComparer.Ordinal);
 
     private string InboundMeaning() => !HasInboundAccess ? "absent"
         : InboundAccess is { } access ? string.Join('\n', access.Sources.Order(StringComparer.Ordinal)) : "invalid";
@@ -817,7 +908,7 @@ public sealed record KeptOffer(
 /// <summary>
 /// Keeps what the servers of the configs offer in the settings of the store, one entry per config.
 /// </summary>
-public static class ServerOfferStore
+public static partial class ServerOfferStore
 {
     /// <summary>
     /// The prefix of the setting an offer is kept under.
@@ -859,26 +950,41 @@ public static class ServerOfferStore
             return null;
         }
 
+        return (await ReadBindingAsync(store, config, point, ct).ConfigureAwait(false)).Kept;
+    }
+
+    /// <summary>
+    /// Returns the matching offer and flags a public profile bound to another target.
+    /// </summary>
+    public static async Task<(KeptOffer? Kept, bool LinkedTargetChanged)> ReadBindingAsync(
+        IStateStore store, string config, ServiceTarget point, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(point);
         var raw = await store.GetSettingAsync(Key(config), ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return null;
+            return default;
         }
 
         try
         {
             using var json = JsonDocument.Parse(raw);
             var root = json.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("mark", out var mark)
-                || !string.Equals(mark.GetString(), point.Mark(), StringComparison.Ordinal))
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("mark", out var mark))
             {
-                return null;
+                return default;
             }
 
-            var offer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object
-                ? Parse(body)
-                : ServerOffer.None;
+            var hasOffer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object;
+            if (!string.Equals(mark.GetString(), point.Mark(), StringComparison.Ordinal))
+            {
+                var linked = hasOffer && body.TryGetProperty("features", out var features)
+                    && features.ValueKind == JsonValueKind.Object && features.TryGetProperty(LinkedNodes.Access, out _);
+                return (null, linked);
+            }
+
+            var offer = hasOffer ? Parse(body) : ServerOffer.None;
             var asked = root.TryGetProperty("asked", out var when) && when.TryGetInt64(out var seconds)
                 ? DateTimeOffset.FromUnixTimeSeconds(seconds)
                 : DateTimeOffset.MinValue;
@@ -890,12 +996,13 @@ public static class ServerOfferStore
 
             var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
             var changed = servicesPort != Count(root, "servicesPort");
-            return new KeptOffer(offer, changed ? DateTimeOffset.MinValue : asked, heard && !changed,
-                changed ? 0 : waits, Count(root, "misses"), Count(root, "foreign"), tried);
+            return (new KeptOffer(offer, changed ? DateTimeOffset.MinValue : asked, heard && !changed,
+                changed ? 0 : waits, Count(root, "misses"), Count(root, "foreign"), tried), false);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentOutOfRangeException)
         {
-            return null;
+            System.Diagnostics.Debug.WriteLine(ex);
+            return default;
         }
     }
 
@@ -921,6 +1028,12 @@ public static class ServerOfferStore
         ArgumentNullException.ThrowIfNull(kept);
 
         var offer = kept.Offer;
+        if (offer.Ours)
+        {
+            var (previous, _) = await ReadBindingAsync(store, config, point, ct).ConfigureAwait(false);
+            offer = LinkedNodes.Reconcile(offer, previous?.Offer, point, DateTimeOffset.UtcNow);
+        }
+
         var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -965,26 +1078,34 @@ public static class ServerOfferStore
     public static async Task MoveAsync(IStateStore store, string oldName, string newName, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-
-        var raw = await store.GetSettingAsync(Key(oldName), ct).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(raw))
+        if (string.Equals(oldName, newName, StringComparison.Ordinal))
         {
             return;
         }
 
-        await store.SetSettingAsync(Key(newName), raw, ct).ConfigureAwait(false);
-        await store.SetSettingAsync(Key(oldName), string.Empty, ct).ConfigureAwait(false);
+        var cache = Cache(store, oldName);
+        await cache.Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var raw = await store.GetSettingAsync(Key(oldName), ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(raw))
+            {
+                await store.SetSettingAsync(Key(newName), raw, ct).ConfigureAwait(false);
+            }
+
+            await ClearCacheAsync(store, oldName, cache, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            cache.Gate.Release();
+        }
     }
 
     /// <summary>
-    /// Forgets the offer of a config.
+    /// Forgets the offer and endpoint cache of a config.
     /// </summary>
-    public static Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(store);
-
-        return store.SetSettingAsync(Key(config), string.Empty, ct);
-    }
+    public static Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default) =>
+        ResetAsync(store, config, ct);
 
     // Reads a count kept under a name, none where it is missing.
     private static int Count(JsonElement root, string name) =>

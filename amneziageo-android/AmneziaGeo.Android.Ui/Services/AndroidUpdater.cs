@@ -17,7 +17,6 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// </summary>
 internal sealed class AndroidUpdater : IDisposable
 {
-    private const string Platform = "android";
     private const string SessionEntry = "package";
 
     private static readonly string _arch = UpdateFeed.AndroidArch(RuntimeInformation.ProcessArchitecture);
@@ -31,13 +30,13 @@ internal sealed class AndroidUpdater : IDisposable
     private readonly Action _keep;
     private readonly string _directory;
     private readonly Lock _gate = new();
+    private readonly UpdateCheckQueue _checks = new();
 
     private string _name = string.Empty;
     private string _offeredVersion = string.Empty;
     private UpdateRoute? _route;
 
-    // The source and the channel the release on offer came from.
-    private (string Url, string Channel) _offeredBy = (string.Empty, string.Empty);
+    private (string Choice, string Channel, string TestUpdateUrl)? _offeredBy;
 
     // The client the package of the last release found is read with, under the pin of its source.
     private HttpClient _files;
@@ -68,7 +67,24 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// Update metadata URL baked into this build; empty hides the update section.
     /// </summary>
-    public string Url => AndroidBuild.UpdateUrl;
+    public string Url => Channel == UpdateChannels.Test ? TestUpdateFeed.Route(TestUpdateUrl).Url : AndroidBuild.UpdateUrl;
+
+    public string TestUpdateUrl { get; set; } = TestUpdateFeed.DefaultBaseUrl;
+
+    public bool TestUpdateAvailable { get; private set; }
+
+    public void RememberTestChannel()
+    {
+        using var preferences = Application.Context.GetSharedPreferences("updates", FileCreationMode.Private);
+        var keptTest = preferences?.GetBoolean(TestUpdateFeed.AvailableSetting, false) ?? false;
+        TestUpdateAvailable = UpdateChannels.TestAvailable(AndroidBuild.ReleaseChannel, PickedChannel, keptTest);
+        if (TestUpdateAvailable && !keptTest)
+        {
+            using var editor = preferences?.Edit();
+            editor?.PutBoolean(TestUpdateFeed.AvailableSetting, true);
+            editor?.Apply();
+        }
+    }
 
     /// <summary>
     /// Whether the check also offers prereleases.
@@ -103,7 +119,7 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// What kept the last check of a server from a release.
     /// </summary>
-    public UpdateFault Fault { get; private set; } = UpdateFault.None;
+    private UpdateFault Fault { get; set; } = UpdateFault.None;
 
     /// <summary>
     /// Makes the source that handed the package to the installer the origin once its version runs; answers whether
@@ -119,18 +135,35 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// The sources the list shows and the key of the one a check reads; no list without a baked address.
     /// </summary>
-    public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key) Sources()
+    public (IReadOnlyList<UpdateSourceEntry>? Entries, string Key, UpdateFault Fault) Sources()
     {
+        var channel = Channel;
+        if (channel == UpdateChannels.Test)
+        {
+            var test = TestUpdateFeed.Route(TestUpdateUrl);
+            return (null, test.Key, Fault.For(test, channel));
+        }
+
         var servers = _servers();
-        return Url.Length == 0
-            ? (null, string.Empty)
-            : (UpdateSources.Entries(Url, Origin, servers), UpdateSources.Pick(Url, Origin, Choice, servers).Key);
+        var url = AndroidBuild.UpdateUrl;
+        if (url.Length == 0)
+        {
+            return (null, string.Empty, UpdateFault.None);
+        }
+
+        var route = UpdateSources.Pick(url, Origin, Choice, servers);
+        return (UpdateSources.Entries(url, Origin, servers), route.Key, Fault.For(route, channel));
     }
 
     /// <summary>
     /// Whether the offered version differs from the installed one.
     /// </summary>
     public bool Available { get; private set; }
+
+    /// <summary>
+    /// Whether the offered release belongs to the selected source.
+    /// </summary>
+    public bool OfferIsCurrent => _offeredBy == (Choice, Channel, TestUpdateUrl);
 
     /// <summary>
     /// Version the release offers.
@@ -200,7 +233,28 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// Checks the release manifest for a different version and resolves the package to fetch.
     /// </summary>
-    public async Task<IpcAck> CheckAsync(bool silent, CancellationToken ct)
+    public async Task<IpcAck> CheckAsync(bool silent, CancellationToken ct) =>
+        await _checks.RunAsync(0, () => CheckCoreAsync(silent, ct), ct).ConfigureAwait(false)
+            ?? new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+
+    /// <summary>
+    /// Checks the selected source after the active check.
+    /// </summary>
+    public void Recheck()
+    {
+        lock (_gate)
+        {
+            if (!OfferIsCurrent)
+            {
+                UpdateFound.ForgetPending();
+            }
+        }
+
+        var request = _checks.Request();
+        _ = Task.Run(() => _checks.RunAsync(request, () => CheckCoreAsync(true, CancellationToken.None), CancellationToken.None), CancellationToken.None);
+    }
+
+    private async Task<IpcAck> CheckCoreAsync(bool silent, CancellationToken ct)
     {
         if (Url.Length == 0)
         {
@@ -234,7 +288,7 @@ internal sealed class AndroidUpdater : IDisposable
             faulted = !ack.Ok;
             return ack;
         }
-        catch (Exception ex) when (ex is not System.OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _log.Failure("update", "the release manifest could not be read", NetworkFailure.Address(_reading), ex);
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateServerUnavailable"));
@@ -273,7 +327,7 @@ internal sealed class AndroidUpdater : IDisposable
                 return new IpcAck(true, IpcMessage.Key("Agent_UpdateDownloadRunning"));
             }
 
-            if (!Available || SetupUrl.Length == 0)
+            if (!Available || !OfferIsCurrent || SetupUrl.Length == 0)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateNothingToDownload"));
             }
@@ -329,7 +383,7 @@ internal sealed class AndroidUpdater : IDisposable
                 return new IpcAck(true, IpcMessage.Key("Agent_UpdateInstallRunning"));
             }
 
-            if (!Downloaded || SetupPath.Length == 0)
+            if (!Downloaded || !OfferIsCurrent || SetupPath.Length == 0)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateNothingDownloaded"));
             }
@@ -396,85 +450,108 @@ internal sealed class AndroidUpdater : IDisposable
         }
     }
 
-    // Reads the manifest and keeps the package published for this platform.
     private async Task<IpcAck> ResolveAsync(CancellationToken ct)
     {
-        if (await FetchAsync(ct).ConfigureAwait(false) is not { } release)
+        var selection = (Choice, Channel, TestUpdateUrl);
+        var servers = selection.Channel == UpdateChannels.Test ? Array.Empty<UpdateServer>() : _servers();
+        var origin = Origin;
+        var routes = UpdateSources.Candidates(AndroidBuild.UpdateUrl, origin, servers, selection.Channel, selection.TestUpdateUrl);
+        var attempt = await UpdateSources.CheckAvailableAsync(
+            routes, selection.Channel,
+            (route, token) => ReadReleaseAsync(route, selection.Channel, token),
+            offer => offer.Asset is null ? string.Empty : offer.Release.Manifest.Version ?? string.Empty,
+            LogSourceFailure, ct).ConfigureAwait(false);
+        if (selection != (Choice, Channel, TestUpdateUrl))
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateCheckFailed"));
+            return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
         }
 
-        var asset = UpdateFeed.AndroidAsset(release.Manifest, _arch);
-        if (asset?.Name is not { Length: > 0 } name)
+        if (!attempt.Succeeded)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateNoPackageForArch", Platform, _arch));
+            var selected = selection.Channel == UpdateChannels.Test
+                ? TestUpdateFeed.Route(selection.TestUpdateUrl)
+                : UpdateSources.Pick(AndroidBuild.UpdateUrl, origin, selection.Choice, servers);
+            var text = routes.Count > 1
+                ? IpcMessage.Key("Agent_UpdateSourcesUnavailable")
+                : SourceFailureText(attempt.Route, attempt.Error);
+            Fault = UpdateSources.Next(Fault, text, DateTimeOffset.UtcNow, selected, selection.Channel);
+            if (!OfferIsCurrent || _route is null || !routes.Contains(_route))
+            {
+                ClearOffer();
+            }
+
+            return new IpcAck(false, text);
         }
 
-        Version = release.Manifest.Version ?? string.Empty;
-        Description = release.Manifest.Description ?? string.Empty;
-        Available = UpdateFeed.IsUpdate(Version, _installed);
-        SetupUrl = new Uri(release.BaseUrl, name).ToString();
-        _files = UpdateSources.Pinned(_route!.Pin) ?? _http;
-        _offeredBy = (_route.Url, Channel);
-        Sha256 = asset.Sha256 ?? string.Empty;
-        _name = name;
+        Fault = UpdateFault.None;
+        if (attempt.Offer is not { Asset: { Name: { Length: > 0 } name } asset } found)
+        {
+            ClearOffer();
+            _offeredVersion = string.Empty;
+            DropDownloads();
+            return new IpcAck(true, IpcMessage.Key("Agent_NoUpdates"));
+        }
 
-        // Другая версия обесценивает всё, что скачано для прошлой: идущая загрузка останавливается, готовый
-        // пакет и черновик уходят. Первая сверка после запуска версию не меняет - иначе чужой процесс уносил бы
-        // черновик, который как раз и предстоит докачать.
-        var changed = _offeredVersion.Length > 0 && !string.Equals(Version, _offeredVersion, StringComparison.Ordinal);
-        _offeredVersion = Version;
+        var version = found.Release.Manifest.Version ?? string.Empty;
+        var sha = asset.Sha256 ?? string.Empty;
+        var changed = _offeredVersion.Length > 0
+            && (_route != attempt.Route || !string.Equals(version, _offeredVersion, StringComparison.Ordinal)
+                || !string.Equals(name, _name, StringComparison.Ordinal)
+                || !string.Equals(sha, Sha256, StringComparison.Ordinal));
         if (changed)
         {
             StopDownload();
             DropDownloads();
         }
 
-        // В каталоге остаётся только предложенный релиз: остальное падало бы на сверке хеша.
+        Version = version;
+        Description = found.Release.Manifest.Description ?? string.Empty;
+        Available = UpdateFeed.IsUpdate(Version, _installed);
+        SetupUrl = new Uri(found.Release.BaseUrl, name).ToString();
+        _route = attempt.Route;
+        _files = UpdateSources.Pinned(_route.Pin) ?? _http;
+        _offeredBy = selection;
+        Sha256 = sha;
+        _name = name;
+        _offeredVersion = Version;
         SweepDownloads(FileFor(Version, name));
         await AdoptAsync(FileFor(Version, name), ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (!OfferIsCurrent)
+            {
+                var message = IpcMessage.Key("Agent_UpdateOfferChanged");
+                return new IpcAck(false, message);
+            }
+
+            var noticeVersion = Available ? Version : string.Empty;
+            UpdateFound.Tell(Application.Context, noticeVersion);
+        }
 
         _log.Info("update", $"{Version} published as {name} for this {_arch} device (installed {_installed})");
-        UpdateFound.Tell(Application.Context, Available ? Version : string.Empty);
         return Available
             ? new IpcAck(true, IpcMessage.Key("Agent_UpdateAvailable", Version))
             : new IpcAck(true, IpcMessage.Key("Agent_UpToDate"));
     }
 
-    // The release the picked source offers on the channel; what kept a server from one is kept for the window.
-    private async Task<UpdateRelease?> FetchAsync(CancellationToken ct)
-    {
-        var route = UpdateSources.Pick(Url, Origin, Choice, _servers());
-        _route = route;
-        var release = default(UpdateRelease);
-        try
-        {
-            release = await UpdateSources.FetchAsync(_http, route, Channel, url => _reading = url, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            NoteFault(route, false, ex);
-            ForgetForeign(route);
-            throw;
-        }
+    private sealed record ResolvedRelease(UpdateRelease Release, UpdateAsset? Asset);
 
-        NoteFault(route, release is not null, null);
+    private async Task<ResolvedRelease?> ReadReleaseAsync(UpdateRoute route, string channel, CancellationToken ct)
+    {
+        var release = await UpdateSources.FetchAsync(_http, route, channel, url => _reading = url, ct).ConfigureAwait(false);
         if (release is null)
         {
-            ForgetForeign(route);
+            return null;
         }
 
-        return release;
+        var asset = UpdateFeed.AndroidAsset(release.Manifest, _arch);
+        return new ResolvedRelease(release, asset?.Name is { Length: > 0 } ? asset : null);
     }
 
-    // A check that found nothing keeps the offer only when it came from the same source on the same channel.
-    private void ForgetForeign(UpdateRoute route)
+    private void ClearOffer()
     {
-        if (Version.Length == 0 || (string.Equals(_offeredBy.Url, route.Url, StringComparison.OrdinalIgnoreCase) && _offeredBy.Channel == Channel))
-        {
-            return;
-        }
-
+        _offeredBy = null;
+        _route = null;
         Available = false;
         Version = string.Empty;
         Description = string.Empty;
@@ -484,12 +561,21 @@ internal sealed class AndroidUpdater : IDisposable
         UpdateFound.Tell(Application.Context, string.Empty);
     }
 
-    // Keeps what kept the check of a server from a release; a new failure starts the mark of the window again.
-    private void NoteFault(UpdateRoute route, bool found, Exception? error)
+    private void LogSourceFailure(UpdateRoute route, Exception? error)
     {
-        var key = UpdateSources.FaultKey(route, found, error);
-        var text = key.Length == 0 ? string.Empty : IpcMessage.Key(key, key == UpdateSources.GoneKey ? route.Gone : route.Host);
-        Fault = UpdateSources.Next(Fault, text, DateTimeOffset.UtcNow);
+        if (error is null)
+        {
+            _log.Warn("update", $"the update source {route.Host}: {UpdateSources.FaultKey(route, false, null)}");
+            return;
+        }
+
+        _log.Failure("update", "the release manifest could not be read", NetworkFailure.Address(_reading), error);
+    }
+
+    private static string SourceFailureText(UpdateRoute route, Exception? error)
+    {
+        var key = UpdateSources.FaultKey(route, false, error);
+        return IpcMessage.Key(key, key == UpdateSources.GoneKey ? route.Gone : route.Host);
     }
 
     private async Task RunDownloadAsync(string url, string name, string version, string sha, CancellationToken ct)

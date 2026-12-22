@@ -81,7 +81,7 @@ public sealed class HelloSettingsTests : IAsyncLifetime
         Assert.Equal("proxy.example", Assert.Single(published.Records).Proxy.Host);
         var selected = Assert.Single(state.Selections, selection => selection.Config == "office");
         Assert.Equal(Assert.Single(published.Records).Reference, selected.Reference);
-        Assert.True(selected.Enabled);
+        Assert.False(selected.Enabled);
         Assert.False(selected.UserChosen);
 
         var list = Assert.Single(await _store.ListRoutingListsAsync());

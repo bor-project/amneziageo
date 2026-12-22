@@ -77,6 +77,11 @@ internal static class SettingsCommands
             values.Add((SettingKeys.UpdateChannel, snapshot.UpdateChannel));
         }
 
+        if (snapshot.TestUpdateUrl.Length > 0)
+        {
+            values.Add((SettingKeys.TestUpdateUrl, snapshot.TestUpdateUrl));
+        }
+
         if (snapshot.UpdateSources is not null)
         {
             values.Add((SettingKeys.UpdateSource, snapshot.UpdateSource));
@@ -209,6 +214,16 @@ internal static class SettingsCommands
                     return false;
                 }
 
+                return true;
+
+            case SettingKeys.TestUpdateUrl:
+                if (TestUpdateFeed.BaseUrl(raw) is not { } testUrl)
+                {
+                    error = $"{key} takes an HTTPS address or {UpdateSources.AutoWord}";
+                    return false;
+                }
+
+                value = testUrl;
                 return true;
 
             case SettingKeys.UpdateSource:

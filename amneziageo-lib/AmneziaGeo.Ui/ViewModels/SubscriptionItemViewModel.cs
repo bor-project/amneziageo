@@ -1,4 +1,5 @@
 using System.Globalization;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -34,6 +35,8 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasError))]
+    [NotifyPropertyChangedFor(nameof(ErrorText))]
+    [NotifyPropertyChangedFor(nameof(Updated))]
     private string _lastError = string.Empty;
 
     [ObservableProperty]
@@ -72,6 +75,9 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// </summary>
     public bool HasError => LastError.Length > 0 && !IsOff;
 
+    public string ErrorText => IpcMessage.TryParse(SubscriptionEntry.ErrorMessage(LastError), out var key, out var args)
+        ? Loc.Instance.Get(key, args) : LastError;
+
     /// <summary>
     /// Держит ли сервер подписку выключенной.
     /// </summary>
@@ -95,7 +101,9 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// <summary>
     /// Когда подписку читали последний раз; пусто, пока её не читали.
     /// </summary>
-    public string Updated => CheckedAt > 0 ? Loc.Instance.Get("Main_SubscriptionUpdated", Moment(CheckedAt)) : string.Empty;
+    public string Updated => CheckedAt > 0
+        ? Loc.Instance.Get(LastError.Length == 0 ? "Main_SubscriptionUpdated" : "Main_SubscriptionAttempt", Moment(CheckedAt))
+        : string.Empty;
 
     /// <summary>
     /// Перечитывает подписи после смены языка.
@@ -106,6 +114,7 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(Caption));
         OnPropertyChanged(nameof(OffLine));
         OnPropertyChanged(nameof(OffText));
+        OnPropertyChanged(nameof(ErrorText));
     }
 
     [RelayCommand]

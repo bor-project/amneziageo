@@ -161,18 +161,23 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
 
         var (list, split) = await ActiveListAsync(store, config, ct).ConfigureAwait(false);
         var held = Held(config);
-        // An app rule here adds the addresses its application reaches; the rest of the list keeps deciding.
-        var apps = list is { Apps.Count: > 0 } ? AppScope.Additive : AppScope.None;
         // A probe nothing answers is counted on the tunnel that carries its address, as the ladder counts its peer.
         var probes = new TargetProbes(
             address => held.GetValueOrDefault(address.ToString()),
             Trace: Connected(config) ? (address, token) => TraceAsync(store, config, address, token) : null);
-        var report = await new TargetInspector(list, split, apps, directApps: !split)
-            .InspectAsync(target, config, probes, ct)
-            .ConfigureAwait(false);
+        var targetInspector = CreateTargetInspector(list, split);
+        var report = await targetInspector.InspectAsync(target, config, probes, ct).ConfigureAwait(false);
+        var text = report.Render();
+        var blamed = report.VerdictKey != TargetVerdicts.Proxy;
+        await RecordAsync(text, blamed, null, ct).ConfigureAwait(false);
+        var payload = report.ToPayload();
+        return new IpcAck(true, payload);
+    }
 
-        await RecordAsync(report.Render(), report.VerdictKey != TargetVerdicts.Proxy, null, ct).ConfigureAwait(false);
-        return new IpcAck(true, report.ToPayload());
+    internal static TargetInspector CreateTargetInspector(RoutingList? list, bool split)
+    {
+        var apps = list is { Apps.Count: > 0 } ? AppScope.Additive : AppScope.None;
+        return new TargetInspector(list, split, apps, directApps: true);
     }
 
     /// <summary>

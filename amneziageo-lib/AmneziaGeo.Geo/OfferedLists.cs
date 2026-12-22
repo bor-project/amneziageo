@@ -103,9 +103,10 @@ public static class OfferedLists
         var held = (await store.ListGeoSourcesAsync(ct).ConfigureAwait(false)).ToList();
         var taken = Lines(await store.GetSettingAsync(StateKeys.OfferedSourceAddresses, ct).ConfigureAwait(false));
         var known = taken.Count;
-        var added = new List<GeoSource>();
-        var moved = new List<GeoSource>();
-        foreach (var source in offered)
+        var project = await GeoDefaults.TakeProjectAsync(store, held, offered, ct).ConfigureAwait(false);
+        var added = project.Added.ToList();
+        var moved = project.Moved.ToList();
+        foreach (var source in offered.Where(source => !GeoDefaults.IsProject(source)))
         {
             if (held.Exists(row => string.Equals(row.Url, source.Url, StringComparison.OrdinalIgnoreCase)))
             {
@@ -119,7 +120,7 @@ public static class OfferedLists
                 if (!taken.Contains(line, StringComparer.OrdinalIgnoreCase))
                 {
                     taken.Add(line);
-                    var row = held[same] with { Url = source.Url };
+                    var row = held[same] with { Url = source.Url, Pin = string.Empty, ExpectedSha256 = string.Empty };
                     await store.SaveGeoSourceAsync(row, ct).ConfigureAwait(false);
                     held[same] = row;
                     moved.Add(row);

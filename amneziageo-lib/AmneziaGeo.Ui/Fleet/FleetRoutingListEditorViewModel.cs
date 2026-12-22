@@ -111,29 +111,11 @@ internal sealed class FleetRoutingListEditorViewModel : RoutingListEditorViewMod
     protected override bool HasPendingEdits => _held.Count > 0;
 
     /// <inheritdoc/>
-    public override async Task<bool> CommitAsync()
+    protected override IpcCommand SaveCommand(IReadOnlyList<string> args)
     {
-        if (!await base.CommitAsync())
-        {
-            return false;
-        }
-
-        foreach (var pair in _held.ToList())
-        {
-            // Адрес правила, ушедшего из туннельной корзины, не отдаётся.
-            if (!ProxyRules.Contains(pair.Key))
-            {
-                _held.Remove(pair.Key);
-                continue;
-            }
-
-            if (!await AddressAsync(pair.Key, pair.Value.Target.Format(), pair.Value.Fallback.Format()))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        var changes = _held.Where(pair => ProxyRules.Contains(pair.Key))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        return FleetRuleEdits.Save(args, changes);
     }
 
     /// <inheritdoc/>

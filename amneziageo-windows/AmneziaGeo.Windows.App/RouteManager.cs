@@ -7,10 +7,20 @@ using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
+internal interface ITunnelRoutes
+{
+    uint? FindTunnelIndex(string tunnelName);
+    IReadOnlyList<string> LocalSubnets();
+    bool AddTunnelRoute(IPAddress ip, uint tunnelInterfaceIndex);
+    bool AddTunnelCidr(string cidr, uint tunnelInterfaceIndex);
+    void RemoveTunnelCidr(string cidr, uint tunnelInterfaceIndex);
+    void RemoveTunnelRoutes(IReadOnlyCollection<IPAddress> ips, uint tunnelInterfaceIndex);
+}
+
 /// <summary>
 /// Manages tunnel route-table entries via iphlpapi.
 /// </summary>
-internal sealed partial class RouteManager(ILogger<RouteManager> logger)
+internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunnelRoutes
 {
     private const ushort AfInet = 2;
     private const ushort AfInet6 = 23;
@@ -1213,32 +1223,117 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
         return protocol == MibIpProtoNetMgmt;
     }
 
-    // The protocol of the route standing where the given one was to go; 0 when it cannot be read.
-    private static uint ProtocolThere(MIB_IPFORWARD_ROW2 row)
+    internal static bool MatchesTunnelPrefix(
+        uint adapter,
+        byte prefix,
+        uint actualAdapter,
+        byte actualPrefix)
     {
-        return GetIpForwardEntry2(ref row) == NoError ? row.Protocol : 0;
+        return adapter == actualAdapter && prefix == actualPrefix;
+    }
+
+    private bool ConfirmTunnelRoute(
+        IPAddress ip,
+        byte prefix,
+        uint adapter,
+        MIB_IPFORWARD_ROW2 row,
+        uint result)
+    {
+        if (result == NoError)
+        {
+            Remember(ip, prefix, adapter, row);
+            return true;
+        }
+
+        var requested = row.Metric;
+        if (result != ErrorObjectAlreadyExists || GetIpForwardEntry2(ref row) != NoError
+            || !MatchesTunnelPrefix(adapter, prefix, row.InterfaceIndex, row.DestinationPrefix.PrefixLength))
+        {
+            return false;
+        }
+
+        if (Managed(row.Protocol))
+        {
+            var promote = PromoteHostMetric(ip.AddressFamily, prefix, row.Metric, requested);
+            if (promote)
+            {
+                row.Metric = NameMetric;
+                if (SetIpForwardEntry2(ref row) != NoError)
+                {
+                    return false;
+                }
+            }
+
+            Remember(ip, prefix, adapter, row);
+        }
+
+        return true;
+    }
+
+    private void RemoveTunnelPrefix(IPAddress ip, byte prefix, uint adapter)
+    {
+        if (TryDeleteRemembered(ip, prefix, adapter))
+        {
+            return;
+        }
+
+        var row = ip.AddressFamily == AddressFamily.InterNetworkV6
+            ? NewRowV6(ip, prefix, adapter, null)
+            : NewRow(ip, prefix, adapter, null);
+        if (GetIpForwardEntry2(ref row) == NoError && Managed(row.Protocol)
+            && MatchesTunnelPrefix(adapter, prefix, row.InterfaceIndex, row.DestinationPrefix.PrefixLength))
+        {
+            DeleteIpForwardEntry2(ref row);
+        }
     }
 
     /// <summary>
     /// Adds an on-link host route for an IP through the tunnel interface.
     /// </summary>
-    public bool AddTunnelRoute(IPAddress ip, uint tunnelInterfaceIndex)
+    public bool AddTunnelRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex)
+    {
+        return AddHostRoute(ip, tunnelInterfaceIndex, NameMetric);
+    }
+
+    internal const uint NameMetric = 1;
+    internal const uint RangeMetric = 2;
+
+    internal static bool PromoteHostMetric(
+        AddressFamily family,
+        byte prefix,
+        uint existing,
+        uint requested)
+    {
+        var host = family == AddressFamily.InterNetworkV6 ? 128 : 32;
+        return prefix == host && existing == RangeMetric && requested == NameMetric;
+    }
+
+    internal bool AddRangeRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex)
+    {
+        return AddHostRoute(ip, tunnelInterfaceIndex, RangeMetric);
+    }
+
+    private bool AddHostRoute(
+        IPAddress ip,
+        uint tunnelInterfaceIndex,
+        uint metric)
     {
         if (Own(ip, _own))
         {
             return true;
         }
 
-        var prefix = ip.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : 32;
+        var prefix = ip.AddressFamily == AddressFamily.InterNetworkV6 ? (byte)128 : (byte)32;
         var row = ip.AddressFamily == AddressFamily.InterNetworkV6
             ? NewRowV6(ip, 128, tunnelInterfaceIndex, nextHop: null) // on-link (no gateway)
             : NewRow(ip, 32, tunnelInterfaceIndex, nextHop: null);
+        row.Metric = metric;
         var result = CreateIpForwardEntry2(ref row);
-        var ok = result is NoError or ErrorObjectAlreadyExists;
-        if (result == NoError || (ok && Managed(ProtocolThere(row))))
-        {
-            Remember(ip, (byte)prefix, tunnelInterfaceIndex, row);
-        }
+        var ok = ConfirmTunnelRoute(ip, prefix, tunnelInterfaceIndex, row, result);
 
         RouteLog.Write("tunnel +host", $"{ip}/{prefix}", $"if{tunnelInterfaceIndex}", ok);
         return ok;
@@ -1261,11 +1356,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
             var prefixV6 = slash >= 0 && byte.TryParse(cidr[(slash + 1)..], out var pv6) ? pv6 : (byte)128;
             var rowV6 = NewRowV6(ip, prefixV6, tunnelInterfaceIndex, nextHop: null);
             var resultV6 = CreateIpForwardEntry2(ref rowV6);
-            var okV6 = resultV6 is NoError or ErrorObjectAlreadyExists;
-            if (resultV6 == NoError || (okV6 && Managed(ProtocolThere(rowV6))))
-            {
-                Remember(ip, prefixV6, tunnelInterfaceIndex, rowV6);
-            }
+            var okV6 = ConfirmTunnelRoute(ip, prefixV6, tunnelInterfaceIndex, rowV6, resultV6);
 
             RouteLog.Write("tunnel +cidr", $"{ip}/{prefixV6}", $"if{tunnelInterfaceIndex}", okV6);
             return okV6;
@@ -1279,11 +1370,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
         var prefix = slash >= 0 && byte.TryParse(cidr[(slash + 1)..], out var p) ? p : (byte)32;
         var row = NewRow(ip, prefix, tunnelInterfaceIndex, nextHop: null);
         var result = CreateIpForwardEntry2(ref row);
-        var ok = result is NoError or ErrorObjectAlreadyExists;
-        if (result == NoError || (ok && Managed(ProtocolThere(row))))
-        {
-            Remember(ip, prefix, tunnelInterfaceIndex, row);
-        }
+        var ok = ConfirmTunnelRoute(ip, prefix, tunnelInterfaceIndex, row, result);
 
         RouteLog.Write("tunnel +cidr", $"{ip}/{prefix}", $"if{tunnelInterfaceIndex}", ok);
         return ok;
@@ -1334,19 +1421,13 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
 
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (!TryDeleteRemembered(ip, 128, tunnelInterfaceIndex))
-            {
-                DeleteManagedV6Routes(ip, 128);
-            }
+            RemoveTunnelPrefix(ip, 128, tunnelInterfaceIndex);
 
             RouteLog.Write("tunnel -host", $"{ip}/128", $"if{tunnelInterfaceIndex}", ok: true);
             return;
         }
 
-        if (!TryDeleteRemembered(ip, 32, tunnelInterfaceIndex))
-        {
-            DeleteManagedRoutes(ip, tunnelInterfaceIndex);
-        }
+        RemoveTunnelPrefix(ip, 32, tunnelInterfaceIndex);
 
         RouteLog.Write("tunnel -host", $"{ip}/32", $"if{tunnelInterfaceIndex}", ok: true);
     }
@@ -1373,14 +1454,11 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
 
             if (ip.AddressFamily == AddressFamily.InterNetworkV6)
             {
-                if (!TryDeleteRemembered(ip, 128, tunnelInterfaceIndex))
-                {
-                    DeleteManagedV6Routes(ip, 128);
-                }
+                RemoveTunnelPrefix(ip, 128, tunnelInterfaceIndex);
             }
-            else if (ip.AddressFamily == AddressFamily.InterNetwork && !TryDeleteRemembered(ip, 32, tunnelInterfaceIndex))
+            else if (ip.AddressFamily == AddressFamily.InterNetwork)
             {
-                DeleteManagedRoutes(ip, tunnelInterfaceIndex, 32);
+                RemoveTunnelPrefix(ip, 32, tunnelInterfaceIndex);
             }
         }
     }
@@ -1401,10 +1479,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
         if (ip.AddressFamily == AddressFamily.InterNetworkV6)
         {
             var prefixV6 = slash >= 0 && byte.TryParse(cidr[(slash + 1)..], out var pv6) ? pv6 : (byte)128;
-            if (!TryDeleteRemembered(ip, prefixV6, tunnelInterfaceIndex))
-            {
-                DeleteManagedV6Routes(ip, prefixV6);
-            }
+            RemoveTunnelPrefix(ip, prefixV6, tunnelInterfaceIndex);
 
             RouteLog.Write("tunnel -cidr", $"{ip}/{prefixV6}", $"if{tunnelInterfaceIndex}", ok: true);
             return;
@@ -1416,10 +1491,7 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
         }
 
         var prefix = slash >= 0 && byte.TryParse(cidr[(slash + 1)..], out var p) ? p : (byte)32;
-        if (!TryDeleteRemembered(ip, prefix, tunnelInterfaceIndex))
-        {
-            DeleteManagedRoutes(ip, tunnelInterfaceIndex, prefix);
-        }
+        RemoveTunnelPrefix(ip, prefix, tunnelInterfaceIndex);
 
         RouteLog.Write("tunnel -cidr", $"{ip}/{prefix}", $"if{tunnelInterfaceIndex}", ok: true);
     }
@@ -1800,6 +1872,9 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger)
 
     [LibraryImport("iphlpapi.dll")]
     private static partial uint CreateIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);
+
+    [LibraryImport("iphlpapi.dll")]
+    private static partial uint SetIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);
 
     [LibraryImport("iphlpapi.dll")]
     private static partial uint DeleteIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);

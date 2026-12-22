@@ -130,7 +130,7 @@ internal sealed class RouteApplier(
             return false;
         }
 
-        if (!routes.AddTunnelRoute(address, index.Value))
+        if (!routes.AddRangeRoute(address, index.Value))
         {
             return false;
         }
@@ -158,7 +158,7 @@ internal sealed class RouteApplier(
         var cidrs = new List<string>(addresses.Count);
         foreach (var address in addresses)
         {
-            if (routes.AddTunnelRoute(address, index.Value))
+            if (routes.AddRangeRoute(address, index.Value))
             {
                 taken.Add(address);
                 cidrs.Add(Cidr(address));

@@ -22,6 +22,14 @@ internal sealed class ConfigNameClaims
         }
     }
 
+    public string? Read(string name)
+    {
+        lock (_gate)
+        {
+            return _configs.GetValueOrDefault(name);
+        }
+    }
+
     public Dictionary<string, string> Snapshot()
     {
         lock (_gate)

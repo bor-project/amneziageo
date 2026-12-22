@@ -4,6 +4,73 @@ Windows and Linux agents run scheduled checks at startup and while the agent is 
 
 Scheduled auto-refresh checks the installed members of each subscription. If fresh hello responses carry matching per-configuration revisions for every installed member, it records a successful check without fetching the subscription. Otherwise it fetches using the stored certificate settings, compares the revision against any fresh hello revision available for that member, validates changed files, and preserves local changes made during the check. A legacy provider without the per-configuration field uses the subscription download and normal comparison path.
 
-A successful rewrite of an installed file retains its name and separately stored routing, DNS and proxy preferences. The runtime reapplies the affected active profile. An inactive profile is updated without starting a VPN. Identical revisions do not restart the tunnel. A failed read or validation leaves the existing configuration available for a later check. A scheduled check considers installed members; use an explicit subscription refresh for new members.
+A successful rewrite of an installed file retains its name and separately stored routing, DNS and proxy preferences. The runtime reapplies the affected active profile. An inactive profile is updated without starting a VPN. Identical revisions do not restart the tunnel. A failed read or validation leaves the existing configuration available for a later check. Scheduled checks cover installed profiles. Use a manual refresh to reconcile the entire list, including removals.
 
 Authenticated hello can separately discover a pending update for manual review. The prompt and single-profile apply operation are described in [Configuration update confirmations](configuration-update-confirmations.md). The bulk refresh command remains available when scheduled refresh is off.
+
+## Subscription change notifications
+
+With automatic updates enabled, the client watches the saved HTTPS subscription URL and the
+authorized public replicas learned from hello. This runs alongside scheduled checks. Windows
+and Linux listen while the agent runs. Android and Android TV listen while the app is open.
+Each request compares the last known version with the server copy, so a client can catch up
+after an interruption. If a server does not support notifications, manual and scheduled
+checks still work.
+
+When the saved URL announces a new version, the client downloads the full subscription and
+checks the content against the announced version. A full subscription can add missing profiles.
+Profiles absent from this response remain on the device. A public replica can update an existing
+profile only while the device holds its keys and a valid permission.
+
+The client groups notifications for one subscription and verifies the local files and permissions
+before writing. Duplicate notifications leave the files alone. A local edit during download cancels
+that update. If the device has lost its keys and the full URL is offline, import a new full
+subscription from the provider.
+
+## Linked servers in hello
+
+The client keeps the verified `linkedNodes` catalog with the configuration across restarts.
+It checks the issuer, signing key, client and VPN public keys, revision and expiry. Entries
+are unique by server, role and resource ID. A newer valid list replaces the cached list,
+including when it is empty. A timeout, an older revision or a legacy response without the
+catalog leaves unexpired entries available. Clearing the server cache invalidates pending writes
+and removes the saved catalog. User preferences and proxy priorities remain unchanged.
+
+## Backup subscription sources
+
+When the original subscription source is unreachable, the client tries the sources authorized for that subscription in a previously verified hello. The permissions are stored across restarts. A network interruption during TLS can trigger fallback. A certificate validation failure at the original source stops the update.
+
+The client checks the authorization, profile identity, signature and revision before applying the newest acceptable response it receives. It can update public settings of existing profiles while retaining their private keys, local preferences, order and subscription membership. A first import uses the supplied full subscription URL from the original server or an authorized full replica. Automatic fallback only refreshes existing profiles and cannot recover lost keys. Unavailable or incomplete backup responses leave the saved profiles intact.
+
+A public update can replace `Address`, `DNS`, `MTU`, `Endpoint`, `AllowedIPs` and
+`PersistentKeepalive`. The signed profile must match the issuer, subscription, member
+and local key material, including the preshared key when present. A matching name or list
+position cannot authorize the change. The client checks the binding again before writing
+and leaves the previous configuration intact if the local keys changed during the request.
+
+A change of mirror alone keeps the current VPN server. When both servers use replica protocol
+version 4, a signed update can move the same profile to another VPN interface and replace the
+server public key. The client verifies the new key against the existing client key, preshared key
+and AmneziaWG parameters. If these checks fail, the saved profile stays in place. Version 3
+requires the original interface and server key.
+
+## Backup VPN servers
+
+The original server can advertise additional VPN endpoints for this profile in an authenticated hello.
+Each backup must already have a peer for the device's public key and permission to publish that peer.
+Refresh the profile's server information while the original is reachable. A subscription mirror alone
+does not provide VPN access.
+
+In single-connection mode, open the configuration to set the primary and backup order. Without a
+preference the original comes first. The client remembers the order by server and interface even if the
+catalog changes order. Changing a priority applies on the next dial. An active connection stays up.
+
+When a proxy is enabled, the client uses the configured proxies in order for the original VPN server.
+It does not connect directly to a backup server if the proxy fails. Turning the proxy off restores the
+saved VPN server order.
+
+After a confirmed outage the client tries other eligible servers before retrying the failed one. Each
+backup must still authorize the device when contacted. Its connection settings are used in memory.
+The saved profile and private key stay on the device. Disconnect to stop the attempts. With traffic
+protection on, recovery may temporarily restrict other outbound connections until the replacement
+tunnel is ready. Multiple simultaneous connections keep their existing roles and routes.

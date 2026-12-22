@@ -61,6 +61,7 @@ internal sealed class LinuxAgent : IDisposable
     private readonly AgentLog _log;
     private readonly SemaphoreSlim _commandGate = new(1, 1);
     private readonly ConnectionPreparation _connectionPreparation = new();
+    private readonly ConnectionPreparation _retryPathPreparation = new();
     private Task _connectWork = Task.CompletedTask;
 
     // One download of rule databases at a time among those that do not hold the gate of the commands.
@@ -86,6 +87,9 @@ internal sealed class LinuxAgent : IDisposable
     private int _hotspotProbeTicks;
     private string? _selectedTarget;
     private string? _boundTarget;
+    private readonly VpnHandoff _handoff;
+    private string? _activeVpn;
+    private string? _failedVpn;
     private string _boundStatus = ConnectionStatus.Disconnected;
 
     private string _logLevel = "error";
@@ -97,9 +101,11 @@ internal sealed class LinuxAgent : IDisposable
     private string _dnsTransport = DnsTransports.Default;
     private bool _geoAutoCheck = true;
     private int _geoCheckIntervalHours = 24;
-    private bool _subscriptionAutoRefresh = true;
+    private volatile bool _subscriptionAutoRefresh = true;
     private int _subscriptionIntervalHours = DefaultSubscriptionIntervalHours;
     private bool _desiredConnected;
+    private volatile int _retryAttempt;
+    private volatile RetryPathReport? _retryPathReport;
     private int _handshakeAge = -1;
     private readonly LinkMeter _meter = new();
     private LinkReading _link = LinkReading.Empty;
@@ -148,7 +154,14 @@ internal sealed class LinuxAgent : IDisposable
         _geoChecker = new GeoUpdateChecker(_store, _geoHttp, _geoFiles);
         _diagnostics = new DiagnosticsBundle(_store, log.Store);
         _geo = new GeoConfigurator(_store, _geoFiles);
-        _tunnel = new TunnelController(enginePath, interfaceName, log) { ServerAskedDown = ServerAskedDownAsync, FrontGone = FrontGoneAsync };
+        _handoff = new VpnHandoff(log, interfaceName);
+        _tunnel = new TunnelController(enginePath, interfaceName, log)
+        {
+            ServerAskedDown = ServerAskedDownAsync,
+            ServerRoutingChanged = ServerRoutingChangedAsync,
+            FrontGone = FrontGoneAsync,
+            DnsChanged = PushAsync,
+        };
         _bundles = new BundleCommands(_store, _geo);
         _updater = new LinuxUpdater(_httpClient, log, PushAsync, _store, UpdateServersAsync);
         _proxy = new LocalProxyServer(new DirectProxyOutbound(), line => _log.Info("proxy", line));
@@ -166,8 +179,10 @@ internal sealed class LinuxAgent : IDisposable
     }
 
     // Whether the tunnel of a config is up now: the hello then goes inside it.
+    private bool OnOriginal => _activeVpn is null or LinkedVpn.Original;
+
     private bool Carries(string config) =>
-        _tunnel.Running && _boundStatus == ConnectionStatus.Connected && string.Equals(_boundTarget, config, StringComparison.Ordinal);
+        OnOriginal && _tunnel.Running && _boundStatus == ConnectionStatus.Connected && string.Equals(_boundTarget, config, StringComparison.Ordinal);
 
     /// <summary>
     /// Raised when the state changed and the connected clients need a fresh snapshot.
@@ -179,6 +194,7 @@ internal sealed class LinuxAgent : IDisposable
     /// </summary>
     public async Task InitializeAsync(CancellationToken ct)
     {
+        await _handoff.EndAsync(startup: true).ConfigureAwait(false);
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         await GeoDefaults.SeedAsync(_store, _geoFiles, null, ct).ConfigureAwait(false);
         await _geo.RematerializeIfStaleAsync(ct).ConfigureAwait(false);
@@ -226,7 +242,14 @@ internal sealed class LinuxAgent : IDisposable
             }
         }
 
-        await Task.WhenAll(SuperviseLoopAsync(ct), CheckGeoUpdatesAsync(ct), RefreshSubscriptionsAsync(ct), PruneLogsAsync(ct)).ConfigureAwait(false);
+        var supervision = SuperviseLoopAsync(ct);
+        var retries = ProbeRetryPathLoopAsync(ct);
+        var geoUpdates = CheckGeoUpdatesAsync(ct);
+        var scheduled = RefreshSubscriptionsAsync(ct);
+        var changes = LinkedChangeMonitor.RunAsync(WatchLinkedChangesAsync,
+            ex => _log.Error("sub", "subscription notifications could not be checked", ex), ct);
+        var pruning = PruneLogsAsync(ct);
+        await Task.WhenAll(supervision, retries, geoUpdates, scheduled, changes, pruning).ConfigureAwait(false);
     }
 
     // Cuts the logs to their caps at start and on a schedule after it.
@@ -288,9 +311,152 @@ internal sealed class LinuxAgent : IDisposable
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(SupervisorTickSeconds));
         while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
         {
+            if (_updater.Installing)
+            {
+                _updater.CollectInstallResult();
+                if (!_updater.Installing)
+                {
+                    await PushAsync(ct).ConfigureAwait(false);
+                }
+            }
+
             await SuperviseAsync(ct).ConfigureAwait(false);
         }
     }
+
+    private async Task ProbeRetryPathLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(DialPathProbe.CheckInterval);
+        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+        {
+            if (RetryPathTarget() is { } target)
+            {
+                await ProbeRetryPathAsync(target, ct).ConfigureAwait(false);
+            }
+            else if (_retryPathReport is not null)
+            {
+                _retryPathReport = null;
+                await PushAsync(ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task ProbeRetryPathAsync(string target, CancellationToken ct)
+    {
+        var attempt = _retryPathPreparation.Begin(ct);
+        var token = attempt.Token;
+        try
+        {
+            if (!string.Equals(target, RetryPathTarget(), StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var devices = await Task.WhenAll(
+                _tunnel.PhysicalDeviceAsync(token, AddressFamily.InterNetwork),
+                _tunnel.PhysicalDeviceAsync(token, AddressFamily.InterNetworkV6)).ConfigureAwait(false);
+            var ipv4 = PhysicalPath.Bypass(devices[0]);
+            var ipv6 = PhysicalPath.Bypass(devices[1]);
+            var issue = DialPathIssue.None;
+            if (ipv4 is not null || ipv6 is not null)
+            {
+                var targets = await RetryProbeTargets.ForConfigAsync(_store, target, token).ConfigureAwait(false);
+                var dialed = DialedEndpoint(targets);
+                issue = await DialPathProbe.CheckAsync(targets, Bypass, token,
+                    dialed is { } endpoint ? (host, query) => ResolveRetryPathAsync(host, endpoint, query) : null).ConfigureAwait(false);
+            }
+
+            var report = issue == DialPathIssue.None ? null : new RetryPathReport(target, issue);
+            if (_retryPathPreparation.Start(token, () => SetRetryPathReport(target, report)))
+            {
+                await PushAsync(ct).ConfigureAwait(false);
+            }
+
+            bool Bypass(Socket socket) =>
+                (socket.AddressFamily == AddressFamily.InterNetworkV6 ? ipv6 : ipv4)?.Invoke(socket) == true;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log.Error("probe", $"could not check the connection to '{target}'", ex);
+        }
+        finally
+        {
+            _retryPathPreparation.End(attempt);
+        }
+    }
+
+    private (string Host, System.Net.IPAddress Address)? DialedEndpoint(IReadOnlyList<DialProbeTarget> targets)
+    {
+        if (_tunnel.RunningTransport is not { } dialed || !System.Net.IPAddress.TryParse(_tunnel.EndpointAddress, out var address))
+        {
+            return null;
+        }
+
+        var host = dialed.Front?.Host ?? dialed.TargetHost;
+        var port = dialed.Front?.Transport == "quic" ? null : dialed.Front?.Port;
+        return targets.Any(one => one.Proxy == (dialed.Front is not null) && one.TcpPort == port
+            && string.Equals(one.Host, host, StringComparison.OrdinalIgnoreCase)) ? (host, address) : null;
+    }
+
+    private static async Task<System.Net.IPAddress[]> ResolveRetryPathAsync(
+        string host, (string Host, System.Net.IPAddress Address) dialed, CancellationToken ct)
+    {
+        if (!string.Equals(host, dialed.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return await System.Net.Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        }
+
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        lookup.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var addresses = await System.Net.Dns.GetHostAddressesAsync(host, lookup.Token)
+                .WaitAsync(lookup.Token).ConfigureAwait(false);
+            if (addresses.Length > 0)
+            {
+                return addresses;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is SocketException or ArgumentException or OperationCanceledException)
+        {
+            System.Diagnostics.Trace.WriteLine(ex);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return [dialed.Address];
+    }
+
+    private bool SetRetryPathReport(string target, RetryPathReport? report)
+    {
+        if (!string.Equals(target, RetryPathTarget(), StringComparison.Ordinal) || _retryPathReport == report)
+        {
+            return false;
+        }
+
+        _retryPathReport = report;
+        return true;
+    }
+
+    private string? RetryPathTarget()
+    {
+        return _desiredConnected && (_periodicReconnect || _hold.Active)
+            && _boundStatus is ConnectionStatus.Connecting or ConnectionStatus.Failed
+            && string.Equals(_boundTarget, _selectedTarget, StringComparison.Ordinal)
+                ? _boundTarget
+                : null;
+    }
+
+    private void ClearRetryPath()
+    {
+        _retryAttempt = 0;
+        _retryPathPreparation.Cancel();
+        _retryPathReport = null;
+    }
+
+    private sealed record RetryPathReport(string Target, DialPathIssue Issue);
 
     // Pulls the newest rule databases on a schedule while the tunnel stands: geo data only feeds an active tunnel,
     // and a base that did not change costs one conditional request.
@@ -325,7 +491,9 @@ internal sealed class LinuxAgent : IDisposable
     /// <summary>
     /// Executes one command; concurrent callers are serialized.
     /// </summary>
-    public async Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct)
+    public Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct) => DispatchAsync(command, ct, retry: false);
+
+    private async Task<IpcAck> DispatchAsync(IpcCommand command, CancellationToken ct, bool retry)
     {
         if (command.Op == IpcContract.OpSetConnection && command.Args.Count > 0
             && command.Args[0] is "connect" or "disconnect")
@@ -342,7 +510,7 @@ internal sealed class LinuxAgent : IDisposable
 
             return DownloadsSources(command.Op)
                 ? await RefreshSourcesAsync(SourceNamed(command), ct).ConfigureAwait(false)
-                : await GatedAsync(() => RunAsync(command, ct), ct).ConfigureAwait(false);
+                : await GatedAsync(() => RunAsync(command, ct, retry), ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -412,9 +580,12 @@ internal sealed class LinuxAgent : IDisposable
         var configs = new List<ConfigEntry>();
         var members = await SubscriptionMembersAsync(ct).ConfigureAwait(false);
         var stale = await SubscriptionBinding.StaleAsync(_store, ct).ConfigureAwait(false);
-        foreach (var name in await _store.ListConfigNamesAsync(ct).ConfigureAwait(false))
+        var names = await _store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+        var transportProxies = await TransportProxyCatalog.For(_store).ListAsync(ct).ConfigureAwait(false);
+        var proxyState = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        foreach (var name in names)
         {
-            configs.Add(await BuildConfigEntryAsync(name, members.GetValueOrDefault(name), stale, ct).ConfigureAwait(false));
+            configs.Add(await BuildConfigEntryAsync(name, members.GetValueOrDefault(name), stale, proxyState, ct).ConfigureAwait(false));
         }
 
         var routingLists = (await _store.ListRoutingListSummariesAsync(ct).ConfigureAwait(false))
@@ -422,8 +593,16 @@ internal sealed class LinuxAgent : IDisposable
                 s.ProxyRuleCount, s.DirectRuleCount, s.BlockRuleCount, s.AllUdp, s.UseGlobalProxy, s.Source, s.HasUpdate, s.ReadOnly))
             .ToList();
         var limit = await ServerListsLimitAsync(ct).ConfigureAwait(false);
-        var (updateSources, updateSource) = _updater.Sources(await UpdateServersAsync(ct).ConfigureAwait(false));
+        var (updateSources, updateSource, updateFault) = _updater.Sources(await UpdateServersAsync(ct).ConfigureAwait(false));
 
+        var retryPath = _retryPathReport;
+        if (_retryAttempt < DialPathProbe.FailedAttempts
+            || retryPath is not null && !string.Equals(retryPath.Target, RetryPathTarget(), StringComparison.Ordinal))
+        {
+            retryPath = null;
+        }
+
+        var dnsFailure = _boundStatus == ConnectionStatus.Connected && _tunnel.Running ? _tunnel.DnsFailure : null;
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
             BoundTarget: _boundTarget,
@@ -446,17 +625,20 @@ internal sealed class LinuxAgent : IDisposable
             ConnectFailDetail: _connectFailDetail,
             SurviveReboot: _surviveReboot,
             PeriodicReconnect: _periodicReconnect,
+            RetryAttempt: _periodicReconnect || _hold.Active ? _retryAttempt : 0,
+            RetryPathIssue: retryPath?.Issue ?? DialPathIssue.None,
+            RetryPathTarget: retryPath?.Target,
             PeriodicReconnectIntervalSeconds: _reconnectIntervalSeconds,
             RouteTtlSeconds: _routeTtlSeconds,
             UpdateUrl: _updater.Url,
-            UpdateAvailable: _updater.Available,
+            UpdateAvailable: _updater.Available && _updater.OfferIsCurrent,
             UpdateVersion: _updater.Version,
             UpdateSetupUrl: _updater.SetupUrl,
             UpdateDescription: _updater.Description,
             UpdateSetupSha256: _updater.Sha256,
             UpdateSetupPath: _updater.SetupPath,
             UpdateDownloading: _updater.Downloading,
-            UpdateDownloaded: _updater.Downloaded,
+            UpdateDownloaded: _updater.Downloaded && _updater.OfferIsCurrent,
             UpdateDownloadPercent: _updater.Percent,
             UpdateDownloadFailed: _updater.Failed,
             UpdateCancelRequested: _updater.CancelRequested,
@@ -466,10 +648,12 @@ internal sealed class LinuxAgent : IDisposable
             AllowPrerelease: UpdateChannels.Prerelease(_updater.Channel),
             UpdateChannel: _updater.Channel,
             ReleaseChannel: AgentBuild.ReleaseChannel,
+            TestUpdateAvailable: _updater.TestUpdateAvailable,
+            TestUpdateUrl: _updater.TestUpdateAvailable ? _updater.TestUpdateUrl : string.Empty,
             UpdateSources: updateSources,
             UpdateSource: updateSource,
-            UpdateSourceError: _updater.Fault.Text,
-            UpdateSourceErrorSince: _updater.Fault.Since,
+            UpdateSourceError: updateFault.Text,
+            UpdateSourceErrorSince: updateFault.Since,
             ProxyEnabled: _proxyOptions.Enabled,
             ProxySocksPort: _proxyOptions.SocksPort,
             ProxyHttpPort: _proxyOptions.HttpPort,
@@ -494,10 +678,13 @@ internal sealed class LinuxAgent : IDisposable
             HotspotMaxClients: LinuxHotspot.MaxClients,
             NameTransport: _tunnel.Running ? _tunnel.NameTransport : string.Empty,
             DnsTransport: _dnsTransport,
+            DnsUnreachable: dnsFailure is not null,
+            DnsFailureReason: dnsFailure?.Reason,
+            DnsConflictProcess: dnsFailure?.Process,
             ServerListsOf: limit?.Config ?? string.Empty,
             ServerLists: limit?.Lists,
             FoundApps: await AppFinds.ReadAsync(_store, ct).ConfigureAwait(false),
-            TransportProxies: await TransportProxyCatalog.For(_store).ListAsync(ct).ConfigureAwait(false));
+            TransportProxies: transportProxies);
     }
 
     // One proxy setting on top of the ones in force.
@@ -588,6 +775,11 @@ internal sealed class LinuxAgent : IDisposable
     private async Task SuperviseAsync(CancellationToken ct)
     {
         await SuperviseHotspotAsync(ct).ConfigureAwait(false);
+        if (!_connectWork.IsCompleted)
+        {
+            return;
+        }
+
         var counters = _tunnel.Running ? await _tunnel.PeerCountersAsync(ct).ConfigureAwait(false) : null;
         var age = -1;
         var reading = LinkReading.Empty;
@@ -643,7 +835,7 @@ internal sealed class LinuxAgent : IDisposable
 
         _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
         _log.Info("agent", $"reconnecting to '{_selectedTarget ?? "(none)"}'");
-        var ack = await DispatchAsync(new IpcCommand(IpcContract.OpSetConnection, ["connect"]), ct).ConfigureAwait(false);
+        var ack = await DispatchAsync(new IpcCommand(IpcContract.OpSetConnection, ["connect"]), ct, retry: true).ConfigureAwait(false);
         if (!ack.Ok)
         {
             _log.Warn("agent", $"reconnect failed: {ack.Message}");
@@ -660,6 +852,7 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         _log.Warn("agent", "the tunnel went down outside the agent");
+        ClearRetryPath();
         _connectFailed = true;
         _connectFailReason = ConnectFailureReason.Unknown.ToString();
         _connectFailDetail = "engine stopped";
@@ -684,6 +877,8 @@ internal sealed class LinuxAgent : IDisposable
         {
             _handshakeDueUtc = DateTime.MaxValue;
             _boundStatus = ConnectionStatus.Connected;
+            _ = Task.Run(() => ServerRoutingChangedAsync(CancellationToken.None));
+            await _handoff.EndAsync().ConfigureAwait(false);
             Stood();
             FindAppsLater();
             _log.Info("agent", $"connected: {_boundTarget}");
@@ -697,6 +892,7 @@ internal sealed class LinuxAgent : IDisposable
             return;
         }
 
+        _retryAttempt++;
         if (_hold.Active)
         {
             _handshakeDueUtc = DateTime.UtcNow.AddSeconds(HandshakeWaitSeconds);
@@ -708,6 +904,7 @@ internal sealed class LinuxAgent : IDisposable
             }
 
             await _tunnel.RepointAsync(ct, repin: true).ConfigureAwait(false);
+            await PushAsync(ct).ConfigureAwait(false);
             return;
         }
 
@@ -746,6 +943,7 @@ internal sealed class LinuxAgent : IDisposable
             deadSeconds: carried ? LinkRecovery.CarrierDeadSeconds : LinkRecovery.DeadSeconds);
         if (!_recovery.Repairing && _hold.Carries())
         {
+            ClearRetryPath();
             _boundStatus = ConnectionStatus.Connected;
             _log.Info("agent", $"{_boundTarget} carries again");
             _session.Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _boundTarget ?? string.Empty);
@@ -778,10 +976,14 @@ internal sealed class LinuxAgent : IDisposable
         if (_recovery.Stuck && _hold.Stalled())
         {
             _boundStatus = ConnectionStatus.Connecting;
-            _log.Warn("agent", $"{_recovery.Reason}, and the repairs did not bring it back; the leak guard keeps the tunnel up, so what "
-                + "the rules send through it does not leave directly, and the repairs go on");
+            _log.Warn("agent", $"{_recovery.Reason}, keeping traffic protected during recovery");
             _session.Dropped(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             await PushAsync(ct).ConfigureAwait(false);
+        }
+
+        if (_recovery.Stuck && await GatedAsync(() => SwitchHeldVpnAsync(ct), ct).ConfigureAwait(false))
+        {
+            return true;
         }
 
         if (step != RecoveryStep.Restart)
@@ -801,7 +1003,16 @@ internal sealed class LinuxAgent : IDisposable
         _log.Warn("agent", $"{_recovery.Reason}, and the repairs that keep the tunnel standing did not bring it back; "
             + $"raising the session again (attempt {_recovery.Attempt})");
         _session.Dropped(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var ack = await DispatchAsync(new IpcCommand(IpcContract.OpSetConnection, ["connect"]), ct).ConfigureAwait(false);
+        var ack = await GatedAsync(async () =>
+        {
+            if (!_desiredConnected || !_tunnel.Running || !_connectWork.IsCompleted || _hold.Active)
+            {
+                return Ok();
+            }
+
+            _failedVpn = _activeVpn ?? LinkedVpn.Original;
+            return await SetConnectionAsync("connect", ct, _boundTarget, retry: true).ConfigureAwait(false);
+        }, ct).ConfigureAwait(false);
         if (!ack.Ok)
         {
             _log.Warn("agent", $"raising the session again failed: {ack.Message}");
@@ -810,6 +1021,28 @@ internal sealed class LinuxAgent : IDisposable
 
         _lastRxBytes = -1;
         _lastTxBytes = -1;
+        return true;
+    }
+
+    private async Task<bool> SwitchHeldVpnAsync(CancellationToken ct)
+    {
+        if (!_desiredConnected || !_hold.Active || !_hold.Down || !_tunnel.Running || !_connectWork.IsCompleted
+            || _boundTarget is not { } name || await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) is not { } text)
+        {
+            return false;
+        }
+
+        var current = _activeVpn ?? LinkedVpn.Original;
+        var nodes = await LinkedVpn.DialNodesAsync(_store, name, text, ct).ConfigureAwait(false);
+        if (!nodes.Any(node => node.Id != current) || !await _handoff.BeginAsync().ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        _failedVpn = current;
+        _lastRxBytes = -1;
+        _lastTxBytes = -1;
+        await SetConnectionAsync("connect", ct, name, retry: true).ConfigureAwait(false);
         return true;
     }
 
@@ -874,7 +1107,7 @@ internal sealed class LinuxAgent : IDisposable
         _loss = null;
     }
 
-    private async Task<IpcAck> RunAsync(IpcCommand command, CancellationToken ct)
+    private async Task<IpcAck> RunAsync(IpcCommand command, CancellationToken ct, bool retry)
     {
         if (await TransportProxyCommands.TryExecuteAsync(_store, command, ct,
             running: _tunnel.Running && _boundTarget is { Length: > 0 } ? [_boundTarget] : [],
@@ -934,6 +1167,9 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpListSubscriptions:
                 return await Subscriptions().ListAsync(ct).ConfigureAwait(false);
 
+            case IpcContract.OpResetHelloCache:
+                return await ResetHelloCacheAsync(args, ct).ConfigureAwait(false);
+
             case IpcContract.OpApplyConfigUpdate:
                 return await ApplyConfigurationUpdateAsync(args, ct).ConfigureAwait(false);
             case IpcContract.OpRefreshSubscription:
@@ -956,6 +1192,10 @@ internal sealed class LinuxAgent : IDisposable
 
             case IpcContract.OpSetWebSocket:
                 return await SetTransportAsync(args, ct).ConfigureAwait(false);
+
+            case IpcContract.OpListVpnNodes:
+            case IpcContract.OpPrioritizeVpnNode:
+                return await VpnPriorityCommands.ExecuteAsync(_store, command, ct).ConfigureAwait(false);
 
             case IpcContract.OpSetServicesPort:
                 return await ConfigServicePortCommands.SetAsync(_store, args,
@@ -1011,6 +1251,10 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpSetRoutingSettings:
                 return await OfferedLists.ReadOnlyRefusalAsync(_store, args, ct).ConfigureAwait(false)
                     ?? await SetRoutingSettingsAsync(args, ct).ConfigureAwait(false);
+
+            case IpcContract.OpRestoreGeoDefaults:
+                await GeoDefaults.RestoreAsync(_store, ct).ConfigureAwait(false);
+                return await UpdateSourcesAsync(null, true, ct, defaultsOnly: true).ConfigureAwait(false);
 
             case IpcContract.OpAddSource:
                 return await AddSourceAsync(args, ct).ConfigureAwait(false);
@@ -1089,7 +1333,7 @@ internal sealed class LinuxAgent : IDisposable
                 return await AskNewServersAsync(await ImportBundleAsync(args, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
 
             case IpcContract.OpSetConnection:
-                return await SetConnectionAsync(args.Count > 0 ? args[0] : string.Empty, ct).ConfigureAwait(false);
+                return await SetConnectionAsync(args.Count > 0 ? args[0] : string.Empty, ct, retry: retry).ConfigureAwait(false);
 
             case IpcContract.OpCheckUpdate:
                 return await _updater.CheckAsync(args.Count > 0 && args[0] == "silent", ct).ConfigureAwait(false);
@@ -1117,7 +1361,7 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null)
+    private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null, bool retry = false)
     {
         if (desired != "connect")
         {
@@ -1130,8 +1374,14 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var attempt = _connectionPreparation.Begin(ct);
+        var next = target ?? _selectedTarget;
+        if (!retry || !string.Equals(next, _boundTarget, StringComparison.Ordinal))
+        {
+            ClearRetryPath();
+        }
+
         _desiredConnected = true;
-        _boundTarget = target ?? _selectedTarget;
+        _boundTarget = next;
         _boundStatus = ConnectionStatus.Connecting;
         _connectFailed = false;
         _connectWork = ConnectInBackgroundAsync(_connectWork, attempt, target);
@@ -1155,6 +1405,7 @@ internal sealed class LinuxAgent : IDisposable
                 catch (OperationCanceledException) when (attempt.IsCancellationRequested)
                 {
                     _desiredConnected = false;
+                    ClearRetryPath();
                     await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
                     StopLossProbe();
                     _session.Closed();
@@ -1165,6 +1416,7 @@ internal sealed class LinuxAgent : IDisposable
                 catch (Exception ex)
                 {
                     _log.Error("agent", "connection preparation failed", ex);
+                    ClearRetryPath();
                     _connectFailed = true;
                     _connectFailReason = nameof(ConnectFailureReason.TunnelSetupFailed);
                     _connectFailDetail = ex.Message;
@@ -1187,10 +1439,14 @@ internal sealed class LinuxAgent : IDisposable
     {
         if (desired == "disconnect")
         {
+            _activeVpn = null;
+            _failedVpn = null;
+            await _handoff.EndAsync().ConfigureAwait(false);
             _hold.Released();
             _recovery.Held = false;
             _heldUnanswered = false;
             _desiredConnected = false;
+            ClearRetryPath();
             _restartRequired = false;
             _handshakeDueUtc = DateTime.MaxValue;
             _boundStatus = ConnectionStatus.Disconnecting;
@@ -1214,6 +1470,7 @@ internal sealed class LinuxAgent : IDisposable
         var config = configName is null ? null : await _store.GetConfigTextAsync(configName, ct).ConfigureAwait(false);
         if (configName is null || config is null)
         {
+            ClearRetryPath();
             _connectFailed = true;
             _connectFailReason = (configName is null ? ConnectFailureReason.NoTargetSelected : ConnectFailureReason.ConfigMissing).ToString();
             _connectFailDetail = "no configuration";
@@ -1231,6 +1488,13 @@ internal sealed class LinuxAgent : IDisposable
         _boundTarget = configName;
         _boundStatus = ConnectionStatus.Connecting;
         await PushAsync(ct).ConfigureAwait(false);
+
+        if (_handoff.Active)
+        {
+            StopLossProbe();
+            await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
+            await _handoff.AllowAsync(ConfigServices.Host(config), ConfigServices.EndpointPort(config), ct).ConfigureAwait(false);
+        }
 
         var offer = await _offers.BeforeConnectAsync(configName, config, OfferChangedAsync, ct).WaitAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -1250,10 +1514,143 @@ internal sealed class LinuxAgent : IDisposable
         };
         _tunnel.SetRouteMemory(new StoredRouteMemory(_store, configName, routing.TunnelApps, routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains));
         _tunnel.FrontAsker = Asker(configName, config);
+        var nodes = await LinkedVpn.DialNodesAsync(_store, configName, config, ct).ConfigureAwait(false);
+        var handshaken = candidates is not null;
+        var activeText = config;
+        var previous = _failedVpn;
+        _failedVpn = null;
+        var failure = default(TunnelFailure?);
+        if (nodes.Length > 1)
+        {
+            var result = await LinkedVpnDial.RunAsync(nodes, AttemptAsync, ct, previous).ConfigureAwait(false);
+            if (!result.Up)
+            {
+                failure = new TunnelFailure(result.Reason, result.Detail);
+            }
+
+            handshaken = result.Up;
+        }
+        else
+        {
+            _activeVpn = null;
+            failure = await StartOriginalAsync(configName, config, routing, options, candidates, catalog, ct).ConfigureAwait(false);
+        }
+
+        async Task<DialOutcome> AttemptAsync(LinkedVpnNode node, CancellationToken token)
+        {
+            await _handoff.AllowAsync(node.Host, node.Port, token).ConfigureAwait(false);
+            var text = await LinkedVpn.ResolveAsync(_store, configName, config, node.Id, token).ConfigureAwait(false);
+            if (text is null)
+            {
+                return DialOutcome.Failed(ConnectFailureReason.UnderlayUnreachable);
+            }
+
+            var up = false;
+            try
+            {
+                var error = node.Original
+                    ? await StartOriginalAsync(configName, config, routing, options, candidates, catalog, token).ConfigureAwait(false)
+                    : await _tunnel.UpAsync(text, routing, options with { Offer = null, Proxy = null }, token).ConfigureAwait(false);
+                if (error is { } failed)
+                {
+                    return DialOutcome.Failed(failed.Reason, failed.Detail);
+                }
+
+                if (!node.Original || candidates is null)
+                {
+                    for (var pass = 0; pass < 4; pass++)
+                    {
+                        if (await FirstHandshakeAsync(token).ConfigureAwait(false))
+                        {
+                            up = true;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    up = true;
+                }
+
+                if (!up)
+                {
+                    return DialOutcome.Failed(ConnectFailureReason.NoHandshake);
+                }
+
+                activeText = text;
+                _activeVpn = node.Id;
+                _recovery.Reset();
+                return DialOutcome.Raised;
+            }
+            finally
+            {
+                if (!up)
+                {
+                    await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        if (failure is { } refusal)
+        {
+            if (DialPathProbe.IsNetworkFailure(refusal.Reason))
+            {
+                _retryAttempt++;
+            }
+            else
+            {
+                ClearRetryPath();
+            }
+
+            _connectFailed = true;
+            _connectFailReason = refusal.Reason.ToString();
+            _connectFailDetail = refusal.Detail;
+            _boundStatus = ConnectionStatus.Failed;
+            _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
+            await PushAsync(ct).ConfigureAwait(false);
+            return new IpcAck(false, refusal.Detail);
+        }
+
+        StartLossProbe(activeText);
+        if (handshaken || await FirstHandshakeAsync(ct).ConfigureAwait(false))
+        {
+            _boundStatus = ConnectionStatus.Connected;
+            await _handoff.EndAsync().ConfigureAwait(false);
+            if (OnOriginal)
+            {
+                _offers.WarmFresh(configName, config, OfferChangedAsync, CancellationToken.None);
+            }
+
+            Stood();
+            FindAppsLater();
+            _log.Info("agent", $"connected: {_boundTarget}");
+            _session.Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _boundTarget ?? string.Empty);
+            await PushAsync(ct).ConfigureAwait(false);
+            return Ok();
+        }
+
+        ct.ThrowIfCancellationRequested();
+        // The interface stands from the moment the engine starts, and nothing has answered on it yet; the
+        // supervisor carries the state from here.
+        _handshakeDueUtc = DateTime.UtcNow.AddSeconds(HandshakeWaitSeconds);
+        _log.Info("agent", $"{_boundTarget}: the interface is up, waiting for the server's first answer");
+        await PushAsync(ct).ConfigureAwait(false);
+        return new IpcAck(true, IpcMessage.Key("Agent_ConnectWaiting"));
+    }
+
+    private async Task<TunnelFailure?> StartOriginalAsync(string configName, string config, TunnelRouting routing,
+        TunnelOptions options, IReadOnlyList<ProxyReference>? candidates, TransportProxyCatalog catalog, CancellationToken ct)
+    {
         var failure = default(TunnelFailure?);
         if (candidates is null)
         {
             var pickedProxy = await ResolveTransportAsync(configName, ct).ConfigureAwait(false);
+            if (pickedProxy.Proxy?.Record.Proxy is { } proxy)
+            {
+                await _handoff.AllowAsync(proxy.Host, proxy.Port, ct).ConfigureAwait(false);
+            }
+
             failure = pickedProxy.Refusal ?? await _tunnel.UpAsync(config, routing, options with { Proxy = pickedProxy.Proxy }, ct).ConfigureAwait(false);
         }
         else
@@ -1261,6 +1658,7 @@ internal sealed class LinuxAgent : IDisposable
             var outcome = await ProxyFailover.RunAsync(candidates, async (reference, token) =>
             {
                 var selected = await catalog.ResolveCandidateAsync(configName, reference, token).ConfigureAwait(false);
+                await _handoff.AllowAsync(selected.Record.Proxy.Host, selected.Record.Proxy.Port, token).ConfigureAwait(false);
                 var raised = false;
                 try
                 {
@@ -1295,42 +1693,29 @@ internal sealed class LinuxAgent : IDisposable
             }
         }
 
-        ct.ThrowIfCancellationRequested();
-        if (failure is { } refusal)
+        return failure;
+    }
+
+    private async Task ServerRoutingChangedAsync(CancellationToken session)
+    {
+        if (!session.IsCancellationRequested && _boundTarget is { Length: > 0 } config)
         {
-            _connectFailed = true;
-            _connectFailReason = refusal.Reason.ToString();
-            _connectFailDetail = refusal.Detail;
-            _boundStatus = ConnectionStatus.Failed;
-            _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
-            await PushAsync(ct).ConfigureAwait(false);
-            return new IpcAck(false, refusal.Detail);
+            var text = await _store.GetConfigTextAsync(config, session).ConfigureAwait(false);
+            _offers.WarmFresh(config, text, OfferChangedAsync, session);
+        }
+    }
+
+    private async Task<IpcAck> ResetHelloCacheAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (args.Count != 1 || await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false) is not { } text)
+        {
+            return new IpcAck(false, "unknown-config");
         }
 
-        StartLossProbe(config);
-        if (candidates is not null || await FirstHandshakeAsync(ct).ConfigureAwait(false))
-        {
-            if (candidates is not null)
-            {
-                _offers.Warm([(configName, config)], OfferChangedAsync);
-            }
-
-            _boundStatus = ConnectionStatus.Connected;
-            Stood();
-            FindAppsLater();
-            _log.Info("agent", $"connected: {_boundTarget}");
-            _session.Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _boundTarget ?? string.Empty);
-            await PushAsync(ct).ConfigureAwait(false);
-            return Ok();
-        }
-
-        ct.ThrowIfCancellationRequested();
-        // The interface stands from the moment the engine starts, and nothing has answered on it yet; the
-        // supervisor carries the state from here.
-        _handshakeDueUtc = DateTime.UtcNow.AddSeconds(HandshakeWaitSeconds);
-        _log.Info("agent", $"{_boundTarget}: the interface is up, waiting for the server's first answer");
-        await PushAsync(ct).ConfigureAwait(false);
-        return new IpcAck(true, IpcMessage.Key("Agent_ConnectWaiting"));
+        var connected = await _offers.OfferAsync(args[0], text, ct).ConfigureAwait(false);
+        await ServerOfferStore.ResetAsync(_store, args[0], ct).ConfigureAwait(false);
+        _offers.WarmFresh(args[0], text, OfferChangedAsync, CancellationToken.None, connected);
+        return Ok();
     }
 
     // Takes the session down on the signal of its server, the way the command of the user does.
@@ -1401,6 +1786,7 @@ internal sealed class LinuxAgent : IDisposable
     // Notes a session that came up, for the leak guard and for the ladder.
     private void Stood()
     {
+        ClearRetryPath();
         _hold.Raised();
         _recovery.Held = _hold.Active;
         _heldUnanswered = false;
@@ -1504,7 +1890,7 @@ internal sealed class LinuxAgent : IDisposable
     {
         try
         {
-            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None).ConfigureAwait(false);
+            var outcome = await Subscriptions().CheckForConfigAsync(config, CancellationToken.None, _subscriptionAutoRefresh).ConfigureAwait(false);
             await GatedAsync(() => FlagRewrittenAsync(outcome, CancellationToken.None), CancellationToken.None).ConfigureAwait(false);
             await PushAsync(CancellationToken.None).ConfigureAwait(false);
         }
@@ -1536,6 +1922,24 @@ internal sealed class LinuxAgent : IDisposable
         return ack;
     }
 
+    private Task WatchLinkedChangesAsync(CancellationToken ct)
+    {
+        var subscriptions = Subscriptions();
+        return subscriptions.WatchLinkedChangesAsync(_ => Task.FromResult(_subscriptionAutoRefresh),
+            outcome => SubscriptionRefreshedAsync(outcome, ct), ct);
+    }
+
+    private async Task SubscriptionRefreshedAsync(SubscriptionOutcome outcome, CancellationToken ct)
+    {
+        if (!outcome.Ack.Ok)
+        {
+            _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
+        }
+
+        await GatedAsync(() => FlagRewrittenAsync(outcome, ct, automatic: true), ct).ConfigureAwait(false);
+        await PushAsync(ct).ConfigureAwait(false);
+    }
+
     // Refreshes configurations while the agent runs.
     private async Task RefreshSubscriptionsAsync(CancellationToken ct)
     {
@@ -1550,17 +1954,9 @@ internal sealed class LinuxAgent : IDisposable
                     try
                     {
                         var targets = await OfferTargetsAsync(ct).ConfigureAwait(false);
-                        await Subscriptions().AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, targets,
-                            OfferSettingsChangedAsync, async outcome =>
-                            {
-                                if (!outcome.Ack.Ok)
-                                {
-                                    _log.Warn("sub", $"subscription {outcome.Name} could not be refreshed");
-                                }
-
-                                await GatedAsync(() => FlagRewrittenAsync(outcome, ct, automatic: true), ct).ConfigureAwait(false);
-                                await PushAsync(ct).ConfigureAwait(false);
-                            }, ct).ConfigureAwait(false);
+                        var subscriptions = Subscriptions();
+                        await subscriptions.AutoRefreshAsync(_subscriptionIntervalHours, initial, _offers, targets,
+                            OfferSettingsChangedAsync, outcome => SubscriptionRefreshedAsync(outcome, ct), ct).ConfigureAwait(false);
                         initial = false;
                     }
                     catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -2078,6 +2474,11 @@ internal sealed class LinuxAgent : IDisposable
         if (string.Equals(args[0], _boundTarget, StringComparison.Ordinal))
         {
             _hold.Set(hold);
+            if (!hold)
+            {
+                await _handoff.EndAsync().ConfigureAwait(false);
+            }
+
             _recovery.Held = _hold.Active;
         }
 
@@ -2121,7 +2522,7 @@ internal sealed class LinuxAgent : IDisposable
     }
 
     // Hands inbound access to the running tunnel; what a live session cannot take raises the reconnect banner.
-    private async Task ApplyInboundAsync(string name, ConfigTransport transport, CancellationToken ct)
+    private async Task ApplyInboundAsync(string name, ConfigTransport? transport, CancellationToken ct)
     {
         if (!_tunnel.Running || !string.Equals(name, _boundTarget, StringComparison.Ordinal))
         {
@@ -2129,7 +2530,9 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var routing = await TunnelRouting.LoadAsync(_store, name, ct).ConfigureAwait(false);
-        var offer = await _offers.OfferAsync(name, await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        var offer = OnOriginal
+            ? await _offers.OfferAsync(name, await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false), ct).ConfigureAwait(false)
+            : null;
         if (!await _tunnel.ApplyInboundAsync(transport, routing, ct, offer).ConfigureAwait(false))
         {
             _restartRequired = true;
@@ -2411,7 +2814,7 @@ internal sealed class LinuxAgent : IDisposable
             return new IpcAck(false, $"'{args[0]}' not found");
         }
 
-        await _store.SaveGeoSourceAsync(new GeoSource(existing.Name, args[1], args[2], existing.Position), ct).ConfigureAwait(false);
+        await _store.SaveGeoSourceAsync(existing with { Kind = args[1], Url = args[2], Pin = existing.Url == args[2] ? existing.Pin : string.Empty, ExpectedSha256 = existing.Url == args[2] ? existing.ExpectedSha256 : string.Empty }, ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
         return await UpdateSourcesAsync(existing.Name, true, ct).ConfigureAwait(false);
     }
@@ -2432,9 +2835,9 @@ internal sealed class LinuxAgent : IDisposable
     // Downloads one source, or every source when no name is given, re-materializes the routing lists and hands a base
     // that changed to the running tunnel. For a caller that does not hold the gate of the commands the gate is taken
     // only around what touches the state, so no command waits for the network.
-    private async Task<IpcAck> UpdateSourcesAsync(string? name, bool held, CancellationToken ct)
+    private async Task<IpcAck> UpdateSourcesAsync(string? name, bool held, CancellationToken ct, bool defaultsOnly = false)
     {
-        var targets = await UnderGateAsync(held, () => MarkSourcesAsync(name, ct), ct).ConfigureAwait(false);
+        var targets = await UnderGateAsync(held, () => MarkSourcesAsync(name, defaultsOnly, ct), ct).ConfigureAwait(false);
         if (targets.Count == 0)
         {
             return new IpcAck(false, name is null ? "no geo sources configured" : $"'{name}' not found");
@@ -2478,10 +2881,11 @@ internal sealed class LinuxAgent : IDisposable
     private Task<T> UnderGateAsync<T>(bool held, Func<Task<T>> work, CancellationToken ct) => held ? work() : GatedAsync(work, ct);
 
     // The sources an update names, marked as being updated.
-    private async Task<List<GeoSource>> MarkSourcesAsync(string? name, CancellationToken ct)
+    private async Task<List<GeoSource>> MarkSourcesAsync(string? name, bool defaultsOnly, CancellationToken ct)
     {
         var sources = await _store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
-        var targets = sources.Where(source => name is null || string.Equals(source.Name, name, StringComparison.Ordinal)).ToList();
+        var targets = sources.Where(source => (!defaultsOnly || source.DefaultKey.Length != 0)
+            && (name is null || string.Equals(source.Name, name, StringComparison.Ordinal))).ToList();
         if (targets.Count == 0)
         {
             return targets;
@@ -2526,7 +2930,8 @@ internal sealed class LinuxAgent : IDisposable
             var sources = await _store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
             if (!sources.Any(source => string.Equals(source.Name, name, StringComparison.Ordinal)
                 && string.Equals(source.Url, one.Source.Url, StringComparison.Ordinal)
-                && string.Equals(source.Kind, one.Source.Kind, StringComparison.Ordinal)))
+                && string.Equals(source.Kind, one.Source.Kind, StringComparison.Ordinal)
+                 && source.Pin == one.Source.Pin && source.ExpectedSha256 == one.Source.ExpectedSha256))
             {
                 return (false, null);
             }
@@ -2710,10 +3115,12 @@ internal sealed class LinuxAgent : IDisposable
                 break;
             case SettingKeys.UpdateChannel:
             case SettingKeys.UpdateSource:
+            case SettingKeys.TestUpdateUrl:
             case "allow-prerelease":
                 var taken = args[0] switch
                 {
                     SettingKeys.UpdateSource => await _updater.SetSourceAsync(args[1], ct).ConfigureAwait(false),
+                    SettingKeys.TestUpdateUrl => await _updater.SetTestUrlAsync(args[1], ct).ConfigureAwait(false),
                     SettingKeys.UpdateChannel => await _updater.SetChannelAsync(args[1], ct).ConfigureAwait(false),
                     _ => await _updater.SetChannelAsync(UpdateChannels.Of(IsOn(args[1])), ct).ConfigureAwait(false),
                 };
@@ -2723,7 +3130,7 @@ internal sealed class LinuxAgent : IDisposable
                 }
 
                 // Another source or channel is read at once, so the window shows what it offers.
-                _ = Task.Run(() => _updater.CheckAsync(true, CancellationToken.None), CancellationToken.None);
+                _updater.Recheck();
                 break;
             default:
                 await _store.SetSettingAsync(args[0], args[1], ct).ConfigureAwait(false);
@@ -2737,11 +3144,11 @@ internal sealed class LinuxAgent : IDisposable
     // The servers of the configs that hand out the releases.
     private async Task<IReadOnlyList<UpdateServer>> UpdateServersAsync(CancellationToken ct)
     {
-        var offers = new List<(string, ServerOffer)>();
+        var offers = new List<(string Config, ServerOffer Offer, string? Text)>();
         foreach (var name in await _store.ListConfigNamesAsync(ct).ConfigureAwait(false))
         {
             var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
-            offers.Add((name, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false)));
+            offers.Add((name, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false), text));
         }
 
         return UpdateSources.Servers(offers);
@@ -3461,10 +3868,8 @@ internal sealed class LinuxAgent : IDisposable
                 async () =>
                 {
                     await KeepServerListsAsync(config, CancellationToken.None).ConfigureAwait(false);
-                    if (await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false) is { } transport)
-                    {
-                        await ApplyInboundAsync(config, transport, CancellationToken.None).ConfigureAwait(false);
-                    }
+                    var transport = await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false);
+                    await ApplyInboundAsync(config, transport, CancellationToken.None).ConfigureAwait(false);
                     await ApplyRoutingAsync(CancellationToken.None).ConfigureAwait(false);
                 },
                 CancellationToken.None).ConfigureAwait(false);
@@ -3742,6 +4147,7 @@ internal sealed class LinuxAgent : IDisposable
         string name,
         SubscriptionMember? member,
         IReadOnlySet<string> stale,
+        TransportProxyState proxyState,
         CancellationToken ct)
     {
         var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
@@ -3756,7 +4162,8 @@ internal sealed class LinuxAgent : IDisposable
         var handshake = bound ? _handshakeAge : -1;
         var reading = bound ? _link : LinkReading.Empty;
         var shown = bound ? (_loss?.Now ?? LinkNow.Unknown) : LinkNow.Unknown;
-        var proxy = await TransportProxyCatalog.For(_store).SelectionAsync(name, ct).ConfigureAwait(false);
+        var proxy = proxyState.Selections.SingleOrDefault(one => one.Config == name)
+            ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
         return new ConfigEntry(
             name,
             WgConfigEditor.GetEndpoint(text) ?? string.Empty,
@@ -3809,6 +4216,7 @@ internal sealed class LinuxAgent : IDisposable
             proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
+            TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));
     }
 
@@ -3852,6 +4260,11 @@ internal sealed class LinuxAgent : IDisposable
 
     private async Task StoreSelectedTargetAsync(string? target, CancellationToken ct)
     {
+        if (!string.Equals(_selectedTarget, target, StringComparison.Ordinal))
+        {
+            ClearRetryPath();
+        }
+
         _selectedTarget = target;
         await _store.SetSettingAsync(StateKeys.SelectedTarget, target ?? string.Empty, ct).ConfigureAwait(false);
     }
@@ -3967,6 +4380,7 @@ internal sealed class LinuxAgent : IDisposable
         _hotspot.Dispose();
         _updater.Dispose();
         _tunnel.Dispose();
+        _handoff.EndAsync().GetAwaiter().GetResult();
         _geoHttp.Dispose();
         _httpClient.Dispose();
         _commandGate.Dispose();

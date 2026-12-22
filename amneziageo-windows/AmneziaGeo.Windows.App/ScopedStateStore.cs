@@ -18,6 +18,7 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
             "geo-last-refresh",
             "geo-resolve-epoch",
             StateKeys.OfferedSourceAddresses,
+            StateKeys.ProjectGeoCatalog,
             "last-owner-root",
             "last-owner-target",
         };
@@ -101,6 +102,9 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     {
         return MachineSettingKeys.Contains(key) ? machine.SetSettingAsync(key, value, ct) : user.SetSettingAsync(key, value, ct);
     }
+
+    /// <inheritdoc/>
+    public Task ClearServerCacheAsync(string name, CancellationToken ct = default) => user.ClearServerCacheAsync(name, ct);
 
     /// <inheritdoc/>
     public async Task<IReadOnlyDictionary<string, string>> GetSettingsAsync(CancellationToken ct = default)
@@ -212,8 +216,22 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     public Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default)
         => user.SaveDomainResolutionAsync(tunnel, resolution, listId, ct);
 
+    /// <inheritdoc />
+    public Task SaveRoutingAnswersAsync(
+        string tunnel,
+        string domain,
+        IReadOnlyList<(string Ip, DateTimeOffset ResolvedAt)> addresses,
+        long listId,
+        CancellationToken ct = default) => user.SaveRoutingAnswersAsync(tunnel, domain, addresses, listId, ct);
+
     /// <inheritdoc/>
     public Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default) => user.ListDomainResolutionsAsync(tunnel, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
+        string tunnel,
+        long listId,
+        CancellationToken ct = default) => user.ListRoutingAnswersAsync(tunnel, listId, ct);
 
     /// <inheritdoc/>
     public Task RemoveDomainResolutionsAsync(string tunnel, CancellationToken ct = default) => user.RemoveDomainResolutionsAsync(tunnel, ct);

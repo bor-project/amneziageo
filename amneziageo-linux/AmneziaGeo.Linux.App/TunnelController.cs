@@ -42,6 +42,7 @@ internal sealed class TunnelController : IDisposable
     private ResolvedTransportProxy? _proxySelection;
     private IPAddress? _proxyAddress;
     private DnsRouter? _dns;
+    private Task _resolverTask = Task.CompletedTask;
     private RoutingCache? _cache;
     private IReadOnlyList<string> _configNetworks = [];
     private StandingBasis? _standingBasis;
@@ -55,6 +56,7 @@ internal sealed class TunnelController : IDisposable
     private bool _allUdp;
     private string? _peerAddress;
     private CancellationTokenSource? _sessionCts;
+    private CancellationTokenSource? _signalCts;
     private string? _pinnedEndpoint;
     private string? _pinnedHop;
     private string _sessionConfig = string.Empty;
@@ -97,6 +99,7 @@ internal sealed class TunnelController : IDisposable
     /// What takes the session down when its server asks for it; the token is the one of the session asked.
     /// </summary>
     public Func<CancellationToken, Task>? ServerAskedDown { get; set; }
+    public Func<CancellationToken, Task>? ServerRoutingChanged { get; set; }
 
     /// <summary>
     /// Asks the server of the session where its websocket front stands now; null when it offers none.
@@ -221,7 +224,7 @@ internal sealed class TunnelController : IDisposable
         else if (endpointIp is null && WgConfigEditor.GetEndpoint(configText) is { Length: > 0 } named)
         {
             // The engine takes an address and nothing else, so a name left unresolved would come back as errno -22.
-            return Refused($"{named} does not resolve, so there is no address to dial");
+            return new TunnelFailure(ConnectFailureReason.UnderlayUnreachable, $"{named} does not resolve, so there is no address to dial");
         }
 
         EndpointAddress = endpointIp;
@@ -441,11 +444,7 @@ internal sealed class TunnelController : IDisposable
 
                 _sessionCts = new CancellationTokenSource();
                 _ = Task.Run(() => cache.RunAsync(_sessionCts.Token));
-                if (signal is not null)
-                {
-                    var session = _sessionCts.Token;
-                    _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDownAsync(session), Note, session));
-                }
+                FollowSignal();
 
                 StartNameRouter(routing with { Split = split }, allowedIps, vpnDns.Network && lanResolvers.Count > 0 ? lanResolvers : tunnelResolvers, lanResolvers, options.DnsTransport, vpnDns.Network);
                 var ranges = cache.RangeCounts;
@@ -477,7 +476,10 @@ internal sealed class TunnelController : IDisposable
     /// <summary>
     /// The transport the resolvers behind the tunnel are reached over, and why that one; empty while no router runs.
     /// </summary>
-    public string NameTransport => _dns?.NameTransport ?? string.Empty;
+    public string NameTransport => _dns is { Listening: true } router ? router.NameTransport : string.Empty;
+
+    public DnsListenerFailure? DnsFailure => _dns?.Failure;
+    public Func<CancellationToken, Task>? DnsChanged { get; init; }
 
     /// <summary>
     /// Hands over the store the cache keeps its hottest destinations in between sessions.
@@ -666,11 +668,19 @@ internal sealed class TunnelController : IDisposable
         }
 
         _sessionOffer = offer ?? _sessionOffer;
+        var signal = TunnelSignal.Of(_sessionOffer, _sessionConfig, Ipv6Plan.Enabled(transport, _sessionConfig), transport?.AllowSignal != false);
+        var signalChanged = !TunnelSignal.Same(_signal, signal);
+        if (signalChanged)
+        {
+            _signal = signal;
+            _signalRoutes = signal?.Routes ?? [];
+        }
+
         var wanted = TunnelInbound.Of(_sessionConfig, transport, _sessionOffer);
         var block = wanted.Count == 0;
         if (block)
         {
-            await BlockInboundAsync(true, ct).ConfigureAwait(false);
+            await BlockInboundAsync(true, ct, refresh: signalChanged).ConfigureAwait(false);
         }
 
         _inboundRoutes = wanted;
@@ -681,6 +691,11 @@ internal sealed class TunnelController : IDisposable
         if (!block)
         {
             await BlockInboundAsync(false, ct).ConfigureAwait(false);
+        }
+
+        if (signalChanged)
+        {
+            FollowSignal();
         }
 
         _log.Info("tunnel", $"{_iface} takes what arrives from the tunnel at: {(wanted.Count == 0 ? "nothing" : string.Join(", ", wanted))}");
@@ -808,7 +823,7 @@ internal sealed class TunnelController : IDisposable
         _peerAddress is { } peer ? [.. cache.PinnedRoutes, peer] : cache.PinnedRoutes;
 
     // Raises or drops the table holding the tunnel off this machine.
-    private async Task BlockInboundAsync(bool block, CancellationToken ct)
+    private async Task BlockInboundAsync(bool block, CancellationToken ct, bool refresh = false)
     {
         if (_sessionOffer?.HasInboundAccess == true)
         {
@@ -821,7 +836,7 @@ internal sealed class TunnelController : IDisposable
             return;
         }
 
-        if (block == _inboundBlocked)
+        if (!refresh && block == _inboundBlocked)
         {
             return;
         }
@@ -901,6 +916,7 @@ internal sealed class TunnelController : IDisposable
     /// </summary>
     public async Task DownAsync(CancellationToken ct = default)
     {
+        StopSignal();
         if (_carrier is { } carrier)
         {
             _carrier = null;
@@ -920,6 +936,7 @@ internal sealed class TunnelController : IDisposable
         {
             _sessionCts = null;
             await cts.CancelAsync().ConfigureAwait(false);
+            await _resolverTask.ConfigureAwait(false);
             cts.Dispose();
         }
 
@@ -1008,6 +1025,27 @@ internal sealed class TunnelController : IDisposable
         _standingRoutes = [];
     }
 
+    private void FollowSignal()
+    {
+        StopSignal();
+        if (_sessionCts is not { } session || _signal is not { } signal)
+        {
+            return;
+        }
+
+        _signalCts = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+        var token = _signalCts.Token;
+        _ = Task.Run(() => ServerSignal.ListenAsync(signal, () => AskedDownAsync(token), Note, token,
+            () => ServerRoutingChanged?.Invoke(token) ?? Task.CompletedTask));
+    }
+
+    private void StopSignal()
+    {
+        _signalCts?.Cancel();
+        _signalCts?.Dispose();
+        _signalCts = null;
+    }
+
     // How the session routes, for the journal that reports on it.
     private static string Token(bool split, bool hasRules)
     {
@@ -1040,43 +1078,66 @@ internal sealed class TunnelController : IDisposable
     {
         var stripV6 = !allowedIps.Any(range => range.Contains(':', StringComparison.Ordinal));
         var router = new DnsRouter(routing, stripV6, tunnelResolvers, lanResolvers, _cache!, _log, dnsTransport, network);
-        if (!router.Start())
-        {
-            router.Dispose();
-            _log.Warn("dns", "the name router could not bind, so rules by domain name do not apply; only rules by address do");
-            return;
-        }
-
+        router.Start();
         _dns = router;
-        _ = Task.Run(() => ApplyResolverWhenUpAsync(_sessionCts!.Token));
+        var token = _sessionCts!.Token;
+        _resolverTask = Task.Run(() => ApplyResolverWhenUpAsync(router, token));
     }
 
-    private async Task ApplyResolverWhenUpAsync(CancellationToken ct)
+    private async Task ApplyResolverWhenUpAsync(DnsRouter router, CancellationToken ct)
     {
         try
         {
-            for (var attempt = 0; attempt < HandshakeWaitSeconds * 2; attempt++)
+            for (var attempt = 0; !await HandshakeSeenAsync(ct).ConfigureAwait(false); attempt++)
             {
-                if (await HandshakeSeenAsync(ct).ConfigureAwait(false))
+                if (attempt >= HandshakeWaitSeconds * 2)
                 {
-                    _resolverApplied = await ResolvConf.ApplyAsync(DnsRouter.Listen, _iface, _log).ConfigureAwait(false);
-                    _log.Info("dns", $"lookups now go to {DnsRouter.Listen}");
-                    // Another VPN that points the resolver elsewhere later is followed, not fought.
-                    if (_resolverApplied && _others is { } others && _dns is { } router)
-                    {
-                        _ = Task.Run(() => others.WatchResolverAsync(router, ct));
-                    }
-
+                    _log.Warn("dns", "the server never answered, so the machine keeps its own resolver and rules by domain name do not apply");
                     return;
                 }
 
                 await Task.Delay(500, ct).ConfigureAwait(false);
             }
 
-            _log.Warn("dns", "the server never answered, so the machine keeps its own resolver and rules by domain name do not apply");
+            var changed = false;
+            while (!ct.IsCancellationRequested)
+            {
+                if (router.Listening && !_resolverApplied)
+                {
+                    _resolverApplied = await ResolvConf.ApplyAsync(DnsRouter.Listen, _iface, _log).ConfigureAwait(false);
+                    if (!_resolverApplied)
+                    {
+                        return;
+                    }
+
+                    _log.Info("dns", $"lookups now go to {DnsRouter.Listen}");
+                    if (_others is { } others)
+                    {
+                        _ = Task.Run(() => others.WatchResolverAsync(router, ct));
+                    }
+                }
+
+                if (changed && DnsChanged is { } notify)
+                {
+                    await notify(ct).ConfigureAwait(false);
+                }
+
+                if (router.Failure is not { Reason: "port-in-use" } previous)
+                {
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                router.Start();
+                changed = router.Failure != previous;
+            }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+        }
+        catch (Exception ex)
+        {
+            _log.Error(AgentLog.ResolverSource, "Could not activate the local DNS resolver", ex);
         }
     }
 
@@ -1600,8 +1661,16 @@ internal sealed class TunnelController : IDisposable
         return (await PhysicalHopAsync(ct).ConfigureAwait(false)).Dev;
     }
 
+    /// <summary>
+    /// Finds the physical default device for an address family.
+    /// </summary>
+    internal async Task<string?> PhysicalDeviceAsync(CancellationToken ct, AddressFamily family)
+    {
+        return (await PhysicalHopAsync(ct, family, allowOnLink: true).ConfigureAwait(false)).Dev;
+    }
+
     // The hop the machine reaches the internet through, which a bypassed destination is pinned to.
-    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct, AddressFamily family = AddressFamily.InterNetwork)
+    private async Task<(string? Via, string? Dev)> PhysicalHopAsync(CancellationToken ct, AddressFamily family = AddressFamily.InterNetwork, bool allowOnLink = false)
     {
         var lookup = await Shell.RunAsync("ip", ct, family == AddressFamily.InterNetworkV6 ? "-6" : "-4", "route", "show", "default").ConfigureAwait(false);
         if (lookup.ExitCode != 0)
@@ -1613,7 +1682,7 @@ internal sealed class TunnelController : IDisposable
         {
             var via = Shell.Token(line, "via");
             var dev = Shell.Token(line, "dev");
-            if (via is not null && dev is not null && dev != _iface)
+            if ((via is not null || allowOnLink) && dev is not null && dev != _iface)
             {
                 return (via, dev);
             }

@@ -91,7 +91,7 @@ internal static class SubscriptionCommands
     private static string State(SubscriptionEntry entry) => entry switch
     {
         { Fault.Length: > 0 } => ("off: " + entry.Fault + " " + entry.FaultDetail).TrimEnd(),
-        { LastError.Length: > 0 } => entry.LastError,
+        { LastError.Length: > 0 } => AckText.Localize(SubscriptionEntry.ErrorMessage(entry.LastError)),
         { Stale: true } => "update",
         _ => "ok",
     };

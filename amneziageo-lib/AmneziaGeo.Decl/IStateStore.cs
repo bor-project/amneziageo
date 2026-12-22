@@ -199,9 +199,27 @@ public interface IStateStore
     Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default);
 
     /// <summary>
+    /// Replaces a domain's stored routes with timestamped addresses.
+    /// </summary>
+    Task SaveRoutingAnswersAsync(
+        string tunnel,
+        string domain,
+        IReadOnlyList<(string Ip, DateTimeOffset ResolvedAt)> addresses,
+        long listId,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Returns all saved domain resolutions for a tunnel.
     /// </summary>
     Task<IReadOnlyList<DomainResolution>> ListDomainResolutionsAsync(string tunnel, CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns answers grouped by domain, address family and resolution time for one routing list.
+    /// </summary>
+    Task<IReadOnlyList<DomainResolution>> ListRoutingAnswersAsync(
+        string tunnel,
+        long listId,
+        CancellationToken ct = default);
 
     /// <summary>
     /// Removes all saved domain resolutions for a tunnel.
@@ -373,6 +391,15 @@ public interface IStateStore
     /// Removes an application setting.
     /// </summary>
     Task RemoveSettingAsync(string key, CancellationToken ct = default) => SetSettingAsync(key, string.Empty, ct);
+
+    /// <summary>
+    /// Removes the saved hello and endpoint address for one configuration.
+    /// </summary>
+    async Task ClearServerCacheAsync(string name, CancellationToken ct = default)
+    {
+        await RemoveSettingAsync(ServerOfferStore.Key(name), ct).ConfigureAwait(false);
+        await RemoveSettingAsync(ServerOfferStore.EndpointKey(name), ct).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Inserts or updates the live runtime state for a config.

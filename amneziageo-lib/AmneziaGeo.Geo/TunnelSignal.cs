@@ -10,13 +10,25 @@ namespace AmneziaGeo.Geo;
 /// </summary>
 public static class TunnelSignal
 {
+    public static bool Same(SignalPlace? left, SignalPlace? right) => left is null ? right is null
+        : right is not null && left.Port == right.Port && left.AllowDisconnect == right.AllowDisconnect
+            && left.At.SequenceEqual(right.At) && left.From.SequenceEqual(right.From);
+
     /// <summary>
     /// Returns where the device takes the signal under what its server offers: its own addresses inside the tunnel
     /// of a family the signal comes over, IPv4 alone for a tunnel that carries no IPv6; null when the server sends
     /// none, the configuration does not take the signal or the text names no keys.
     /// </summary>
-    public static SignalPlace? Of(ServerOffer? offer, string? configText, bool ipv6 = true, bool allowed = true) =>
-        allowed && offer is { SignalPort: > 0 } ? Of(offer.SignalPort, offer.SignalSources(), configText, ipv6) : null;
+    public static SignalPlace? Of(ServerOffer? offer, string? configText, bool ipv6 = true, bool allowed = true)
+    {
+        if (offer is { RoutingSignalPort: > 0 }
+            && Of(offer.RoutingSignalPort, offer.RoutingSignalSources(), configText, ipv6) is { } routing)
+        {
+            return routing with { AllowDisconnect = allowed && offer.SignalPort == routing.Port };
+        }
+
+        return allowed && offer is { SignalPort: > 0 } ? Of(offer.SignalPort, offer.SignalSources(), configText, ipv6) : null;
+    }
 
     /// <summary>
     /// Returns where the device takes the signal that comes to the port from the addresses named; null when no

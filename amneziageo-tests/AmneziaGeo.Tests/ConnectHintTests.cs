@@ -14,7 +14,6 @@ public sealed class ConnectHintTests
     [Theory]
     [InlineData(ConnectionStatus.Disconnecting)]
     [InlineData(ConnectionStatus.Connected)]
-    [InlineData(ConnectionStatus.Connecting)]
     public void WhileTheTunnelGoesDown_NothingSpeaksOfConnecting(string status)
     {
         var home = Home(active: false, status);
@@ -22,6 +21,22 @@ public sealed class ConnectHintTests
         Assert.Equal(Loc.Instance.Get("Status_Disconnecting"), home.AgentStatusText);
         Assert.False(home.ShowConnectHint);
         Assert.Equal(Loc.Instance.Get("Status_Disconnecting"), home.ConnectHint);
+    }
+
+    [Fact]
+    public async Task ConnectingBeforeActivationShowsDisconnectingOnlyAfterCancellation()
+    {
+        var home = Home(active: false, ConnectionStatus.Connecting);
+
+        Assert.Equal(Loc.Instance.Get("Status_Connecting"), home.AgentStatusText);
+        Assert.True(home.IsConnectingOut);
+        Assert.False(home.ShowConnectHint);
+
+        await home.ToggleConnectionCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.Equal(Loc.Instance.Get("Status_Disconnecting"), home.AgentStatusText);
+        Assert.True(home.IsConnectingIn);
+        Assert.False(home.ShowConnectHint);
     }
 
     [Fact]

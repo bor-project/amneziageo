@@ -18,6 +18,7 @@ public sealed class DnsHealthProbeTests
         var answer = DnsMessage.BuildAAnswer(query, [DnsProxy.HealthAddress], 0);
 
         Assert.True(DnsHealthProbe.IsOurs(answer, 0x1234));
+        Assert.Equal(DnsHealthOutcome.OwnAnswer, DnsHealthProbe.ReadAnswer(answer, 0x1234).Outcome);
     }
 
     [Fact]
@@ -28,6 +29,7 @@ public sealed class DnsHealthProbeTests
         var answer = DnsMessage.BuildAAnswer(query, [DnsProxy.HealthAddress], 0);
 
         Assert.False(DnsHealthProbe.IsOurs(answer, 0x4321));
+        Assert.Equal(DnsHealthOutcome.UnexpectedTransaction, DnsHealthProbe.ReadAnswer(answer, 0x4321).Outcome);
     }
 
     [Fact]
@@ -38,6 +40,7 @@ public sealed class DnsHealthProbeTests
         var answer = DnsMessage.BuildNxDomain(query);
 
         Assert.False(DnsHealthProbe.IsOurs(answer, 0x1234));
+        Assert.Equal(new DnsHealthResult(DnsHealthOutcome.DnsResponseCode, 3), DnsHealthProbe.ReadAnswer(answer, 0x1234));
     }
 
     [Fact]
@@ -48,11 +51,13 @@ public sealed class DnsHealthProbeTests
         var answer = DnsMessage.BuildAAnswer(query, ["10.11.12.13"], 0);
 
         Assert.False(DnsHealthProbe.IsOurs(answer, 0x1234));
+        Assert.Equal(DnsHealthOutcome.UnexpectedAnswer, DnsHealthProbe.ReadAnswer(answer, 0x1234).Outcome);
     }
 
     [Fact]
     public void AnEmptyDatagram_ReadsAsSilence()
     {
         Assert.False(DnsHealthProbe.IsOurs([], 0x1234));
+        Assert.Equal(DnsHealthOutcome.InvalidResponse, DnsHealthProbe.ReadAnswer([], 0x1234).Outcome);
     }
 }

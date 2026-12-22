@@ -758,10 +758,10 @@ internal static unsafe class Program
     // unless a window is on screen - it carries the same line inline.
     private static void OnNamesUnroutedSignal()
     {
-        if (NotificationGate.CanNotify() && !NotificationGate.IsUiVisible())
+        if (NotificationGate.CanNotify() && !NotificationGate.IsUiVisible() && AgentLink.NamesUnrouted is { } warning)
         {
             _lastBalloonAction = BalloonAction.None;
-            ShowBalloon(Labels.NamesUnroutedInfo, BalloonLevel.Warning);
+            ShowBalloon(Labels.NamesUnroutedInfo(warning.Reason, warning.Process), BalloonLevel.Warning);
         }
     }
 

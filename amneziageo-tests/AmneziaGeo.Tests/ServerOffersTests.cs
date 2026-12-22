@@ -46,6 +46,45 @@ public sealed class ServerOffersTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OnlySuccessfulHelloNotifiesTheOwningTunnel()
+    {
+        var events = new List<string>();
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        var answer = Offer(8446, expires);
+        var reply = new HelloReply(answer, true);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        offers.Received += events.Add;
+        await offers.AskAsync("one", Text, CancellationToken.None).ConfigureAwait(false);
+        reply = new HelloReply(null, false);
+        await offers.AskAsync("one", Text, CancellationToken.None).ConfigureAwait(false);
+        await offers.AskAsync("two", Text, CancellationToken.None).ConfigureAwait(false);
+        Assert.Equal(["one"], events);
+    }
+
+    [Fact]
+    public async Task ResetAndRefreshDeliversTheSavedDnsToTheRunningTunnel()
+    {
+        const string json = """
+            {"server":"amneziageo","version":"1","client":"c","features":{"dns":{"mode":"routing","servers":["10.217.85.3"]}}}
+            """;
+        var answer = ServerOffer.Parse(json);
+        var reply = new HelloReply(answer, true);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        await ServerOfferStore.ResetAsync(_store, "one", CancellationToken.None).ConfigureAwait(false);
+        var notified = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        offers.Received += name => notified.TrySetResult(name);
+        offers.WarmFresh("one", Text, null, CancellationToken.None);
+        var timeout = TimeSpan.FromSeconds(10);
+        var config = await notified.Task.WaitAsync(timeout).ConfigureAwait(false);
+        var offer = await ServerOfferStore.ReadAsync(_store, config, Text, CancellationToken.None).ConfigureAwait(false);
+        var dns = offer.Dns();
+
+        Assert.Equal("one", config);
+        Assert.NotNull(dns);
+        Assert.Equal(["10.217.85.3"], dns.Servers);
+    }
+
+    [Fact]
     public async Task AnAnswer_IsKeptAndASilenceLeavesIt()
     {
         var replies = new Queue<HelloReply>([new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true), new HelloReply(null, false)]);
@@ -85,23 +124,30 @@ public sealed class ServerOffersTests : IAsyncLifetime
         await offers.AskAsync("office", Text, CancellationToken.None);
         var connect = offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
 
-        Assert.True(connect.IsCompleted);
-        Assert.False((await connect).Ours);
+        Assert.False((await connect.WaitAsync(TimeSpan.FromSeconds(10))).Ours);
         held.SetResult(new HelloReply(null, true));
     }
 
     [Fact]
     public async Task AServerOfOurs_IsTakenAsKeptAtTheConnect()
     {
-        var replies = new Queue<HelloReply>([new HelloReply(Offer(0, DateTimeOffset.UtcNow.AddMinutes(5)), true), new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true)]);
-        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(replies.Dequeue()));
+        var later = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = 0;
+        var offers = new ServerOffers(_store, ask: (_, _) => Interlocked.Increment(ref asked) == 1
+            ? Task.FromResult(new HelloReply(Offer(0, DateTimeOffset.UtcNow.AddMinutes(5)), true)) : later.Task);
 
         await offers.AskAsync("office", Text, CancellationToken.None);
-        var offer = await offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-        await Task.Delay(300);
+        var offer = await offers.BeforeConnectAsync("office", Text, _ =>
+        {
+            changed.TrySetResult();
+            return Task.CompletedTask;
+        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal(0, offer.WebSocketPort);
-        Assert.Single(replies);
+        later.SetResult(new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true));
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(8446, (await offers.OfferAsync("office", Text, CancellationToken.None)).WebSocketPort);
     }
 
     [Fact]
@@ -376,83 +422,29 @@ public sealed class ServerOffersTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AServerThatNeverAnswered_IsWaitedForAtTheNextConnect()
+    public async Task FirstConnectDoesNotWaitForAnUnansweredHello()
     {
-        var replies = new Queue<HelloReply>([new HelloReply(null, false), new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true)]);
-        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(replies.Dequeue()));
-
-        await offers.AskAsync("office", Text, CancellationToken.None);
-        var offer = await offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-
-        Assert.Equal(8446, offer.WebSocketPort);
-    }
-
-    [Fact]
-    public async Task AServerThatKeepsSilent_IsWaitedForThroughAFewConnectsAndAskedBehindTheRest()
-    {
-        var gates = Enumerable.Range(0, ServerOffers.SilentWaits + 1)
-            .Select(_ => new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously))
-            .ToArray();
-        var asked = -1;
-        var offers = new ServerOffers(_store, ask: (_, _) => gates[Interlocked.Increment(ref asked)].Task);
-
-        for (var connect = 0; connect < ServerOffers.SilentWaits; connect++)
-        {
-            var waiting = offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-            await Task.WhenAny(waiting, Task.Delay(300));
-
-            Assert.False(waiting.IsCompleted);
-            gates[connect].SetResult(new HelloReply(null, false));
-            Assert.False((await waiting).Ours);
-        }
-
-        var behind = offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-
-        Assert.Same(behind, await Task.WhenAny(behind, Task.Delay(TimeSpan.FromSeconds(10))));
-        Assert.False((await behind).Ours);
-        gates[ServerOffers.SilentWaits].SetResult(new HelloReply(null, false));
-    }
-
-    [Fact]
-    public async Task ASilenceBehindTheConnects_IsNotCountedAsAWait()
-    {
-        var held = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var asked = 0;
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var offers = new ServerOffers(_store, ask: (_, _) =>
-            Interlocked.Increment(ref asked) <= ServerOffers.SilentWaits + 2 ? Task.FromResult(new HelloReply(null, false)) : held.Task);
-
-        for (var question = 0; question < ServerOffers.SilentWaits + 2; question++)
         {
-            await offers.AskAsync("office", Text, CancellationToken.None);
-        }
-
-        var waiting = offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
-        await Task.WhenAny(waiting, Task.Delay(300));
-
-        Assert.False(waiting.IsCompleted);
-        held.SetResult(new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true));
-        Assert.Equal(8446, (await waiting).WebSocketPort);
-    }
-
-    [Fact]
-    public async Task ASilenceAfterAnAnswerOfAnotherKind_LeavesTheServerAskedBehindTheConnect()
-    {
-        var held = new TaskCompletionSource<HelloReply>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var asked = 0;
-        var offers = new ServerOffers(_store, ask: (_, _) => Interlocked.Increment(ref asked) switch
-        {
-            1 => Task.FromResult(new HelloReply(null, true)),
-            2 => Task.FromResult(new HelloReply(null, false)),
-            _ => held.Task,
+            requested.TrySetResult();
+            return reply.Task;
         });
 
-        await offers.AskAsync("office", Text, CancellationToken.None);
-        await offers.AskAsync("office", Text, CancellationToken.None);
-        var connect = offers.BeforeConnectAsync("office", Text, null, CancellationToken.None);
+        var cached = await offers.BeforeConnectAsync("office", Text, _ =>
+        {
+            applied.TrySetResult();
+            return Task.CompletedTask;
+        }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Same(connect, await Task.WhenAny(connect, Task.Delay(TimeSpan.FromSeconds(10))));
-        Assert.False((await connect).Ours);
-        held.SetResult(new HelloReply(null, true));
+        Assert.False(cached.Ours);
+        await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(applied.Task.IsCompleted);
+        reply.SetResult(new HelloReply(Offer(8446, DateTimeOffset.UtcNow.AddMinutes(5)), true));
+        await applied.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(8446, (await offers.OfferAsync("office", Text, CancellationToken.None)).WebSocketPort);
     }
 
     [Fact]
@@ -519,6 +511,185 @@ public sealed class ServerOffersTests : IAsyncLifetime
         Assert.Equal("proxy-service-unavailable", error.Code);
         Assert.Equal(0, asked);
         Assert.Equal("first", (await offers.OfferAsync("office", Text, CancellationToken.None).ConfigureAwait(false)).WebSocketPath);
+    }
+
+    [Theory]
+    [InlineData("10.217.85.5/32", "10.217.85.1", "10.217.85.0/24", "http://10.217.85.1:17851")]
+    [InlineData("fd00:1::5/128", "fd00:1::1", "fd00:1::/64", "http://[fd00:1::1]:17851")]
+    public async Task ColdProxyAsksTheConfiguredGatewayInsideItsTunnel(
+        string address,
+        string dns,
+        string network,
+        string origin)
+    {
+        var text = $"[Interface]\nAddress = {address}\nDNS = 1.1.1.1, {dns}\nPrivateKey = a\n"
+            + $"[Peer]\nPublicKey = b\nAllowedIPs = {network}\nEndpoint = vpn.example:17851\n";
+        var transport = new ConfigTransport("office", true, AllowSignal: false) { ServicesPort = 17852 };
+        await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
+        var reply = ServerOffer.Parse("""
+            {"server":"amneziageo","version":"2","client":"office","features":{"disconnect":{"port":28561,"allowed":true}}}
+            """);
+        var hello = new HelloReply(reply, true);
+        var requests = new List<ServiceTarget>();
+        var offers = new ServerOffers(
+            _store,
+            ask: (_, _) => throw new InvalidOperationException("Unexpected external hello."),
+            carried: name => name == "office",
+            insidePath: (name, ip, _) => Task.FromResult(name == "office" && ip.ToString() == dns),
+            askConfined: (_, point, _) =>
+            {
+                requests.Add(point);
+                return Task.FromResult(hello);
+            });
+        await ServerOfferStore.ResetAsync(_store, "office", CancellationToken.None).ConfigureAwait(false);
+        var result = await offers.AskAsync("office", text, CancellationToken.None).ConfigureAwait(false);
+        var sent = Assert.Single(requests);
+        Assert.True(sent.InsideTunnel);
+        Assert.Equal(origin, sent.Origin);
+        Assert.Equal("vpn.example", sent.Host);
+        Assert.False(sent.TakesSignal);
+        Assert.True(result.SignalAllowed);
+        var kept = await offers.OfferAsync("office", text, CancellationToken.None).ConfigureAwait(false);
+        Assert.True(kept.SignalAllowed);
+    }
+
+    [Theory]
+    [InlineData("10.217.85.1", false)]
+    [InlineData("10.217.85.2", true)]
+    [InlineData("10.217.85.5", true)]
+    [InlineData("8.8.8.8", true)]
+    public async Task AColdProxySkipsUnroutedOrUnrelatedResolvers(
+        string dns,
+        bool reachable)
+    {
+        var text = $"[Interface]\nAddress = 10.217.85.5/32\nDNS = {dns}\nPrivateKey = a\n"
+            + "[Peer]\nPublicKey = b\nAllowedIPs = 10.217.85.0/24\nEndpoint = vpn.example:17851\n";
+        var transport = new ConfigTransport("office", true);
+        await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
+        var unknown = new HelloReply(null, false);
+        var offers = new ServerOffers(
+            _store,
+            ask: (_, _) => throw new InvalidOperationException("Unexpected external hello."),
+            carried: _ => true,
+            insidePath: (_, _, _) => Task.FromResult(reachable),
+            askConfined: (_, point, _) =>
+            {
+                Assert.Empty(point.Origin);
+                Assert.True(point.InsideTunnel);
+                return Task.FromResult(unknown);
+            });
+        var error = await Assert.ThrowsAsync<TransportProxyFault>(
+            () => offers.AskAsync("office", text, CancellationToken.None)).ConfigureAwait(false);
+        Assert.Equal("proxy-service-unavailable", error.Code);
+    }
+
+    [Fact]
+    public async Task AProxyUsesATunnelConfinedFreshHelloAfterCacheReset()
+    {
+        await _store.SetConfigTransportAsync(new ConfigTransport("office", true));
+        await ServerOfferStore.ResetAsync(_store, "office", CancellationToken.None);
+        var asked = new TaskCompletionSource<ServiceTarget>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outside = 0;
+        var offers = new ServerOffers(_store, ask: (_, _) =>
+        {
+            Interlocked.Increment(ref outside);
+            return Task.FromResult(new HelloReply(null, false));
+        }, carried: _ => true, askConfined: (_, point, _) =>
+        {
+            asked.TrySetResult(point);
+            return Task.FromResult(new HelloReply(Fronted(8446, "first"), true));
+        });
+
+        offers.WarmFresh("office", Text, _ =>
+        {
+            read.TrySetResult();
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+        var target = await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await read.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(target.InsideTunnel);
+        Assert.Equal("vpn.example", target.Host);
+        Assert.Equal(0, Volatile.Read(ref outside));
+        Assert.Equal(8446, (await offers.OfferAsync("office", Text, CancellationToken.None)).WebSocketPort);
+    }
+
+    [Theory]
+    [InlineData("vpn.example", 443, "b", true)]
+    [InlineData("relay.example", 443, "b", false)]
+    [InlineData("vpn.example", 8443, "b", false)]
+    [InlineData("vpn.example", 443, "a-different-key", false)]
+    public async Task AProxyWithoutAnInsideHello_UsesOnlyTheRunningWebSocketAtTheSameServiceAddress(
+        string frontHost, int frontPort, string serverKey, bool allowed)
+    {
+        const string text = "# AmneziaGeo Services = 443\n" + Text;
+        await _store.SetConfigTransportAsync(new ConfigTransport("office", true)).ConfigureAwait(false);
+        var front = new RunningProxyFront("front", "websocket", frontHost, frontPort, "/", false, "");
+        var running = new RunningTransportProxy(null, "vpn.example", 51820, serverKey, front);
+        var calls = new List<ServiceTarget>();
+        var offer = ServerOffer.Parse("""
+            {"server":"amneziageo","version":"2","client":"office","features":{"disconnect":{"port":28561,"allowed":true}}}
+            """);
+        var offers = new ServerOffers(_store, ask: (_, _) => throw new InvalidOperationException("Unexpected direct hello."),
+            carried: _ => true, askConfined: (_, _, _) => Task.FromResult(new HelloReply(null, false)),
+            askManual: (target, _) =>
+            {
+                calls.Add(target);
+                return Task.FromResult(new HelloReply(offer, true));
+            },
+            runningProxy: _ => running);
+
+        if (!allowed)
+        {
+            var fault = await Assert.ThrowsAsync<TransportProxyFault>(() => offers.AskAsync("office", text, CancellationToken.None))
+                .ConfigureAwait(false);
+            Assert.Equal("proxy-service-unavailable", fault.Code);
+            Assert.Empty(calls);
+            return;
+        }
+
+        Assert.True((await offers.AskAsync("office", text, CancellationToken.None).ConfigureAwait(false)).SignalAllowed);
+        var requested = Assert.Single(calls);
+        Assert.Equal("vpn.example", requested.Host);
+        Assert.Equal(443, requested.Port);
+        Assert.False(requested.InsideTunnel);
+        Assert.True((await offers.OfferAsync("office", text, CancellationToken.None).ConfigureAwait(false)).SignalAllowed);
+    }
+
+    [Fact]
+    public async Task AChangedRoutingRevisionClearsTheOldEndpointAndKeepsTheVerifiedOffer()
+    {
+        var before = new string('a', 64);
+        var after = new string('b', 64);
+        var config = "office";
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(new HelloReply(Routing(after), true)));
+        await ServerOfferStore.WriteAsync(_store, config, ConfigServices.Target(Text)!, Routing(before), DateTimeOffset.UtcNow);
+        await _store.SetSettingAsync(ServerOfferStore.EndpointKey(config), "192.0.2.10");
+        var generation = ServerOfferStore.CacheGeneration(_store, config);
+        var notified = new List<string>();
+
+        await offers.AskEachAsync([(config, Text)], name =>
+        {
+            notified.Add(name);
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Equal([config], notified);
+        Assert.Null(await _store.GetSettingAsync(ServerOfferStore.EndpointKey(config)));
+        Assert.True(ServerOfferStore.CacheGeneration(_store, config) > generation);
+        Assert.Equal(after, (await offers.OfferAsync(config, Text, CancellationToken.None)).RoutingRevision);
+
+        static ServerOffer Routing(string revision) => new("2", "office",
+            new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                [ServerOffer.RoutingFeature] = System.Text.Json.JsonSerializer.SerializeToElement(new
+                {
+                    revision,
+                    port = 51820,
+                    from = new[] { "10.8.0.1" },
+                }),
+            });
     }
 
     [Fact]

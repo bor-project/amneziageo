@@ -6,6 +6,8 @@ using AmneziaGeo.Routing;
 
 namespace AmneziaGeo.Linux.App;
 
+internal sealed record DnsListenerFailure(string Reason, string? Process, ProtocolType Protocol);
+
 /// <summary>
 /// Answers the machine's lookups and decides per name, and per address the answer carries, whether the
 /// destination goes through the tunnel or stays on the physical path.
@@ -44,6 +46,7 @@ internal sealed class DnsRouter : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private Socket? _udp;
     private Socket? _tcp;
+    private volatile DnsListenerFailure? _failure;
     private bool _disposed;
 
     /// <summary>
@@ -139,41 +142,75 @@ internal sealed class DnsRouter : IDisposable
         return SuffixPools.PoolOf(_suffixPools, name);
     }
 
-    /// <summary>
-    /// Binds the listeners and starts serving; false when the address is taken.
-    /// </summary>
-    public bool Start()
+    public DnsListenerFailure? Failure => _failure;
+
+    public bool Listening => _udp is not null;
+
+    public void Start()
     {
+        if (_udp is null)
+        {
+            _udp = Bind(ProtocolType.Udp);
+            if (_udp is null)
+            {
+                return;
+            }
+
+            var token = _cts.Token;
+            _ = Task.Run(() => ServeUdpAsync(token));
+            var ranges = _routes.RangeCounts;
+            _log.Info("dns", $"name router on {Listen}:{Port}, {ranges.Proxy} proxy range(s), {ranges.Direct} direct range(s), {ranges.Block} blocked range(s){(_stripV6 ? ", addresses over IPv6 withheld from tunneled names" : string.Empty)}");
+        }
+
+        if (_tcp is null)
+        {
+            _tcp = Bind(ProtocolType.Tcp);
+            if (_tcp is null)
+            {
+                return;
+            }
+
+            var token = _cts.Token;
+            _ = Task.Run(() => ServeTcpAsync(token));
+        }
+
+        _failure = null;
+    }
+
+    private Socket? Bind(ProtocolType protocol)
+    {
+        var endpoint = new IPEndPoint(Listen, Port);
+        var socket = default(Socket);
         try
         {
-            var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            udp.Bind(new IPEndPoint(Listen, Port));
-            _udp = udp;
+            var type = protocol == ProtocolType.Udp ? SocketType.Dgram : SocketType.Stream;
+            socket = new Socket(AddressFamily.InterNetwork, type, protocol);
+            socket.Bind(endpoint);
+            if (protocol == ProtocolType.Tcp)
+            {
+                socket.Listen(TcpBacklog);
+            }
+
+            return socket;
         }
         catch (SocketException ex)
         {
-            _log.Error("dns", $"binding {Listen}:{Port} failed", ex);
-            return false;
-        }
+            socket?.Dispose();
+            var busy = ex.SocketErrorCode == SocketError.AddressAlreadyInUse;
+            var reason = busy ? "port-in-use" : "resolver-setup";
+            if (_failure is not { } last || last.Protocol != protocol || last.Reason != reason)
+            {
+                var owner = busy ? DnsPortOwner.Find(endpoint, protocol, _log) : null;
+                _failure = new DnsListenerFailure(reason, owner, protocol);
+                var impact = protocol == ProtocolType.Udp
+                    ? "the system resolver is unchanged and only address rules apply"
+                    : "UDP remains active but TCP fallback is unavailable";
+                _log.Error(AgentLog.ResolverSource,
+                    $"DNS {protocol} bind failed on {endpoint}: {reason}, owner {owner ?? "(unidentified)"}, {impact}", ex);
+            }
 
-        // A client whose answer did not fit a datagram asks the same question again over TCP.
-        try
-        {
-            var tcp = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            tcp.Bind(new IPEndPoint(Listen, Port));
-            tcp.Listen(TcpBacklog);
-            _tcp = tcp;
-            _ = Task.Run(() => ServeTcpAsync(_cts.Token));
+            return null;
         }
-        catch (SocketException ex)
-        {
-            _log.Warn("dns", $"listening on {Listen}:{Port} over TCP failed, so a truncated answer has nowhere to go: {ex.Message}");
-        }
-
-        _ = Task.Run(() => ServeUdpAsync(_cts.Token));
-        var ranges = _routes.RangeCounts;
-        _log.Info("dns", $"name router on {Listen}:{Port}, {ranges.Proxy} proxy range(s), {ranges.Direct} direct range(s), {ranges.Block} blocked range(s){(_stripV6 ? ", addresses over IPv6 withheld from tunneled names" : string.Empty)}");
-        return true;
     }
 
     // Receives queries and answers each one without holding up the next.

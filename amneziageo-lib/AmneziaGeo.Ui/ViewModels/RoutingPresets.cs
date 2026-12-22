@@ -70,6 +70,18 @@ internal static class RoutingPresets
     public static IEnumerable<RoutingPreset> Of(bool full) => All.Where(preset => preset.UseGlobalProxy == full);
 
     /// <summary>
+    /// Выбирает начальный набор для устройства в текущем режиме.
+    /// </summary>
+    public static RoutingTemplateItemViewModel? DefaultFor(
+        IReadOnlyList<RoutingTemplateItemViewModel> templates,
+        bool android)
+    {
+        var key = android ? "Apps" : "Closed";
+        return templates.FirstOrDefault(row => row.Preset?.Key == key)
+            ?? templates.FirstOrDefault(row => row.Preset is not null);
+    }
+
+    /// <summary>
     /// Страна устройства, без запроса разрешений.
     /// </summary>
     public static string CurrentCountry()

@@ -46,7 +46,8 @@ public sealed record UpdateManifest(
     [property: JsonPropertyName("description")] string? Description,
     [property: JsonPropertyName("channel")] string? Channel,
     [property: JsonPropertyName("setup")] string? Setup,
-    [property: JsonPropertyName("installers")] IReadOnlyList<UpdateAsset>? Installers);
+    [property: JsonPropertyName("installers")] IReadOnlyList<UpdateAsset>? Installers,
+    [property: JsonPropertyName("tag")] string? Tag = null);
 
 /// <summary>
 /// Release feed every agent checks its own build against.

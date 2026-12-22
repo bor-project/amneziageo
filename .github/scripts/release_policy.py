@@ -96,6 +96,23 @@ def make_plan(event, ref, event_commit, checked_out, manual_tag, refs):
     return ReleasePlan(version, channel, branch, tag, checked_out, exists)
 
 
+def public_tag(tag):
+    _, channel = parse_tag(tag)
+    if channel == "test":
+        raise Refusal("Build and publish test releases on srvapp")
+    return channel
+
+
+def private_test_plan(repo, tag):
+    version, channel = parse_tag(tag)
+    if channel != "test" or TAG.fullmatch(tag)[3] is None or version.endswith(".0"):
+        raise Refusal("Use a complete vX.Y.Z.W-test.N tag with a positive W for the private test channel")
+    commit = git(repo, "rev-parse", "HEAD")
+    if git(repo, "status", "--porcelain", "--ignore-submodules=none"):
+        raise Refusal("Build test releases from a clean checkout of origin/test")
+    return make_plan("workflow_dispatch", "refs/heads/test", commit, commit, tag, refs_for(repo, tag, "test"))
+
+
 def read_refs(text):
     refs = {}
     for line in text.splitlines():
@@ -144,6 +161,9 @@ def main():
     prepare.add_argument("--tag", default="")
     prepare.add_argument("--repo", type=Path, default=Path.cwd())
     prepare.add_argument("--output", default=os.environ.get("GITHUB_OUTPUT", ""))
+    test = commands.add_parser("prepare-test")
+    test.add_argument("--tag", required=True)
+    test.add_argument("--repo", type=Path, default=Path.cwd())
     verify = commands.add_parser("verify-tag")
     verify.add_argument("--tag", required=True)
     verify.add_argument("--commit", required=True)
@@ -151,13 +171,16 @@ def main():
     verify.add_argument("--repo", type=Path, default=Path.cwd())
     args = parser.parse_args()
     try:
+        if args.command == "prepare-test":
+            emit(private_test_plan(args.repo, args.tag), None)
+            return
         if args.command == "verify-tag":
-            parse_tag(args.tag)
+            public_tag(args.tag)
             exists = validate_tag(refs_for(args.repo, args.tag), args.tag, args.commit, args.required == "true")
             print(json.dumps({"tag_exists": exists, "source_commit": args.commit}))
             return
         tag = args.ref[len("refs/tags/"):] if args.event == "push" and args.ref.startswith("refs/tags/") else args.tag
-        _, channel = parse_tag(tag)
+        channel = public_tag(tag)
         if SHA.fullmatch(args.sha) is None:
             raise Refusal("Invalid triggering commit")
         triggering = git(args.repo, "rev-parse", args.sha + "^{commit}")

@@ -1,116 +1,156 @@
-using System.Collections.ObjectModel;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
 internal sealed partial class ConfigTransportViewModel
 {
-    [ObservableProperty]
-    private bool _showProxyFailover;
+    private ProxyFailoverPlan? _proxyPlan;
+    private Task _proxyPlanSave = Task.CompletedTask;
+    private int _proxyPlanEdits;
+    private bool _draftProxyPlanChanged;
+    private bool _draftProxyUsageChanged;
 
-    [ObservableProperty]
-    private bool _automaticProxy;
+    public IReadOnlyList<ProxyReference> ProxyListOrder => _proxyPlan?.Order ?? [];
+    public IReadOnlyList<ProxyReference> SelectedProxyReferences => _proxyPlan is { } plan
+        ? plan.Order.Where(reference => !plan.Disabled.Contains(reference)).ToArray()
+        : SelectedProxyChoice?.Reference is { } reference ? [reference] : [];
 
-    [ObservableProperty]
-    private bool _automaticProxyEnabled;
+    public bool IsProxySelected(ProxyReference reference) => SelectedProxyReferences.Contains(reference);
 
-    [ObservableProperty]
-    private TransportProxyChoice? _failoverAddChoice;
-
-    public bool CanEditProxyFailover => ConfigName.Length > 0;
-    public ObservableCollection<ProxyFailoverRow> ProxyFailoverRows { get; } = [];
-    public ObservableCollection<TransportProxyChoice> FailoverChoices { get; } = [];
-
-    private bool CanEnableAllFailoverProxies() => ProxyFailoverRows.Count > 0;
-
-    [RelayCommand(CanExecute = nameof(CanEnableAllFailoverProxies))]
-    private void EnableAllFailoverProxies()
+    public void ApplyProxyPlan(ProxyFailoverPlan? plan)
     {
-        var eligible = ProxyChoices.Where(choice => choice.IsSelectable).Select(choice => choice.Reference).ToHashSet();
-        foreach (var row in ProxyFailoverRows.Where(row => eligible.Contains(row.Reference)))
+        if (plan is not null && _proxyPlanEdits == 0 && !_draftProxyPlanChanged)
         {
-            row.Enabled = true;
+            SetProxyPlan(plan);
         }
     }
 
-    [RelayCommand]
-    private async Task OpenProxyFailoverAsync()
-    {
-        if (ShowProxyFailover)
+    public Task SetProxyListSelectionAsync(ProxyReference reference, bool selected, IReadOnlyList<ProxyReference> visibleOrder) =>
+        UpdateProxyPlanAsync(plan =>
         {
-            ShowProxyFailover = false;
-            return;
-        }
+            var order = plan.Order.Contains(reference) ? plan.Order : [.. plan.Order, reference];
+            var disabled = selected ? plan.Disabled.Where(item => item != reference).ToArray()
+                : plan.Disabled.Append(reference).Distinct().ToArray();
+            var manual = plan.Order.Contains(reference) ? plan.Manual : [.. plan.Manual, reference];
+            return PlanInListOrder(plan with { Order = order, Disabled = disabled, Manual = manual }, visibleOrder);
+        });
 
-        if (CanEditProxyFailover && await ReadProxyFailoverAsync(loadCatalog: true) is { } plan)
+    public Task SetProxyListOrderAsync(IReadOnlyList<ProxyReference> visibleOrder) => UpdateProxyPlanAsync(plan =>
+    {
+        var newReferences = visibleOrder.Except(plan.Order).ToArray();
+        return PlanInListOrder(plan with
         {
-            LoadProxyFailover(plan);
-            ShowProxyFailover = true;
-        }
+            Order = [.. plan.Order, .. newReferences],
+            Disabled = [.. plan.Disabled, .. newReferences],
+            Manual = [.. plan.Manual, .. newReferences],
+        }, visibleOrder);
+    });
+
+    private Task SetProxyUsageAsync(bool enabled) =>
+        UpdateProxyPlanAsync(plan => plan with { Enabled = enabled }, usageOnly: true);
+
+    private static ProxyFailoverPlan PlanInListOrder(ProxyFailoverPlan plan, IReadOnlyList<ProxyReference> visibleOrder)
+    {
+        var visible = visibleOrder.ToHashSet();
+        var ordered = new Queue<ProxyReference>(visibleOrder.Where(plan.Order.Contains));
+        var order = plan.Order.Select(reference => visible.Contains(reference) ? ordered.Dequeue() : reference).ToArray();
+        return plan with { Automatic = true, Enabled = plan.Enabled && order.Any(reference => !plan.Disabled.Contains(reference)), Order = order };
     }
 
-    [RelayCommand]
-    private async Task ApplyProxyFailoverAsync()
+    private ProxyFailoverPlan CurrentProxyPlan()
     {
-        var plan = new ProxyFailoverPlan(AutomaticProxy, AutomaticProxyEnabled,
-            [.. ProxyFailoverRows.Select(row => row.Reference)],
-            [.. ProxyFailoverRows.Where(row => !row.Enabled).Select(row => row.Reference)],
-            [.. ProxyFailoverRows.Where(row => row.Manual).Select(row => row.Reference)]);
-        if (await ReadProxyFailoverAsync(plan) is { } saved)
+        if (_proxyPlan is { } plan)
         {
-            LoadProxyFailover(saved);
-            ShowProxyFailover = false;
-        }
-    }
-
-    [RelayCommand]
-    private void AddFailoverProxy()
-    {
-        if (FailoverAddChoice is not { Reference: { } reference } choice)
-        {
-            return;
+            return plan;
         }
 
-        ProxyFailoverRows.Add(FailoverRow(reference, choice.Label, enabled: true, manual: true));
-        EnableAllFailoverProxiesCommand.NotifyCanExecuteChanged();
-        FailoverChoices.Remove(choice);
-        FailoverAddChoice = null;
-        AutomaticProxy = true;
-        AutomaticProxyEnabled = true;
+        return SelectedProxyChoice?.Reference is { } reference
+            ? new(true, SelectedProxyEnabled, [reference], [], [reference])
+            : new(true, false, [], [], []);
     }
 
-    private async Task<ProxyFailoverPlan?> ReadProxyFailoverAsync(ProxyFailoverPlan? plan = null, bool loadCatalog = false)
+    private Task UpdateProxyPlanAsync(Func<ProxyFailoverPlan, ProxyFailoverPlan> update, bool usageOnly = false)
+    {
+        if (ConfigName.Length == 0)
+        {
+            _draftProxyPlanChanged = true;
+            _draftProxyUsageChanged |= usageOnly;
+            SetProxyPlan(update(CurrentProxyPlan()));
+            MarkDirty();
+            return Task.CompletedTask;
+        }
+
+        _proxyPlanEdits++;
+        _proxyPlanSave = SaveProxyPlanAsync(_proxyPlanSave, update, usageOnly);
+        return _proxyPlanSave;
+    }
+
+    private async Task SaveProxyPlanAsync(Task pending, Func<ProxyFailoverPlan, ProxyFailoverPlan> update, bool usageOnly)
     {
         try
         {
-            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpProxyFailover,
-                plan is null ? [ConfigName] : [ConfigName, JsonSerializer.Serialize(plan, IpcJson.Options)]));
+            await pending;
+            var plan = update(CurrentProxyPlan());
+            var args = usageOnly ? new[] { ConfigName, plan.Enabled ? "on" : "off" }
+                : new[] { ConfigName, JsonSerializer.Serialize(plan, IpcJson.Options), "selection" };
+            if (await SendProxyPlanAsync(args) is { } saved)
+            {
+                SetProxyPlan(saved);
+            }
+        }
+        finally
+        {
+            _proxyPlanEdits--;
+        }
+    }
+
+    private async Task<bool> SaveDraftProxyPlanAsync()
+    {
+        if (!_draftProxyPlanChanged)
+        {
+            return true;
+        }
+
+        var draft = CurrentProxyPlan();
+        if (await SendProxyPlanAsync([ConfigName]) is not { } current)
+        {
+            return false;
+        }
+
+        var order = current.Order.Concat(draft.Order).Distinct().ToArray();
+        var disabled = current.Disabled.Except(draft.Order).Concat(draft.Disabled).ToArray();
+        var manual = current.Manual.Concat(draft.Manual.Except(current.Order)).ToArray();
+        var enabled = _draftProxyUsageChanged ? draft.Enabled : current.Enabled;
+        var updated = PlanInListOrder(current with { Enabled = enabled, Order = order, Disabled = disabled, Manual = manual }, draft.Order);
+        if (await SendProxyPlanAsync([ConfigName, JsonSerializer.Serialize(updated, IpcJson.Options)]) is not { } saved)
+        {
+            return false;
+        }
+
+        _draftProxyPlanChanged = false;
+        _draftProxyUsageChanged = false;
+        SetProxyPlan(saved);
+        return true;
+    }
+
+    private async Task<ProxyFailoverPlan?> SendProxyPlanAsync(IReadOnlyList<string> args)
+    {
+        try
+        {
+            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpProxyFailover, args));
             if (!ack.Ok)
             {
                 StatusMessage = TransportProxyWords.Fault(ack.Message);
                 return null;
             }
 
-            if (loadCatalog)
-            {
-                var catalog = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpListTransportProxies, []));
-                if (TransportProxyWords.Read<List<TransportProxySummary>>(catalog) is { } summaries)
-                {
-                    RefreshProxyCatalog(summaries);
-                }
-                else
-                {
-                    StatusMessage = TransportProxyWords.Fault(catalog.Message);
-                }
-            }
-
-            return JsonSerializer.Deserialize<ProxyFailoverPlan>(ack.Message, IpcJson.Options);
+            var saved = JsonSerializer.Deserialize<ProxyFailoverPlan>(ack.Message, IpcJson.Options);
+            StatusMessage = saved is null ? Loc.Instance.Get("Proxies_RequestFailed") : string.Empty;
+            return saved;
         }
         catch (Exception ex)
         {
@@ -120,92 +160,18 @@ internal sealed partial class ConfigTransportViewModel
         }
     }
 
-    private void LoadProxyFailover(ProxyFailoverPlan plan)
+    private void SetProxyPlan(ProxyFailoverPlan plan)
     {
-        _savedProxyAutomatic = plan.Automatic;
-        _savedAutomaticEnabled = plan.Enabled;
-        RefreshProxyDetails();
-        AutomaticProxy = plan.Automatic;
-        AutomaticProxyEnabled = plan.Enabled;
-        ProxyFailoverRows.Clear();
-        FailoverChoices.Clear();
-        FailoverAddChoice = null;
-
-        foreach (var reference in plan.Order)
-        {
-            var label = ProxyChoices.FirstOrDefault(one => one.Reference == reference)?.Label
-                ?? $"{Loc.Instance.Get("Proxies_Missing")} · {reference.Id} · {reference.Source}";
-            ProxyFailoverRows.Add(FailoverRow(reference, label, !plan.Disabled.Contains(reference), plan.Manual.Contains(reference)));
-        }
-        EnableAllFailoverProxiesCommand.NotifyCanExecuteChanged();
-
-        foreach (var choice in ProxyChoices.Where(choice => choice.Reference is not null && choice.IsSelectable
-                     && !plan.Order.Contains(choice.Reference)))
-        {
-            FailoverChoices.Add(choice);
-        }
-    }
-
-    private ProxyFailoverRow FailoverRow(ProxyReference reference, string label, bool enabled, bool manual) =>
-        new(reference, label, enabled, manual, MoveFailoverProxy, RemoveFailoverProxy);
-
-    private void MoveFailoverProxy(ProxyFailoverRow row, int offset)
-    {
-        var at = ProxyFailoverRows.IndexOf(row);
-        var to = at + offset;
-        if (at >= 0 && to >= 0 && to < ProxyFailoverRows.Count)
-        {
-            ProxyFailoverRows.Move(at, to);
-        }
-    }
-
-    private void RemoveFailoverProxy(ProxyFailoverRow row)
-    {
-        if (!row.Manual || !ProxyFailoverRows.Remove(row))
+        if (_proxyPlan is { } current && current.Automatic == plan.Automatic
+            && current.Enabled == plan.Enabled && current.Order.SequenceEqual(plan.Order)
+            && current.Disabled.SequenceEqual(plan.Disabled) && current.Manual.SequenceEqual(plan.Manual))
         {
             return;
         }
 
-        EnableAllFailoverProxiesCommand.NotifyCanExecuteChanged();
-        if (ProxyChoices.FirstOrDefault(choice => choice.Reference == row.Reference && choice.IsSelectable) is { } choice)
-        {
-            FailoverChoices.Add(choice);
-        }
+        _proxyPlan = plan;
+        OnPropertyChanged(nameof(ProxyListOrder));
+        OnPropertyChanged(nameof(SelectedProxyReferences));
+        RefreshProxyDetails();
     }
-}
-
-internal sealed partial class ProxyFailoverRow : ObservableObject
-{
-    private readonly Action<ProxyFailoverRow, int> _move;
-    private readonly Action<ProxyFailoverRow> _remove;
-
-    [ObservableProperty]
-    private bool _enabled;
-
-    public ProxyReference Reference { get; }
-    public string Label { get; }
-    public bool Manual { get; }
-
-    /// <summary>
-    /// ctor
-    /// </summary>
-    public ProxyFailoverRow(ProxyReference reference, string label, bool enabled, bool manual,
-        Action<ProxyFailoverRow, int> move, Action<ProxyFailoverRow> remove)
-    {
-        Reference = reference;
-        Label = label;
-        _enabled = enabled;
-        Manual = manual;
-        _move = move;
-        _remove = remove;
-    }
-
-    [RelayCommand]
-    private void MoveUp() => _move(this, -1);
-
-    [RelayCommand]
-    private void MoveDown() => _move(this, 1);
-
-    [RelayCommand]
-    private void Remove() => _remove(this);
 }

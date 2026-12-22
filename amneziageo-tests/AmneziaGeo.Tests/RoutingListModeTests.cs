@@ -26,8 +26,24 @@ public sealed class RoutingListModeTests
 
         Assert.Equal(0, routing.RoutingSettings!.VpnModeIndex);
         Assert.Equal(["Apps", "Closed", "Manual", "External"], Rows(routing));
-        Assert.Equal("Apps", routing.SelectedTemplate?.Preset?.Key);
+        Assert.Equal("Closed", routing.SelectedTemplate?.Preset?.Key);
         Assert.False(routing.ShowPresetRegion);
+    }
+
+    [Theory]
+    [InlineData(true, "Apps")]
+    [InlineData(false, "Closed")]
+    public void DefaultPresetDependsOnPlatform(bool android, string expected)
+    {
+        var routing = Routing();
+        routing.BeginAddListCommand.Execute(null);
+
+        var selected = RoutingPresets.DefaultFor(routing.Templates, android);
+        Assert.Equal(expected, selected?.Preset?.Key);
+
+        routing.RoutingSettings!.VpnModeIndex = 1;
+        var full = RoutingPresets.DefaultFor(routing.Templates, android);
+        Assert.Equal("AllButLocal", full?.Preset?.Key);
     }
 
     [Fact]
@@ -260,6 +276,18 @@ public sealed class RoutingListModeTests
 
         Assert.False(editor.CanAddApps);
         Assert.True(editor.IsAddressMethod);
+        var hint = editor.AppBucketsHint;
+        var direct = editor.DirectTabText;
+        var block = editor.BlockTabText;
+        Assert.Contains(direct, hint, StringComparison.Ordinal);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(block, hint, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(block, hint, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -275,27 +303,35 @@ public sealed class RoutingListModeTests
         Assert.True(editor.IsAppMethod);
     }
 
-    [Fact]
-    public void TheBucketsOfAFullListThatTakeNoApplications_NameTheDirectOne()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BlockAcceptsWindowsApplicationsInBothModes(bool full)
     {
-        var editor = new RoutingListEditorViewModel(new Silent());
-
-        editor.GlobalProxyActive = true;
+        var connection = new Silent();
+        var editor = new RoutingListEditorViewModel(connection);
+        editor.GlobalProxyActive = full;
+        editor.AddMethodIndex = 1;
         editor.RoleIndex = 2;
 
-        Assert.False(editor.CanAddApps);
-        Assert.Equal(Loc.Instance.Get("Main_AppOnlyDirectHint"), editor.AppBucketsHint);
+        var supported = OperatingSystem.IsWindows();
+        Assert.True(editor.IsBlockRole);
+        Assert.Equal(supported, editor.CanAddApps);
+        Assert.Equal(supported, editor.IsAppMethod);
     }
 
     [Fact]
-    public void TheDirectBucketOfAListThatTunnelsWhatItNames_TakesApplicationsOnThePhoneAlone()
+    public void SplitRoutingAcceptsDirectApplicationsOnWindowsAndAndroid()
     {
-        var editor = new RoutingListEditorViewModel(new Silent());
-
+        var connection = new Silent();
+        var editor = new RoutingListEditorViewModel(connection);
+        editor.AddMethodIndex = 1;
         editor.RoleIndex = 1;
 
+        var supported = OperatingSystem.IsWindows() || OperatingSystem.IsAndroid();
         Assert.True(editor.IsDirectRole);
-        Assert.Equal(OperatingSystem.IsAndroid(), editor.CanAddApps);
+        Assert.Equal(supported, editor.CanAddApps);
+        Assert.Equal(supported, editor.IsAppMethod);
     }
 
     [Fact]

@@ -33,11 +33,11 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
     }
     public IRelayCommand ToggleSelectedCommand { get; }
     public bool SelectionEnabled => _selectable || IsSelected;
-    public void ApplySelection(ProxyReference? reference, bool enabled, bool selectable)
+    public void ApplySelection(bool selected, bool selectable)
     {
         _updatingSelection = true;
         _selectable = selectable;
-        IsSelected = enabled && reference == Reference;
+        IsSelected = selected;
         _updatingSelection = false;
         OnPropertyChanged(nameof(SelectionEnabled));
         ToggleSelectedCommand.NotifyCanExecuteChanged();

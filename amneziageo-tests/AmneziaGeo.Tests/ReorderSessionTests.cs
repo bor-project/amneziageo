@@ -92,6 +92,25 @@ public sealed class ReorderSessionTests
     }
 
     [Fact]
+    public void Switching_cards_restores_the_first_preview_and_moves_the_second()
+    {
+        var rows = MakeRows();
+        var before = rows.ToArray();
+        var saves = 0;
+        var session = new ReorderSession<object>();
+        session.Begin(rows, before[0], () => Assert.Fail("Unexpected save"));
+        session.Move(1, 1);
+
+        session.Begin(rows, before[1], () => saves++);
+        Assert.Same(before[1], session.Row);
+        Assert.Equal(before, rows);
+        Assert.Equal(2, session.Move(1, 1));
+        Assert.Equal(2, session.Commit());
+        Assert.Equal(new[] { before[0], before[2], before[1], before[3] }, rows);
+        Assert.Equal(1, saves);
+    }
+
+    [Fact]
     public void Authoritative_refresh_ends_preview_without_saving()
     {
         var rows = MakeRows();

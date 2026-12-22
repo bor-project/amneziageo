@@ -1,7 +1,8 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ti="using:Avalonia.Input.TextInput"
-        xmlns:svc="using:AmneziaGeo.Ui.Services">
+        xmlns:svc="using:AmneziaGeo.Ui.Services"
+        xmlns:controls="using:AmneziaGeo.Ui.Controls">
 
   <!-- Shared control styles. No hover effect app-wide; feedback is press opacity only. -->
     <FluentTheme />
@@ -313,7 +314,7 @@
 
     <!-- Шестерёнка карточки: один размер во всяком каталоге. -->
     <Style Selector="Button.cardgear">
-      <Setter Property="Width" Value="34" />
+      <Setter Property="Width" Value="{x:Static controls:ReorderBar.ButtonWidth}" />
       <Setter Property="Padding" Value="7" />
     </Style>
 
@@ -429,29 +430,36 @@
       </Setter>
     </Style>
 
-    <!-- Применение списка: тумблер на месте кнопки подключения, выбор остаётся одиночным. -->
+    <!-- Общие цвета и размеры тумблеров настроек и карточек. -->
     <Style Selector="Border.cardswitch">
       <Setter Property="Width" Value="40" />
       <Setter Property="Height" Value="20" />
       <Setter Property="CornerRadius" Value="10" />
       <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="BorderBrush" Value="{DynamicResource AgAccentBrush}" />
-      <Setter Property="Background" Value="{DynamicResource AgPanel2Brush}" />
       <Setter Property="Padding" Value="3,0" />
     </Style>
-    <Style Selector="Border.cardswitch.on">
+    <Style Selector="Border.cardswitch, ToggleSwitch:unchecked /template/ Border#OuterBorder, ToggleSwitch:checked /template/ Border#OuterBorder">
+      <Setter Property="BorderBrush" Value="{DynamicResource AgAccentBrush}" />
+      <Setter Property="Background" Value="{DynamicResource AgPanel2Brush}" />
+    </Style>
+    <Style Selector="Border.cardswitch.on, ToggleSwitch:checked /template/ Border#SwitchKnobBounds, ToggleSwitch:unchecked /template/ Border#SwitchKnobBounds">
       <Setter Property="Background" Value="{DynamicResource AgAccentBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AgAccentBrush}" />
       <Setter Property="BoxShadow" Value="0 0 11 0 #802A6FDB" />
     </Style>
-    <Style Selector="Border.cardswitch > Ellipse">
+    <Style Selector="Border.cardswitch > Ellipse, ToggleSwitch:unchecked /template/ Ellipse, ToggleSwitch:checked /template/ Ellipse">
       <Setter Property="Width" Value="12" />
       <Setter Property="Height" Value="12" />
       <Setter Property="Fill" Value="{DynamicResource AgAccentBrush}" />
+    </Style>
+    <Style Selector="Border.cardswitch > Ellipse">
       <Setter Property="HorizontalAlignment" Value="Left" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
-    <Style Selector="Border.cardswitch.on > Ellipse">
+    <Style Selector="Border.cardswitch.on > Ellipse, ToggleSwitch:checked /template/ Ellipse#SwitchKnobOn, ToggleSwitch:unchecked /template/ Ellipse#SwitchKnobOn">
       <Setter Property="Fill" Value="White" />
+    </Style>
+    <Style Selector="Border.cardswitch.on > Ellipse">
       <Setter Property="HorizontalAlignment" Value="Right" />
     </Style>
 
@@ -858,23 +866,6 @@
       <Setter Property="MinWidth" Value="0" />
     </Style>
 
-    <!-- Keep enabled switches vivid in normal and pointer-over states. The checked track uses the accent
-         with a white knob; the unchecked track keeps its meaning through an accent outline and knob. A press
-         changes only opacity, mirroring accent buttons instead of swapping in Fluent's pressed palette. -->
-    <Style Selector="ToggleSwitch /template/ Border#OuterBorder, ToggleSwitch:pointerover /template/ Border#OuterBorder, ToggleSwitch:pressed /template/ Border#OuterBorder">
-      <Setter Property="Background" Value="{DynamicResource AgPanelBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource AgAccentBrush}" />
-    </Style>
-    <Style Selector="ToggleSwitch /template/ Ellipse#SwitchKnobOff, ToggleSwitch:pointerover /template/ Ellipse#SwitchKnobOff, ToggleSwitch:pressed /template/ Ellipse#SwitchKnobOff">
-      <Setter Property="Fill" Value="{DynamicResource AgAccentBrush}" />
-    </Style>
-    <Style Selector="ToggleSwitch /template/ Border#SwitchKnobBounds, ToggleSwitch:pointerover /template/ Border#SwitchKnobBounds, ToggleSwitch:pressed /template/ Border#SwitchKnobBounds">
-      <Setter Property="Background" Value="{DynamicResource AgAccentBrush}" />
-      <Setter Property="BorderBrush" Value="{DynamicResource AgAccentBrush}" />
-    </Style>
-    <Style Selector="ToggleSwitch /template/ Ellipse#SwitchKnobOn, ToggleSwitch:pointerover /template/ Ellipse#SwitchKnobOn, ToggleSwitch:pressed /template/ Ellipse#SwitchKnobOn">
-      <Setter Property="Fill" Value="White" />
-    </Style>
     <Style Selector="ToggleSwitch:pressed">
       <Setter Property="Opacity" Value="0.72" />
     </Style>

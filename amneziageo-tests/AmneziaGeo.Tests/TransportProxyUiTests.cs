@@ -819,61 +819,76 @@ public sealed class TransportProxyUiTests
     }
 
     [Fact]
-    public async Task BulkEnableSavesTheEligibleMixedTransportQueueInItsExistingOrder()
+    public async Task PickerSavesIndependentSelectionsInTheDisplayedOrder()
     {
-        var missing = First with { Id = "missing" };
-        var unrelated = First with { Id = "unrelated" };
+        var unavailable = First with { Id = "missing" };
         var agent = new Agent
         {
-            Failover = new ProxyFailoverPlan(true, false, [Second, missing, First], [Second, missing, First], []),
-            Summaries = [Summary(First), Summary(Second) with { Transport = "http" },
-                Summary(missing) with { Missing = true }, Summary(unrelated)],
+            Summaries = [Summary(First), Summary(Second) with { Transport = "http" }],
+            Failover = new ProxyFailoverPlan(true, false, [unavailable], [unavailable], []),
         };
-        var context = Settings(agent);
-
-        await context.OpenProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
-        Assert.True(context.EnableAllFailoverProxiesCommand.CanExecute(null));
-        context.EnableAllFailoverProxiesCommand.Execute(null);
-        Assert.Equal([Second, missing, First], context.ProxyFailoverRows.Select(row => row.Reference));
-        Assert.Equal([true, false, true], context.ProxyFailoverRows.Select(row => row.Enabled));
-        Assert.False(context.AutomaticProxyEnabled);
-        await context.ApplyProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
-
-        Assert.Equal([Second, missing, First], agent.Failover!.Order);
-        Assert.Equal([missing], agent.Failover.Disabled);
-        Assert.False(agent.Failover.Enabled);
-        var reopened = Settings(agent);
-        await reopened.OpenProxyFailoverCommand.ExecuteAsync(null).ConfigureAwait(false);
-        Assert.Equal([true, false, true], reopened.ProxyFailoverRows.Select(row => row.Enabled));
-    }
-
-    [Fact]
-    public async Task PickerTogglesAreExclusiveAndSaveWithoutLeavingTheList()
-    {
-        var agent = new Agent { Summaries = [Summary(First), Summary(Second)] };
         var shell = new MainWindowViewModel(agent, new UiPreferences(persist: false));
         var context = Settings(agent);
-        context.ApplyProxyCatalog(agent.Summaries, null, true);
-        shell.Proxies.OpenForConfiguration(context);
-        shell.Proxies.Items[0].IsSelected = true;
-        await context.SaveProxySelectionAsync().ConfigureAwait(false);
-        Assert.Null(shell.Proxies.Editor);
-        Assert.True(shell.Proxies.Items[0].IsSelected);
-        Assert.False(context.SelectedProxyEnabled);
-        Assert.True(context.CanEnableSelectedProxy);
-        shell.Proxies.Items[1].IsSelected = true;
-        await context.SaveProxySelectionAsync().ConfigureAwait(false);
-        Assert.False(shell.Proxies.Items[0].IsSelected);
-        Assert.True(shell.Proxies.Items[1].IsSelected);
-        Assert.Equal(Second, context.SelectedProxyChoice!.Reference);
-        shell.Proxies.Items[1].IsSelected = false;
-        await context.SaveProxySelectionAsync().ConfigureAwait(false);
-        Assert.False(context.SelectedProxyEnabled);
-        Assert.Null(context.SelectedProxyChoice?.Reference);
+        context.ApplyProxyPlan(agent.Failover);
         Assert.False(context.CanEnableSelectedProxy);
-        Assert.Equal(3, agent.Commands.Count(one => one.Op == IpcContract.OpSelectTransportProxy));
-        Assert.DoesNotContain(agent.Commands, one => one.Op == IpcContract.OpSetWebSocket);
-        Assert.False(context.IsDirty);
+        shell.Proxies.OpenForConfiguration(context);
+
+        var first = shell.Proxies.Items.Single(row => row.Reference == First);
+        var second = shell.Proxies.Items.Single(row => row.Reference == Second);
+        await shell.Proxies.SetProxySelectedAsync(second, true).ConfigureAwait(false);
+        await shell.Proxies.SetProxySelectedAsync(first, true).ConfigureAwait(false);
+        Assert.True(first.IsSelected);
+        Assert.True(second.IsSelected);
+        Assert.Equal([First, Second], context.SelectedProxyReferences);
+        Assert.True(context.CanEnableSelectedProxy);
+        Assert.False(context.SelectedProxyEnabled);
+        Assert.False(agent.Failover!.Enabled);
+        Assert.Equal([unavailable, First, Second], agent.Failover.Order);
+        Assert.Null(shell.Proxies.Editor);
+
+        shell.Proxies.Items.Move(1, 0);
+        await shell.Proxies.ApplyOrderCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.Equal([Second, First], context.SelectedProxyReferences);
+        Assert.Equal([Second, First], shell.Proxies.Items.Select(row => row.Reference));
+
+        var reopened = Settings(agent);
+        reopened.ApplyProxyPlan(agent.Failover);
+        shell.Proxies.OpenForConfiguration(reopened);
+        Assert.Equal([Second, First], shell.Proxies.Items.Select(row => row.Reference));
+        Assert.All(shell.Proxies.Items, row => Assert.True(row.IsSelected));
+        Assert.False(reopened.SelectedProxyEnabled);
+        Assert.True(reopened.CanEnableSelectedProxy);
+
+        await shell.Proxies.SetProxySelectedAsync(shell.Proxies.Items[0], false).ConfigureAwait(false);
+        Assert.Equal([First], reopened.SelectedProxyReferences);
+        await shell.Proxies.SetProxySelectedAsync(shell.Proxies.Items.Single(row => row.Reference == First), false).ConfigureAwait(false);
+        Assert.Empty(reopened.SelectedProxyReferences);
+        Assert.False(reopened.CanEnableSelectedProxy);
+        Assert.False(agent.Failover!.Enabled);
+        Assert.Contains(unavailable, agent.Failover.Disabled);
+        Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpSelectTransportProxy or IpcContract.OpSetWebSocket);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DraftProxySelectionsPreserveOtherCandidatesAndUsageFromTheImport(bool useProxies)
+    {
+        var imported = First with { Id = "imported" };
+        var agent = new Agent { Failover = new ProxyFailoverPlan(true, useProxies, [imported], [], []) };
+        var context = new ConfigTransportViewModel(agent, string.Empty, false, 1420, false);
+        await context.SetProxyListSelectionAsync(Second, true, [First, Second]).ConfigureAwait(false);
+        await context.SetProxyListSelectionAsync(First, true, [First, Second]).ConfigureAwait(false);
+        Assert.True(context.IsDirty);
+        Assert.Empty(agent.Commands);
+
+        context.Retarget("vpn");
+        Assert.True(await context.CommitAsync().ConfigureAwait(false));
+
+        Assert.Equal([imported, First, Second], agent.Failover!.Order);
+        Assert.Equal([Second, First], agent.Failover.Manual);
+        Assert.Empty(agent.Failover.Disabled);
+        Assert.Equal(useProxies, agent.Failover.Enabled);
     }
 
     [Fact]
@@ -1057,10 +1072,11 @@ public sealed class TransportProxyUiTests
         var context = Settings(agent);
         context.ApplyProxyCatalog(agent.Summaries, null, true, false);
         shell.Proxies.OpenForConfiguration(context);
-        shell.Proxies.Items[0].IsSelected = true;
-        await context.SaveProxySelectionAsync().ConfigureAwait(false);
+        var row = Assert.Single(shell.Proxies.Items);
+        await shell.Proxies.SetProxySelectedAsync(row, true).ConfigureAwait(false);
         Assert.NotEmpty(shell.Proxies.CatalogueError);
-        Assert.True(context.IsDirty);
+        Assert.False(row.IsSelected);
+        Assert.Empty(context.SelectedProxyReferences);
     }
 
     [Fact]
@@ -1109,6 +1125,53 @@ public sealed class TransportProxyUiTests
         Assert.False(context.SelectedProxyEnabled);
         Assert.False(card.CanToggleProxy);
         Assert.False(card.ProxyEnabled);
+    }
+
+    [Fact]
+    public async Task CardAndDetailControlTheSameSelectedQueue()
+    {
+        var plan = new ProxyFailoverPlan(true, false, [Second, First], [], []);
+        var agent = new Agent { Failover = plan, Summaries = [Summary(First), Summary(Second)] };
+        var host = new MainWindowViewModel(agent, new UiPreferences(persist: false));
+        var entry = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Disconnected, [],
+            TransportProxy: Second, TransportProxyEnabled: false, TransportProxyAutomatic: true, TransportProxyPlan: plan);
+        void ApplyPlan()
+        {
+            var updated = entry with { TransportProxyEnabled = agent.Failover!.Enabled, TransportProxyPlan = agent.Failover };
+            host.Config.Apply(new StatusSnapshot("1", null, [updated], [], TransportProxies: agent.Summaries));
+        }
+
+        ApplyPlan();
+        host.Config.OpenConfig = "vpn";
+        var detail = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        var card = Assert.Single(host.Config.Configs);
+        Assert.True(card.CanToggleProxy);
+        Assert.True(detail.CanEnableSelectedProxy);
+        Assert.False(card.ProxyEnabled);
+        Assert.False(detail.SelectedProxyEnabled);
+        Assert.Equal([Second, First], detail.SelectedProxyReferences);
+
+        await card.ToggleProxyCommand.ExecuteAsync(null).ConfigureAwait(false);
+        ApplyPlan();
+        Assert.True(card.ProxyEnabled);
+        Assert.True(detail.SelectedProxyEnabled);
+        Assert.Equal([Second, First], agent.Failover!.Order);
+        Assert.Empty(agent.Failover.Disabled);
+
+        await detail.ToggleSelectedProxyCommand.ExecuteAsync(null).ConfigureAwait(false);
+        ApplyPlan();
+        Assert.False(card.ProxyEnabled);
+        Assert.False(detail.SelectedProxyEnabled);
+        Assert.True(card.CanToggleProxy);
+        Assert.Equal([Second, First], detail.SelectedProxyReferences);
+
+        agent.Failover = plan with { Disabled = plan.Order };
+        ApplyPlan();
+        Assert.False(card.CanToggleProxy);
+        Assert.False(detail.CanEnableSelectedProxy);
+        Assert.False(card.ProxyEnabled);
+        Assert.False(detail.SelectedProxyEnabled);
+        Assert.DoesNotContain(agent.Commands, one => one.Op == IpcContract.OpSelectTransportProxy);
     }
 
     [Theory]
@@ -1260,7 +1323,22 @@ public sealed class TransportProxyUiTests
                 case IpcContract.OpProxyFailover:
                     if (command.Args.Count > 1)
                     {
-                        Failover = JsonSerializer.Deserialize<ProxyFailoverPlan>(command.Args[1], IpcJson.Options);
+                        if (RejectSelection)
+                        {
+                            return Task.FromResult(new IpcAck(false, "proxy-target-denied"));
+                        }
+
+                        if (command.Args[1] is "on" or "off")
+                        {
+                            Failover = Failover! with { Enabled = command.Args[1] == "on"
+                                && Failover.Order.Any(reference => !Failover.Disabled.Contains(reference)) };
+                        }
+                        else
+                        {
+                            var updated = JsonSerializer.Deserialize<ProxyFailoverPlan>(command.Args[1], IpcJson.Options)!;
+                            var enabled = command.Args.Count == 3 ? Failover?.Enabled ?? false : updated.Enabled;
+                            Failover = updated with { Enabled = enabled && updated.Order.Any(reference => !updated.Disabled.Contains(reference)) };
+                        }
                     }
 
                     return Task.FromResult(Reply(Failover));

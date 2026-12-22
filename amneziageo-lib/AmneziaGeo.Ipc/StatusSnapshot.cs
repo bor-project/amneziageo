@@ -243,4 +243,10 @@ public sealed record StatusSnapshot(
     /// The SHA-256 of the certificate the server of the setup answers under, empty where the machine proves it.
     /// </summary>
     string UpdateSetupPin = "",
-    IReadOnlyList<AmneziaGeo.Decl.TransportProxySummary>? TransportProxies = null);
+    IReadOnlyList<AmneziaGeo.Decl.TransportProxySummary>? TransportProxies = null,
+    bool TestUpdateAvailable = false,
+    string TestUpdateUrl = "",
+    string? DnsFailureReason = null,
+    string? DnsConflictProcess = null,
+    DialPathIssue RetryPathIssue = DialPathIssue.None,
+    string? RetryPathTarget = null);

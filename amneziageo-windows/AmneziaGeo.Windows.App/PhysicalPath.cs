@@ -25,7 +25,9 @@ internal static class PhysicalPath
     /// Индекс физического интерфейса, которым машина выходит наружу; null, когда такого нет. Берётся первый
     /// поднятый нетуннельный адаптер со шлюзом, тот же, с которого берётся шлюз для ближней ноги проверки.
     /// </summary>
-    public static uint? InterfaceIndex()
+    public static uint? InterfaceIndex() => InterfaceIndex(AddressFamily.InterNetwork);
+
+    private static uint? InterfaceIndex(AddressFamily family)
     {
         try
         {
@@ -39,12 +41,17 @@ internal static class PhysicalPath
                 }
 
                 var properties = adapter.GetIPProperties();
-                if (!HasGateway(properties))
+                if (!HasGateway(properties, family))
                 {
                     continue;
                 }
 
-                return (uint)properties.GetIPv4Properties().Index;
+                var index = family == AddressFamily.InterNetworkV6
+                    ? properties.GetIPv6Properties()?.Index : properties.GetIPv4Properties()?.Index;
+                if (index is > 0)
+                {
+                    return (uint)index.Value;
+                }
             }
         }
         catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or InvalidOperationException)
@@ -110,11 +117,21 @@ internal static class PhysicalPath
         return socket => Apply(socket, index);
     }
 
-    private static bool HasGateway(IPInterfaceProperties properties)
+    public static Func<Socket, bool>? RetryBypass()
+    {
+        var ipv4 = InterfaceIndex(AddressFamily.InterNetwork);
+        var ipv6 = InterfaceIndex(AddressFamily.InterNetworkV6);
+        return ipv4.HasValue || ipv6.HasValue
+            ? socket => (socket.AddressFamily == AddressFamily.InterNetworkV6 ? ipv6 : ipv4) is { } index && Apply(socket, index)
+            : null;
+    }
+
+    private static bool HasGateway(IPInterfaceProperties properties, AddressFamily family)
     {
         foreach (var gateway in properties.GatewayAddresses)
         {
-            if (gateway.Address is { AddressFamily: AddressFamily.InterNetwork } address && !address.Equals(IPAddress.Any))
+            if (gateway.Address is { } address && address.AddressFamily == family
+                && !address.Equals(IPAddress.Any) && !address.Equals(IPAddress.IPv6Any))
             {
                 return true;
             }

@@ -36,10 +36,10 @@ public sealed partial class SubscriptionRefresher
     /// <summary>
     /// Applies changes to installed configurations.
     /// </summary>
-    public Task<SubscriptionResult> AutoRefreshAsync(string name, DateTimeOffset started, CancellationToken ct) =>
-        LockedAsync(() => AutoRefreshCoreAsync(name, started, ct), ct);
+    public Task<SubscriptionResult> AutoRefreshAsync(string name, DateTimeOffset started, CancellationToken ct, string? onlyConfig = null) =>
+        LockedAsync(() => AutoRefreshCoreAsync(name, started, ct, onlyConfig), ct);
 
-    private async Task<SubscriptionResult> AutoRefreshCoreAsync(string name, DateTimeOffset started, CancellationToken ct)
+    private async Task<SubscriptionResult> AutoRefreshCoreAsync(string name, DateTimeOffset started, CancellationToken ct, string? onlyConfig)
     {
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == name);
         if (subscription is null || subscription.Fault.Length > 0)
@@ -53,7 +53,8 @@ public sealed partial class SubscriptionRefresher
             var members = (await store.ListSubscriptionMembersAsync(name, ct).ConfigureAwait(false))
                 .Where(one => one.Present).ToArray();
             var names = await library.NamesAsync(ct).ConfigureAwait(false);
-            var texts = await TextsAsync(members, names, ct).ConfigureAwait(false);
+            var selected = onlyConfig is null ? members : members.Where(one => one.ConfigName == onlyConfig).ToArray();
+            var texts = await TextsAsync(selected, names, ct).ConfigureAwait(false);
             if (texts.Count == 0)
             {
                 return new(0, 0, 0, []);
@@ -82,12 +83,13 @@ public sealed partial class SubscriptionRefresher
                 {
                     CheckedAt = DateTimeOffset.UtcNow,
                     LastError = string.Empty,
-                    Revision = subscription.Offered.Length > 0 ? subscription.Offered : subscription.Revision,
+                    Revision = (onlyConfig is null || members.Length == 1) && subscription.Offered.Length > 0
+                        ? subscription.Offered : subscription.Revision,
                 }, ct).ConfigureAwait(false);
                 return new(0, 0, 0, []);
             }
 
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             if (fetched.Configs.Count == 0)
             {
                 throw new InvalidOperationException("the subscription holds no nodes");
@@ -123,6 +125,7 @@ public sealed partial class SubscriptionRefresher
                 {
                     await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
                     rewritten.Add(config);
+                    await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
                 }
 
                 await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
@@ -133,7 +136,7 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-            await CheckedAsync(subscription, fetched, changes.Length == texts.Count, ct).ConfigureAwait(false);
+            await CheckedAsync(subscription, fetched, (onlyConfig is null || members.Length == 1) && changes.Length == texts.Count, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && rewritten.Count > 0)
@@ -144,7 +147,13 @@ public sealed partial class SubscriptionRefresher
             && ex is HttpRequestException or OperationCanceledException or TimeoutException or UriFormatException
                 or InvalidOperationException or WgConfigFormatException or IOException)
         {
-            var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex);
+            if (rewritten.Count == 0 && Offline(ex)
+                && await PublicAsync(subscription, ct, onlyConfig).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
+            var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex, subscription.Url);
             await CheckFailedAsync(name, reason, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten, reason);
         }
@@ -152,7 +161,16 @@ public sealed partial class SubscriptionRefresher
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
-        var specific = (await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false)).Subscription()?.ConfigurationRevision;
+        var (kept, linkedTargetChanged) = ConfigServices.Target(text) is { } target
+            ? await ServerOfferStore.ReadBindingAsync(store, config, target, ct).ConfigureAwait(false)
+            : default;
+        if (linkedTargetChanged || kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)
+            && kept.Offer.Features.ContainsKey(LinkedNodes.Access))
+        {
+            return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
+        }
+
+        var specific = kept?.Offer.Subscription()?.ConfigurationRevision;
         var pending = await ConfigurationUpdates.ReadAsync(store, config, ct).ConfigureAwait(false);
         var current = ConfigurationRevision.Of(text ?? string.Empty);
         if (specific is { Length: 64 })
@@ -172,10 +190,10 @@ public sealed partial class SubscriptionRefresher
         {
             return new(0, 0, 0, []);
         }
-        return await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
+        return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
     }
 
-    private async Task<SubscriptionResult> CheckCoreAsync(Subscription subscription, CancellationToken ct)
+    private async Task<SubscriptionResult> CheckCoreAsync(Subscription subscription, CancellationToken ct, string? onlyConfig = null)
     {
         if (subscription.Fault.Length > 0)
         {
@@ -183,7 +201,7 @@ public sealed partial class SubscriptionRefresher
         }
         try
         {
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             var result = await ReconcileAsync(subscription, fetched, ct).ConfigureAwait(false);
             if (!result.Ok)
             {
@@ -193,7 +211,12 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
-            var reason = Reason(ex);
+            if (Offline(ex) && await PublicAsync(subscription, ct, onlyConfig, preview: true).ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
+            var reason = Reason(ex, subscription.Url);
             await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
             return new(0, 0, 0, [], reason);
         }
@@ -236,7 +259,7 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
-            return new(0, 0, dropped.Count, [], Reason(ex)) { Dropped = dropped };
+            return new(0, 0, dropped.Count, [], ex.Message) { Dropped = dropped };
         }
     }
 
@@ -276,9 +299,9 @@ public sealed partial class SubscriptionRefresher
             if (current is null || ConfigurationRevision.Of(current) != pending.BaseRevision)
             {
                 var checkedUpdate = await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
-                return checkedUpdate with { Error = "configuration-update-stale" };
+                return checkedUpdate.Ok ? checkedUpdate with { Error = "configuration-update-stale" } : checkedUpdate;
             }
-            var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
             var names = await library.NamesAsync(ct).ConfigureAwait(false);
             var texts = await TextsAsync(members, names, ct).ConfigureAwait(false);
@@ -296,6 +319,7 @@ public sealed partial class SubscriptionRefresher
                 return checkedUpdate with { Error = "configuration-update-stale" };
             }
             await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
+            await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
             await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
             if (change.PreviousRemark.Length > 0 && change.PreviousRemark != change.Remark)
             {
@@ -317,7 +341,15 @@ public sealed partial class SubscriptionRefresher
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
-            return new(0, 0, 0, [], Reason(ex));
+            if (Offline(ex) && await PublicAsync(subscription, ct, config, expectedRevision: revision, expectedBase: expectedBase)
+                .ConfigureAwait(false) is { } fallback)
+            {
+                return fallback;
+            }
+
+            var reason = Reason(ex, subscription.Url);
+            await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
+            return new(0, 0, 0, [], reason);
         }
     }
     private async Task CheckedAsync(Subscription subscription, SubscriptionSnapshot fetched, bool synchronized, CancellationToken ct)

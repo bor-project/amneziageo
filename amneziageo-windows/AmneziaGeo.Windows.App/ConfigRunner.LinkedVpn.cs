@@ -1,0 +1,192 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
+using Microsoft.Extensions.Logging;
+
+namespace AmneziaGeo.Windows.App;
+
+internal sealed partial class ConfigRunner
+{
+    private CancellationTokenSource? _lossRun;
+    private LinkedVpnNode? _dialNode;
+    private RuntimeSnapshotPipe.VpnPeer? _linkedPeer;
+    private string? _failedNode;
+    private WindowsFirewall? _handoff;
+
+    private void EndHandoff()
+    {
+        _handoff?.Dispose();
+        _handoff = null;
+    }
+
+    private async Task<LinkedVpnNode[]> VpnNodesAsync(string name, CancellationToken ct)
+    {
+        if (roster is Fleet.FleetControl)
+        {
+            return [];
+        }
+
+        var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
+        return await LinkedVpn.DialNodesAsync(store, name, text, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> HasAlternativeAsync(string name, CancellationToken ct)
+    {
+        var current = _linkedPeer?.Id ?? LinkedVpn.Original;
+        var nodes = await VpnNodesAsync(name, ct).ConfigureAwait(false);
+        return nodes.Any(node => node.Id != current);
+    }
+
+    private async Task<ConnectOutcome> TryVpnNodesAsync(string name, LinkedVpnNode[] nodes, IStateStore cacheStore,
+        long generation, CancellationToken ct)
+    {
+        var attempt = await LinkedVpnDial.RunAsync(nodes, async (node, token) =>
+        {
+            if (serviceManager.QueryState(name) is not ("STOPPED" or "ABSENT"))
+            {
+                Halt(name);
+                if (serviceManager.QueryState(name) is not ("STOPPED" or "ABSENT"))
+                {
+                    return DialOutcome.Failed(ConnectFailureReason.ServiceLaunchFailed, "The previous VPN service is still running.");
+                }
+            }
+
+            token.ThrowIfCancellationRequested();
+
+            _dialNode = node.Original ? null : node;
+            try
+            {
+                var outcome = node.Original
+                    ? await TryOriginalAsync(name, cacheStore, generation, token).ConfigureAwait(false)
+                    : await TryLinkedAsync(name, node, cacheStore, generation, token).ConfigureAwait(false);
+                if (outcome.Ok)
+                {
+                    return DialOutcome.Raised;
+                }
+
+                logger.LogInformation("{Config}: VPN node {Host}:{Port} did not connect ({Reason})",
+                    name, node.Host, node.Port, outcome.Reason);
+                return DialOutcome.Failed(outcome.Reason, outcome.Detail);
+            }
+            catch (Exception ex) when (node.Original && ex is TransportProxyFault or InvalidDataException or JsonException)
+            {
+                logger.LogWarning(ex, "{Config}: the transport proxy was rejected", name);
+                return DialOutcome.Failed(ConnectFailureReason.TransportRejected);
+            }
+            finally
+            {
+                _dialNode = null;
+                if (!node.Original)
+                {
+                    await cacheStore.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name), CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+        }, ct, _failedNode).ConfigureAwait(false);
+
+        return new ConnectOutcome(attempt.Up, attempt.Reason, attempt.Detail);
+    }
+
+    private async Task<ConnectOutcome> TryOriginalAsync(string name, IStateStore cacheStore, long generation, CancellationToken ct)
+    {
+        var proxies = await TransportProxyCatalog.For(cacheStore).FailoverAsync(name, ct).ConfigureAwait(false);
+        if (proxies is not null)
+        {
+            return await TryProxyCandidatesAsync(name, proxies, ct).ConfigureAwait(false);
+        }
+
+        var target = await ServerAddressAsync(name, ct).ConfigureAwait(false);
+        return await TryAddressesAsync(name, target, cacheStore, generation, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ConnectOutcome> TryLinkedAsync(string name, LinkedVpnNode node, IStateStore cacheStore,
+        long generation, CancellationToken ct)
+    {
+        var addresses = TunnelEndpoint.Ordered(await ResolveDialAsync(node.Host, ct).ConfigureAwait(false));
+        if (addresses.Count == 0)
+        {
+            return new ConnectOutcome(false, ConnectFailureReason.UnderlayUnreachable, string.Empty);
+        }
+
+        var target = new NetworkTarget(node.Host, addresses, false);
+        return await TryAddressesAsync(name, target, cacheStore, generation, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> AcceptVpnPeerAsync(string name, CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, logger, ct).ConfigureAwait(false);
+            if (peer is not null)
+            {
+                if (!Matches(peer, _dialNode))
+                {
+                    return false;
+                }
+
+                if (_handoff is null || peer.Guarded)
+                {
+                    _linkedPeer = _dialNode is null ? null : peer;
+                    return true;
+                }
+            }
+
+            await Task.Delay(_statusPoll, ct).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    internal static bool Matches(RuntimeSnapshotPipe.VpnPeer peer, LinkedVpnNode? node) =>
+        node is null ? peer.Id == string.Empty
+            : peer.Id == node.Id && TunnelEndpoint.Parse(peer.Endpoint) is { } endpoint
+                && endpoint.Port == node.Port && string.Equals(endpoint.Host, node.Host, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrEmpty(peer.PublicKey) && peer.Addresses is { Count: > 0 } && peer.Dns is not null;
+
+    private async Task<IReadOnlyList<IPAddress>> ResolveDialAsync(string host, CancellationToken ct)
+    {
+        if (_handoff is null || IPAddress.TryParse(host, out _))
+        {
+            return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
+        }
+
+        foreach (var address in dns.CaptureUpstream().Take(2))
+        {
+            if (!IPAddress.TryParse(address, out var resolver) || resolver.AddressFamily != AddressFamily.InterNetwork)
+            {
+                continue;
+            }
+
+            var answers = await Task.WhenAll(AskAsync(resolver, 1), AskAsync(resolver, 28)).ConfigureAwait(false);
+            var found = answers.SelectMany(answer => answer).Distinct().ToArray();
+            if (found.Length > 0)
+            {
+                return found;
+            }
+        }
+
+        return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
+
+        async Task<IReadOnlyList<IPAddress>> AskAsync(IPAddress resolver, int type)
+        {
+            try
+            {
+                var query = DnsMessage.BuildQuery(host, type);
+                var answer = await StreamDns.AskAsync(query, resolver, TimeSpan.FromSeconds(2), ct: ct).ConfigureAwait(false);
+                return answer.Length >= 12 && answer[0] == query[0] && answer[1] == query[1]
+                    && DnsMessage.QuestionType(answer) == type
+                    && string.Equals(DnsMessage.QuestionName(answer), host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
+                    ? DnsMessage.Addresses(answer) : [];
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or OperationCanceledException)
+            {
+                logger.LogDebug(ex, "Could not resolve the VPN endpoint on {Resolver}", resolver);
+                return [];
+            }
+        }
+    }
+}

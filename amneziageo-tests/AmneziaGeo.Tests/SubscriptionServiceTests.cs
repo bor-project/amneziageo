@@ -6,7 +6,6 @@ using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -40,7 +39,7 @@ public sealed class SubscriptionServiceTests : IAsyncLifetime
         await _store.InitializeAsync();
         _library = new MemoryLibrary();
         _service = new SubscriptionService(
-            new GeoHttp(new HttpClient(_feed), NullLogger<GeoHttp>.Instance),
+            SubscriptionHttp.For(_feed),
             _store,
             _library);
     }
@@ -133,6 +132,19 @@ public sealed class SubscriptionServiceTests : IAsyncLifetime
 
         Assert.False(outcome.Ack.Ok);
         Assert.Single(await _store.ListSubscriptionsAsync());
+    }
+
+    [Fact]
+    public async Task SameAddressUnderAnotherNameKeepsOneSubscription()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        _feed.Body = Body(Config("phone"), Config("laptop"));
+        Assert.True((await _service.AddAsync([Url, "primary"], ct).ConfigureAwait(false)).Ack.Ok);
+        var duplicate = await _service.AddAsync([Url.Replace("example.net", "EXAMPLE.net", StringComparison.Ordinal), "other"], ct)
+            .ConfigureAwait(false);
+        Assert.False(duplicate.Ack.Ok);
+        Assert.Equal("primary", Assert.Single(await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).Name);
+        Assert.Equal(2, _library.Names.Count);
     }
 
     [Fact]

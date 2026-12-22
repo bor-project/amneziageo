@@ -56,9 +56,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var name = args.Count > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1].Trim() : uri.Host;
         var soleName = args.Count > 2 && !string.IsNullOrWhiteSpace(args[2]) ? args[2].Trim() : null;
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
-        if (subscriptions.Any(item => string.Equals(item.Name, name, StringComparison.Ordinal)))
+        var existing = subscriptions.FirstOrDefault(item => item.Name == name
+            || Uri.TryCreate(item.Url, UriKind.Absolute, out var saved) && saved == uri);
+        if (existing is not null)
         {
-            return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionNameTaken", name)));
+            return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionNameTaken", existing.Name)));
         }
 
         // Первое чтение проверяет адрес: подписка, которую не удалось прочитать или отдала не панель AmneziaGeo, не
@@ -67,7 +69,8 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         if (!result.Ok)
         {
             await store.RemoveSubscriptionAsync(name, ct).ConfigureAwait(false);
-            var refusal = result.Foreign
+            var failure = Failure(result.Error);
+            var refusal = IpcMessage.TryParse(failure, out _, out _) ? failure : result.Foreign
                 ? IpcMessage.Key("Agent_SubscriptionForeign", name)
                 : IpcMessage.Key("Agent_SubscriptionFailed", name, result.Error);
             return SubscriptionOutcome.Of(new IpcAck(false, refusal)) with { Name = name, Foreign = result.Foreign };
@@ -80,6 +83,17 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             result.Gone,
             result.Rewritten,
             name);
+    }
+
+    private static long DisplayMoment(Subscription item)
+    {
+        if (item.LastError.Length == 0 && item.LinkedAppliedAt is { } applied
+            && (item.CheckedAt is null || applied > item.CheckedAt))
+        {
+            return applied.ToUnixTimeSeconds();
+        }
+
+        return item.CheckedAt?.ToUnixTimeSeconds() ?? 0;
     }
 
     /// <summary>
@@ -98,7 +112,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             item.Download,
             item.Total,
             item.Expires?.ToUnixTimeSeconds() ?? 0,
-            item.CheckedAt?.ToUnixTimeSeconds() ?? 0,
+            DisplayMoment(item),
             item.LastError,
             members.Count(member => Belongs(member, item.Name) && member.Present),
             members.Count(member => Belongs(member, item.Name) && !member.Present),
@@ -142,7 +156,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             dropped.AddRange(result.Dropped);
             if (!result.Ok && error.Length == 0)
             {
-                error = result.Error;
+                error = Failure(result.Error);
             }
         }
 
@@ -156,16 +170,22 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     /// <summary>
     /// Checks the revision offered to one configuration.
     /// </summary>
-    public async Task<SubscriptionOutcome> CheckForConfigAsync(string config, CancellationToken ct)
+    public async Task<SubscriptionOutcome> CheckForConfigAsync(string config, CancellationToken ct, bool autoApply = false)
     {
         var member = (await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false)).FirstOrDefault(one => one.ConfigName == config);
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == member?.Subscription);
+        var refresher = Refresher();
         if (subscription is null)
         {
-            return SubscriptionOutcome.Of(new IpcAck(true, string.Empty));
+            var linked = await refresher.RefreshStandaloneAsync(config, !autoApply, ct).ConfigureAwait(false);
+            return new(new IpcAck(linked.Ok, Failure(linked.Error)), 0, linked.Updated, 0, linked.Rewritten);
         }
-        var result = await Refresher().CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
-        return new(new IpcAck(result.Ok, result.Error), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
+        var text = await library.TextAsync(config, ct).ConfigureAwait(false);
+        var kept = autoApply ? await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false) : null;
+        var result = kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
+            ? await refresher.AutoRefreshAsync(subscription.Name, kept.Asked, ct, onlyConfig: config).ConfigureAwait(false)
+            : await refresher.CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
+        return new(new IpcAck(result.Ok, Failure(result.Error)), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
     }
 
     /// <summary>
@@ -187,7 +207,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             dropped.AddRange(result.Dropped);
             if (!result.Ok)
             {
-                error = result.Error;
+                error = Failure(result.Error);
                 break;
             }
         }
@@ -205,12 +225,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         }
         var member = (await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false)).SingleOrDefault(one => one.ConfigName == args[0]);
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).SingleOrDefault(one => one.Name == member?.Subscription);
-        if (subscription is null)
-        {
-            return SubscriptionOutcome.Of(new IpcAck(false, "unknown-subscription"));
-        }
-        var result = await Refresher().ApplyAsync(subscription, args[0], args[1], ct, args.Count == 3 ? args[2] : null).ConfigureAwait(false);
-        return new(new IpcAck(result.Ok, result.Error), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
+        var expectedBase = args.Count == 3 ? args[2] : null;
+        var result = subscription is null
+            ? await Refresher().RefreshStandaloneAsync(args[0], false, ct, args[1], expectedBase).ConfigureAwait(false)
+            : await Refresher().ApplyAsync(subscription, args[0], args[1], ct, expectedBase).ConfigureAwait(false);
+        return new(new IpcAck(result.Ok, Failure(result.Error)), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
     }
 
     /// <summary>
@@ -369,11 +388,33 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             if (initial || due.Contains(subscription.Name))
             {
                 var result = await refresher.AutoRefreshAsync(subscription.Name, started, ct).ConfigureAwait(false);
-                await applied(new SubscriptionOutcome(new IpcAck(result.Ok, result.Error),
+                await applied(new SubscriptionOutcome(new IpcAck(result.Ok, Failure(result.Error)),
                     result.Added, result.Updated, result.Gone, result.Rewritten, subscription.Name)).ConfigureAwait(false);
             }
         }
     }
+    /// <summary>
+    /// Watches the original subscription and its authorized replicas.
+    /// </summary>
+    public Task WatchLinkedChangesAsync(
+        Func<CancellationToken, Task<bool>> enabled,
+        Func<SubscriptionOutcome, Task> applied,
+        CancellationToken ct)
+    {
+        var refresher = Refresher();
+        return refresher.WatchLinkedChangesAsync(enabled, Changed, ct);
+
+        Task Changed(SubscriptionResult result, string name)
+        {
+            var reason = Failure(result.Error);
+            var ack = new IpcAck(result.Ok, reason);
+            var outcome = new SubscriptionOutcome(ack, result.Added, result.Updated, result.Gone, result.Rewritten, name);
+            return applied(outcome);
+        }
+    }
+
+    private static string Failure(string error) => SubscriptionEntry.ErrorMessage(error);
+
     private static bool Belongs(SubscriptionMember member, string subscription)
     {
         return string.Equals(member.Subscription, subscription, StringComparison.Ordinal);

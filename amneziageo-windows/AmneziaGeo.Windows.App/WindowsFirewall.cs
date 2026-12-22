@@ -52,6 +52,9 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
     // the repeat gets through once the verdict lands. IPv6 stays on ALE - no verdict is ever learned for it.
     private Guid _outboundV4 = LayerAleAuthConnectV4;
     private IntPtr _engine = IntPtr.Zero;
+    private readonly List<ulong> _signalFilters = [];
+    private ulong _inboundLuid;
+    private Guid _inboundLayer;
     // Second, non-dynamic handle: only the event options and the subscription live on it.
     private IntPtr _eventEngine = IntPtr.Zero;
     private IntPtr _eventSubscription = IntPtr.Zero;
@@ -595,14 +598,146 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _others.Clear();
         _otherServers.Clear();
         _offTunnel.Clear();
+        _signalFilters.Clear();
+        _inboundLuid = 0;
         _tunnelLuid = 0;
-        logger.LogInformation("leak protection is off; traffic is no longer restricted to the tunnel");
+        logger.LogInformation("Removed this session's traffic filters");
     }
 
     /// <inheritdoc/>
     public void Dispose()
     {
         Disable();
+    }
+
+    public static WindowsFirewall? HoldAcrossDial(ILogger<WindowsFirewall> log)
+    {
+        var guard = new WindowsFirewall(log);
+        if (guard.HoldOutbound())
+        {
+            return guard;
+        }
+
+        guard.Dispose();
+        return null;
+    }
+
+    internal static WindowsFirewall HoldDestinations(
+        ILogger<WindowsFirewall> log,
+        IReadOnlyCollection<IPAddress> addresses)
+    {
+        var guard = new WindowsFirewall(log);
+        var key = guard.SublayerKey;
+        var session = new FWPM_SESSION0 { flags = SessionFlagDynamic };
+        var opened = FwpmEngineOpen0(IntPtr.Zero, RpcCAuthnWinnt, IntPtr.Zero, ref session, out var engine);
+        if (opened != 0)
+        {
+            throw new InvalidOperationException($"FwpmEngineOpen0 failed 0x{opened:X8}");
+        }
+
+        try
+        {
+            var begin = FwpmTransactionBegin0(engine, 0);
+            if (begin != 0)
+            {
+                throw new InvalidOperationException($"FwpmTransactionBegin0 failed 0x{begin:X8}");
+            }
+
+            guard.CreateSublayer(engine);
+            foreach (var address in addresses)
+            {
+                guard.HoldDestination(engine, address);
+            }
+
+            var commit = FwpmTransactionCommit0(engine);
+            if (commit != 0)
+            {
+                throw new InvalidOperationException($"FwpmTransactionCommit0 failed 0x{commit:X8}");
+            }
+
+            guard._engine = engine;
+            return guard;
+        }
+        finally
+        {
+            if (guard._engine == IntPtr.Zero)
+            {
+                FwpmEngineClose0(engine);
+            }
+        }
+    }
+
+    private void HoldDestination(
+        IntPtr engine,
+        IPAddress address)
+    {
+        var six = address.AddressFamily == AddressFamily.InterNetworkV6;
+        var length = six ? 17 : 8;
+        var mask = Marshal.AllocHGlobal(length);
+        try
+        {
+            var bytes = address.GetAddressBytes();
+            if (six)
+            {
+                Marshal.Copy(bytes, 0, mask, 16);
+                Marshal.WriteByte(mask, 16, 128);
+            }
+            else
+            {
+                var ip = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes);
+                Marshal.WriteInt32(mask, 0, ip);
+                Marshal.WriteInt32(mask, 4, -1);
+            }
+
+            var layer = six ? LayerAleAuthConnectV6 : LayerAleAuthConnectV4;
+            var type = six ? FwpV6AddrMask : FwpV4AddrMask;
+            var pointer = (ulong)mask;
+            var remote = Condition(CondIpRemoteAddress, MatchEqual, type, pointer);
+            FWPM_FILTER_CONDITION0[] conditions = [remote];
+            Add(engine, layer, WeightBlockList, ActionBlock, 0, conditions, "Hold destination during VPN handoff");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mask);
+        }
+    }
+
+    private bool HoldOutbound()
+    {
+        var session = new FWPM_SESSION0 { flags = SessionFlagDynamic };
+        var code = FwpmEngineOpen0(IntPtr.Zero, RpcCAuthnWinnt, IntPtr.Zero, ref session, out var engine);
+        if (code != 0)
+        {
+            logger.LogWarning("Cannot hold traffic for the VPN switch (0x{Code:X8})", code);
+            return false;
+        }
+
+        try
+        {
+            CreateSublayer(engine);
+            PermitApp(engine);
+            foreach (var path in new[] { TunnelPaths.WsTunnelExe(), AmneziaGeo.Ipc.XHttpProcess.ExecutablePath })
+            {
+                if (File.Exists(path))
+                {
+                    PermitExe(engine, path, "Permit VPN transport");
+                }
+            }
+
+            PermitLoopback(engine);
+            PermitDhcpV4(engine);
+            PermitNeighborDiscovery(engine);
+            Add(engine, LayerAleAuthConnectV4, WeightBlock, ActionBlock, 0, [], "Hold IPv4 until VPN switch");
+            Add(engine, LayerAleAuthConnectV6, WeightBlock, ActionBlock, 0, [], "Hold IPv6 until VPN switch");
+            _engine = engine;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            FwpmEngineClose0(engine);
+            logger.LogWarning(ex, "Cannot hold traffic for the VPN switch");
+            return false;
+        }
     }
 
     private void CreateSublayer(IntPtr engine)
@@ -812,6 +947,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                 logger.LogWarning("part of the tunnel traffic towards this machine is not held off (0x{Code:X8}); the address inside the tunnel stays reachable over what is missing", rest);
             }
 
+            _inboundLuid = luid;
+            _inboundLayer = sublayer;
             var passed = PermitSignal(engine, luidPtr, sublayer, signal);
             if (passed != 0)
             {
@@ -844,6 +981,44 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // The signal of the server to disconnect is the one connection the tunnel may open towards this machine: a
     // permit that names the port and the server beside what the block names outranks it at the same weight.
+    public void UpdateSignal(SignalPlace? signal)
+    {
+        lock (_gate)
+        {
+            if (_engine == IntPtr.Zero || _inboundLuid == 0)
+            {
+                return;
+            }
+
+            var size = sizeof(ulong);
+            var luidPtr = Marshal.AllocHGlobal(size);
+            try
+            {
+                var luid = (long)_inboundLuid;
+                Marshal.WriteInt64(luidPtr, luid);
+                foreach (var filter in _signalFilters)
+                {
+                    var error = FwpmFilterDeleteById0(_engine, filter);
+                    if (error != 0)
+                    {
+                        logger.LogWarning("Could not remove a retired signal filter (0x{Code:X8})", error);
+                    }
+                }
+
+                _signalFilters.Clear();
+                var result = PermitSignal(_engine, luidPtr, _inboundLayer, signal);
+                if (result != 0)
+                {
+                    logger.LogWarning("Could not update the tunnel signal filters (0x{Code:X8})", result);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(luidPtr);
+            }
+        }
+    }
+
     private uint PermitSignal(IntPtr engine, IntPtr luidPtr, Guid sublayer, SignalPlace? signal)
     {
         var failed = 0u;
@@ -872,7 +1047,14 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                     Condition(CondIpLocalPort, MatchEqual, FwpUint16, (ushort)signal!.Port),
                     Condition(CondIpRemoteAddress, MatchEqual, six ? FwpV6AddrMask : FwpV4AddrMask, (ulong)maskPtr),
                 ];
-                failed |= AddRaw(engine, sublayer, six ? LayerAleAuthRecvAcceptV6 : LayerAleAuthRecvAcceptV4, WeightInbound, ActionPermit, 0, cond, "Permit the signal of the server to disconnect", out _);
+                var layer = six ? LayerAleAuthRecvAcceptV6 : LayerAleAuthRecvAcceptV4;
+                var error = AddRaw(engine, sublayer, layer, WeightInbound, ActionPermit, 0, cond, "Permit the signal of the server to disconnect", out var filter);
+                if (error == 0)
+                {
+                    _signalFilters.Add(filter);
+                }
+
+                failed |= error;
             }
             finally
             {
@@ -1412,7 +1594,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // ---- interop ------------------------------------------------------------------------------
 
-    private static readonly Guid SublayerKey = new("c3a4f1d2-8b6e-4a2f-9c5d-1e7a3b9f4d80");
+    private Guid SublayerKey { get; } = Guid.NewGuid();
 
     // Base of the per-adapter group holding the inbound block.
     private static readonly Guid InboundSublayerBase = new("5f2d7c14-9a3e-4b6d-8f21-0c4e9a7b35d0");

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using AmneziaGeo.Routing;
 using AmneziaGeo.Windows.App;
+using AmneziaGeo.Windows.App.Fleet;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -165,7 +166,7 @@ public sealed class DnsPassTests
         var tracker = Tracker(rule);
         var proxy = new DnsProxy([], [], Resolver, Resolver, null, [], true, [], [], null, NullLogger<DnsProxy>.Instance, stripV6: false, routing: routing, listen: false, passDns: tracker);
         proxy.SetLentNames(
-            name => name.EndsWith("lent.example", StringComparison.Ordinal) ? "second" : null,
+            (name, local) => name.EndsWith("lent.example", StringComparison.Ordinal) ? new FleetNameMatch(null, "second") : new FleetNameMatch(local, null),
             (_, _) => Task.FromResult<IReadOnlyList<string>>([Address]));
         return (proxy, tracker);
     }

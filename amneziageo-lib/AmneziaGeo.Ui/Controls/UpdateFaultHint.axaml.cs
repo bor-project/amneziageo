@@ -1,6 +1,5 @@
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
-using Avalonia.Input;
 using Avalonia.Interactivity;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -9,7 +8,7 @@ using AmneziaGeo.Ui.ViewModels;
 namespace AmneziaGeo.Ui.Controls;
 
 /// <summary>
-/// Знак главного экрана о неудачном поиске обновлений на выбранном сервере.
+/// Displays the update source warning and its actions.
 /// </summary>
 internal sealed partial class UpdateFaultHint : UserControl
 {
@@ -25,24 +24,12 @@ internal sealed partial class UpdateFaultHint : UserControl
         _flyout.OverlayInputPassThroughElement = MarkPart;
     }
 
-    // Мышь над знаком открывает окно с причиной.
-    private void OnMarkPointerEntered(object? sender, PointerEventArgs e)
-    {
-        if (!UiPlatform.UsesActionSheets && e.Pointer.Type == PointerType.Mouse && !_flyout.IsOpen)
-        {
-            _flyout.ShowMode = FlyoutShowMode.TransientWithDismissOnPointerMoveAway;
-            _flyout.ShowAt(MarkPart);
-        }
-    }
-
-    // Нажатие открывает шторку на телефоне и ТВ, окно на десктопе.
     private void OnMarkClick(object? sender, RoutedEventArgs e)
     {
         if (!UiPlatform.UsesActionSheets)
         {
             if (!_flyout.IsOpen)
             {
-                _flyout.ShowMode = FlyoutShowMode.Standard;
                 _flyout.ShowAt(MarkPart);
             }
 
@@ -54,22 +41,47 @@ internal sealed partial class UpdateFaultHint : UserControl
             return;
         }
 
-        var hide = vm.HideUpdateFaultCommand;
-        vm.Sheet.Show(
-            vm.UpdateFaultText,
-            string.Empty,
-            [
-                new ActionOption(Loc.Instance.Get("Main_UpdateFaultHide"), Glyphs.Close, () => hide.Execute(null)),
-            ]);
+        var actions = new List<ActionOption>
+        {
+            new(Loc.Instance.Get("Main_RecheckUpdatesButton"), Glyphs.Refresh, () => vm.RetryUpdateCommand.Execute(null)),
+        };
+
+        if (vm.HasUpdateFaultSources)
+        {
+            actions.Add(new ActionOption(Loc.Instance.Get("Main_UpdateFaultAll"), Glyphs.Gear,
+                () => vm.OpenUpdateSourcesCommand.Execute(null)));
+        }
+
+        actions.Add(new ActionOption(Loc.Instance.Get("Main_UpdateFaultMute"), Glyphs.Close,
+            () => vm.MuteUpdateFaultCommand.Execute(null)));
+
+        vm.Sheet.Show(vm.UpdateFaultText, string.Empty, actions);
     }
 
-    // Ссылка окна прячет знак до новой ошибки.
-    private void OnHideClick(object? sender, RoutedEventArgs e)
+    private void OnRetryClick(object? sender, RoutedEventArgs e)
     {
         _flyout.Hide();
         if (DataContext is ConnectionViewModel vm)
         {
-            vm.HideUpdateFaultCommand.Execute(null);
+            vm.RetryUpdateCommand.Execute(null);
+        }
+    }
+
+    private void OnAllClick(object? sender, RoutedEventArgs e)
+    {
+        _flyout.Hide();
+        if (DataContext is ConnectionViewModel vm)
+        {
+            vm.OpenUpdateSourcesCommand.Execute(null);
+        }
+    }
+
+    private void OnMuteClick(object? sender, RoutedEventArgs e)
+    {
+        _flyout.Hide();
+        if (DataContext is ConnectionViewModel vm)
+        {
+            vm.MuteUpdateFaultCommand.Execute(null);
         }
     }
 }

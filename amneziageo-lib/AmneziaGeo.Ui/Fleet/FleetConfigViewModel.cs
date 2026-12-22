@@ -188,9 +188,10 @@ internal sealed class FleetConfigViewModel : ConfigViewModel
                 card.Status = entry.Status;
             }
 
-            var listed = servers.TryGetValue(entry.Name, out var server);
-            card.Slot = listed ? server!.Slot : TunnelRoles.Aside;
-            card.Wanted = listed && server!.Wanted;
+            servers.TryGetValue(entry.Name, out var server);
+            card.Slot = server?.Slot ?? TunnelRoles.Aside;
+            card.Wanted = server?.Wanted == true;
+            card.ApplyRetry(server);
         }
 
         SyncStanding();

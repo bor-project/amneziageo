@@ -22,6 +22,8 @@ AmneziaGeo is a cross-platform VPN client for Windows, Linux and Android, built 
 
 Windows 7, 10 and 11 (x64 and ARM64), Linux (deb packages for amd64 and arm64), and Android.
 
+On Linux, the console and desktop clients use `amneziawg-go` and the system TUN device. They do not require `amneziawg-dkms`. If an unfinished system update pauses installation, check `sudo dpkg --audit`. If a kernel update failed, check the initrd and GRUB entry before rebooting. Retry the client installation after fixing the system update.
+
 Android releases contain two APKs. Both support phones, tablets, Android TVs and TV boxes:
 
 | Devices | APK filename ending |

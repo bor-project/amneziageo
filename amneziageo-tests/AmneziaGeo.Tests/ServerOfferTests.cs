@@ -130,6 +130,80 @@ public sealed class ServerOfferTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheOrderedUpdateSourcesSurviveKeepingTheServerOffer()
+    {
+        const string firstUrl = "https://first.example/updates/";
+        const string secondUrl = "https://second.example/updates/";
+        var firstPin = new string('A', 64);
+        var duplicatePin = new string('b', 64);
+        var feature = $$"""
+            {"url":"https://legacy.example/","sources":[null,{"url":"ftp://ignored.example/"},
+              {"url":"https://first.example/updates","default":true,"pin":"{{firstPin}}"},
+              {"url":"https://FIRST.example/updates/","pin":"{{duplicatePin}}"},
+              {"url":"{{secondUrl}}","pin":"wrong"}]}
+            """;
+        const string config = "[Interface]\nPrivateKey = a\n[Peer]\nPublicKey = b\nEndpoint = vpn.example:51820\n";
+        var offer = WithUpdates(feature);
+        await ServerOfferStore.WriteAsync(_store, "office", ConfigServices.Target(config)!, offer, DateTimeOffset.UtcNow)
+            .ConfigureAwait(false);
+        var kept = await ServerOfferStore.ReadAsync(_store, "office", config).ConfigureAwait(false);
+
+        var first = new OfferedUpdates(firstUrl, true, firstPin.ToLowerInvariant());
+        Assert.Equal([first, new OfferedUpdates(secondUrl, false, string.Empty)], kept.UpdateFeeds());
+        Assert.Equal(first, kept.Updates());
+    }
+
+    [Fact]
+    public void MissingSourcesUseTheLegacySourceAndAnEmptyArrayClearsIt()
+    {
+        var old = WithUpdates("""{"url":"https://legacy.example/","default":true}""");
+        var empty = WithUpdates("""{"url":"https://legacy.example/","default":true,"sources":[]}""");
+
+        Assert.Equal(new OfferedUpdates("https://legacy.example/", true, string.Empty), Assert.Single(old.UpdateFeeds()));
+        Assert.Empty(empty.UpdateFeeds());
+        Assert.Null(empty.Updates());
+    }
+
+    [Fact]
+    public void AConfigurationProvidesSourcesUntilItsHelloAnswers()
+    {
+        const string imported = "https://imported.example/updates/";
+        const string next = "https://next.example/updates/";
+        var firstPin = new string('a', 64);
+        var laterPin = new string('b', 64);
+        var configuration = WithUpdateComment(
+            $$"""[{"url":"{{imported}}","default":false,"pin":"{{firstPin}}"}]""");
+        var updated = WithUpdates(
+            $$"""{"sources":[{"url":"{{imported}}","default":true,"pin":"{{laterPin}}"},{"url":"{{next}}"}]}""");
+        var cleared = WithUpdates("""{"sources":[]}""");
+
+        Assert.Equal(new OfferedUpdates(imported, false, firstPin), Assert.Single(ServerOffer.UpdateFeedsFromConfig(configuration)));
+        Assert.Empty(UpdateSources.Servers([("removed", cleared, configuration)]));
+        Assert.Equal(new UpdateServer(imported, laterPin, true, "refreshed"),
+            UpdateSources.Servers([("refreshed", updated, configuration)])[0]);
+
+        var servers = UpdateSources.Servers([
+            ("imported", ServerOffer.None, configuration),
+            ("refreshed", updated, configuration),
+        ]);
+        Assert.Equal([new UpdateServer(imported, firstPin, true, "imported"), new UpdateServer(next, "", false, "refreshed")], servers);
+    }
+
+    [Theory]
+    [InlineData("not base64")]
+    [InlineData("bm90IGpzb24")]
+    [InlineData("e30")]
+    public void AnInvalidConfigurationUpdateCommentOffersNoSources(string payload) =>
+        Assert.Empty(ServerOffer.UpdateFeedsFromConfig("# AmneziaGeo Update Sources = " + payload));
+
+    private static ServerOffer WithUpdates(string feature) =>
+        ServerOffer.Parse("""{"server":"amneziageo","features":{"updates":""" + feature + "}}");
+
+    private static string WithUpdateComment(string feeds) =>
+        "# AmneziaGeo Update Sources = " + Convert.ToBase64String(Encoding.UTF8.GetBytes(feeds))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_') + "\n";
+
+    [Fact]
     public void TheToken_CarriesTheProofTheServerCounts()
     {
         var (clientPrivate, clientPublic) = Pair();

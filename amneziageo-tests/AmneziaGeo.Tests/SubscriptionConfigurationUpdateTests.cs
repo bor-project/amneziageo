@@ -23,6 +23,8 @@ public sealed partial class SubscriptionRefreshTests
         _feed.Body = Body(changed, Config("laptop"));
 
         var updated = await _refresher.AutoRefreshAsync(Fresh().Name, started, default).ConfigureAwait(false);
+        Assert.Null(await ServerOfferStore.KeptAsync(_store, names[0], changed).ConfigureAwait(false));
+        await HelloRevisionAsync(names[0], changed).ConfigureAwait(false);
         var repeated = await _refresher.AutoRefreshAsync(Fresh().Name, started, default).ConfigureAwait(false);
 
         Assert.True(updated.Ok, updated.Error);
@@ -74,7 +76,7 @@ public sealed partial class SubscriptionRefreshTests
             return new(null, false);
         });
         var service = new SubscriptionService(
-            new GeoHttp(new System.Net.Http.HttpClient(_feed), Microsoft.Extensions.Logging.Abstractions.NullLogger<GeoHttp>.Instance),
+            SubscriptionHttp.For(_feed),
             _store, _library);
         var outcomes = new List<SubscriptionOutcome>();
 
@@ -135,7 +137,7 @@ public sealed partial class SubscriptionRefreshTests
         {
             Assert.Contains(pending.Fields, field => field.EndsWith("." + key, StringComparison.OrdinalIgnoreCase));
         }
-        var restarted = new SubscriptionRefresher(new GeoHttp(new System.Net.Http.HttpClient(_feed), Microsoft.Extensions.Logging.Abstractions.NullLogger<GeoHttp>.Instance), _store, _library);
+        var restarted = new SubscriptionRefresher(SubscriptionHttp.For(_feed), _store, _library);
         var applied = await restarted.ApplyAsync(await Stored().ConfigureAwait(false), name, pending.Revision, default).ConfigureAwait(false);
         Assert.True(applied.Ok, applied.Error);
         Assert.Equal([name], applied.Rewritten);

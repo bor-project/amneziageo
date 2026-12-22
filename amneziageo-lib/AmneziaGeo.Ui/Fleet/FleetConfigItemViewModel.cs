@@ -36,6 +36,30 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     [NotifyPropertyChangedFor(nameof(CardStatusBrush))]
     private bool _wanted;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowRetry))]
+    [NotifyPropertyChangedFor(nameof(RetryText))]
+    private int _retryAttempt;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RetryPathErrorText))]
+    [NotifyPropertyChangedFor(nameof(ShowRetryPathError))]
+    private DialPathIssue _retryPathIssue;
+
+    public bool ShowRetry => RetryAttempt > 0;
+    public string RetryText => ConnectionViewModel.AttemptText(RetryAttempt);
+    public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
+    public string RetryPathErrorText => ConnectionViewModel.PathErrorText(RetryPathIssue);
+
+    internal void ApplyRetry(FleetEntry? server)
+    {
+        RetryAttempt = server is { Wanted: true } && !Dialing
+            && Status is not (ConnectionStatus.Connected or ConnectionStatus.Disconnecting)
+            ? server.RetryAttempt : 0;
+        RetryPathIssue = RetryAttempt >= DialPathProbe.FailedAttempts
+            ? server!.RetryPathIssue : DialPathIssue.None;
+    }
+
     /// <summary>
     /// Пока сервер заявлен, но ещё не поднят, точка носит цвет попытки: набор его добивается.
     /// </summary>
@@ -57,6 +81,7 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     internal void Mark(string status)
     {
         Dialing = true;
+        ApplyRetry(null);
         _dialingUp = string.Equals(status, ConnectionStatus.Connecting, StringComparison.Ordinal);
         _dialingUntil = Environment.TickCount64 + DialWait;
         Status = status;
@@ -66,6 +91,7 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     internal void Settle(string status)
     {
         Dialing = false;
+        ApplyRetry(null);
         Status = status;
     }
 
@@ -145,6 +171,8 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     {
         base.RefreshLocalizedLabels();
         OnPropertyChanged(nameof(SlotText));
+        OnPropertyChanged(nameof(RetryText));
+        OnPropertyChanged(nameof(RetryPathErrorText));
     }
 
     // Ставит сервер на место в цепочке.
@@ -164,7 +192,7 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     }
 
     // Место словами: первое несёт машину, дальше резерв по порядку, вне цепочки - нейтральный.
-    private static string Word(int slot)
+    internal static string Word(int slot)
     {
         return slot switch
         {

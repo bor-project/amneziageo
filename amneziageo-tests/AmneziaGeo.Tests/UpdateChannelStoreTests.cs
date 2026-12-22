@@ -59,6 +59,40 @@ public sealed class UpdateChannelStoreTests : IAsyncLifetime
         Assert.Equal(UpdateChannels.Test, settings.UpdateChannel);
     }
 
+    [Fact]
+    public async Task LegacyTestSelection_RemainsAvailableAfterSwitchingToStable()
+    {
+        await _store.SetSettingAsync(AmneziaGeo.Ipc.SettingKeys.UpdateChannel, UpdateChannels.Test).ConfigureAwait(false);
+        var settingsStore = new SettingsStore(_store);
+        var test = await settingsStore.LoadAsync().ConfigureAwait(false);
+
+        Assert.True(test.TestUpdateAvailable);
+        Assert.Equal(TestUpdateFeed.Route().Url, test.EffectiveUpdateUrl);
+        Assert.True(await settingsStore.SetAsync(AmneziaGeo.Ipc.SettingKeys.UpdateChannel, UpdateChannels.Stable).ConfigureAwait(false));
+
+        var stable = await settingsStore.LoadAsync().ConfigureAwait(false);
+        Assert.Equal(UpdateChannels.Stable, stable.UpdateChannel);
+        Assert.True(stable.TestUpdateAvailable);
+        Assert.Equal(stable.UpdateUrl, stable.EffectiveUpdateUrl);
+    }
+
+    [Fact]
+    public async Task TestUrl_IsValidatedAndPersists()
+    {
+        const string key = AmneziaGeo.Ipc.SettingKeys.TestUpdateUrl;
+        var settingsStore = new SettingsStore(_store);
+        Assert.False(await settingsStore.SetAsync(key, "http://example.test/updates").ConfigureAwait(false));
+        Assert.True(await settingsStore.SetAsync(key, "https://example.test/updates").ConfigureAwait(false));
+        Assert.True(await settingsStore.SetAsync(AmneziaGeo.Ipc.SettingKeys.UpdateChannel, UpdateChannels.Test).ConfigureAwait(false));
+
+        var custom = await settingsStore.LoadAsync().ConfigureAwait(false);
+        Assert.Equal("https://example.test/updates/client/index.json", custom.EffectiveUpdateUrl);
+
+        Assert.True(await settingsStore.SetAsync(key, "auto").ConfigureAwait(false));
+        var reset = await settingsStore.LoadAsync().ConfigureAwait(false);
+        Assert.Equal(TestUpdateFeed.Route().Url, reset.EffectiveUpdateUrl);
+    }
+
     private static void TryDelete(string path)
     {
         try

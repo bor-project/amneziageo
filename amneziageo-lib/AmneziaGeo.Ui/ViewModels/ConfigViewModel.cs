@@ -186,6 +186,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private void OnCultureChanged()
     {
+        RefreshVpnPriorities(force: true);
         foreach (var row in Configs)
         {
             row.RefreshTransportProxyWords();
@@ -204,6 +205,11 @@ internal partial class ConfigViewModel : ViewModelBase
         foreach (var config in Configs)
         {
             config.RefreshLocalizedLabels();
+        }
+
+        foreach (var subscription in Subscriptions)
+        {
+            subscription.RefreshLocalizedLabels();
         }
 
         OnPropertyChanged(nameof(DeleteConfigPrompt));
@@ -743,6 +749,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     public virtual void Apply(StatusSnapshot snapshot)
     {
+        _multiServer = snapshot.MultiServer;
         _transportProxies = snapshot.TransportProxies ?? _transportProxies;
         Apply(snapshot.Configs);
         SectionTransport?.ApplyProxyCatalog(_transportProxies, null, false);
@@ -868,6 +875,7 @@ internal partial class ConfigViewModel : ViewModelBase
         WatchStale();
 
         RefreshOpenTransportFront();
+        RefreshVpnPriorities();
         ReconcileConfigOptions();
         EnsurePickedCard();
 
@@ -1126,6 +1134,7 @@ internal partial class ConfigViewModel : ViewModelBase
         try
         {
             await Ask(new IpcCommand(IpcContract.OpRefreshSubscription, []));
+            RefreshVpnPriorities(force: true);
             await LoadSubscriptionsAsync();
         }
         finally
@@ -1178,6 +1187,10 @@ internal partial class ConfigViewModel : ViewModelBase
             await Task.WhenAll(asked, Task.Delay(RefreshSpin));
             var ack = await asked;
             item.LastError = ack is { Ok: false } ? ack.Message : string.Empty;
+            if (OpenConfigSubscription?.Name == item.Name)
+            {
+                RefreshVpnPriorities(force: true);
+            }
             await LoadSubscriptionsAsync();
         }
         finally
@@ -1186,14 +1199,28 @@ internal partial class ConfigViewModel : ViewModelBase
         }
     }
 
-    // Плашка режима на карточке: тот же set-websocket, что и в настройках конфигурации.
-    private async Task<bool> SaveProxyAsync(ConfigItemViewModel item)
+    private async Task<bool> SaveProxyAsync(ConfigItemViewModel item, bool enabled)
     {
-        var ack = await Ask(new IpcCommand(IpcContract.OpSelectTransportProxy,
-            [item.Name, System.Text.Json.JsonSerializer.Serialize(item.SelectedProxyReference, IpcJson.Options), item.ProxyEnabled ? "on" : "off"]));
+        var usage = enabled ? "on" : "off";
+        var usesPlan = item.HasProxyPlan;
+        var command = usesPlan
+            ? new IpcCommand(IpcContract.OpProxyFailover, [item.Name, usage])
+            : new IpcCommand(IpcContract.OpSelectTransportProxy,
+                [item.Name, System.Text.Json.JsonSerializer.Serialize(item.SelectedProxyReference, IpcJson.Options), usage]);
+        var ack = await Ask(command);
         if (ack?.Ok != true)
         {
             return false;
+        }
+
+        if (usesPlan)
+        {
+            if (TransportProxyWords.Read<ProxyFailoverPlan>(ack) is not { } plan)
+            {
+                return false;
+            }
+
+            item.ApplyProxyUsage(plan);
         }
 
         await _host.Home.ReconnectLiveAsync(item);
@@ -1228,11 +1255,13 @@ internal partial class ConfigViewModel : ViewModelBase
     }
 
     // Команда агенту; оборванная труба - не повод ронять экран, ответа просто нет.
-    private async Task<IpcAck?> Ask(IpcCommand command)
+    private async Task<IpcAck?> Ask(IpcCommand command, bool raw = false)
     {
         try
         {
-            return await _connection.SendCommandAsync(command);
+            return raw
+                ? await _connection.SendCommandRawAsync(command).ConfigureAwait(false)
+                : await _connection.SendCommandAsync(command).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
         {
@@ -1242,8 +1271,10 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnOpenConfigChanged(string? value)
     {
+        RefreshVpnPriorities();
         NotifyConfigurationUpdate();
         ConfigurationUpdateError = string.Empty;
+        ConfigCacheResetStatus = string.Empty;
         // Возврат из настроек в каталог - то же открытие списка.
         if (value is null)
         {
@@ -1308,6 +1339,7 @@ internal partial class ConfigViewModel : ViewModelBase
         _transportEntries.TryGetValue(transport.ConfigName, out var entry);
         transport.ApplyServicesPort(entry?.ServicesPort ?? 0, entry?.DefaultServicesPort ?? 0);
         transport.ApplyProxyCatalog(_transportProxies, entry?.TransportProxy, entry?.TransportProxyChosen ?? false, entry?.TransportProxyEnabled ?? true, entry?.TransportProxyAutomatic ?? false);
+        transport.ApplyProxyPlan(entry?.TransportProxyPlan);
         transport.ApplyRunningProxy(entry?.RunningTransport, entry is not null && Running(entry.Status));
     }
 
@@ -1872,6 +1904,7 @@ internal partial class ConfigViewModel : ViewModelBase
                 return;
             }
 
+            RefreshVpnPriorities(force: true);
             if (IsRunningConfig(OpenConfig))
             {
                 _host.ArmReconnectPrompt();

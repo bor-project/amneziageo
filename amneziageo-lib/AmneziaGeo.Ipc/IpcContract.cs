@@ -234,6 +234,15 @@ public static class IpcContract
     public const string OpApplyConfigUpdate = "apply-config-update";
 
     /// <summary>
+    /// Clears the server cache of the configuration argument.
+    /// </summary>
+    public const string OpResetHelloCache = "reset-hello-cache";
+
+    public const string OpListVpnNodes = "list-vpn-nodes";
+
+    public const string OpPrioritizeVpnNode = "prioritize-vpn-node";
+
+    /// <summary>
     /// Drops a subscription; the second argument "configs" drops what it brought in as well.
     /// </summary>
     public const string OpRemoveSubscription = "remove-subscription";
@@ -264,6 +273,11 @@ public static class IpcContract
     /// Command to re-download every geo data source and re-materialize the routing lists. No args.
     /// </summary>
     public const string OpUpdateSources = "update-sources";
+
+    /// <summary>
+    /// Restores the standard geo sources.
+    /// </summary>
+    public const string OpRestoreGeoDefaults = "restore-geo-defaults";
 
     /// <summary>
     /// Command to re-download a single geo data source by name and re-materialize the routing lists. Args: name.

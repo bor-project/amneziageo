@@ -189,6 +189,44 @@ public sealed class ServerSignalTests
     }
 
     [Fact]
+    public async Task RoutingChangesAreAcceptedWhileDisconnectIsDisabled()
+    {
+        var keys = Keys();
+        var port = Free();
+        var place = new SignalPlace([IPAddress.Loopback], port, [IPAddress.Loopback], keys.ClientPrivate, keys.ServerPublic)
+        {
+            AllowDisconnect = false,
+        };
+        var down = 0;
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var session = new CancellationTokenSource();
+        var listening = ServerSignal.ListenAsync(place, () =>
+        {
+            Interlocked.Increment(ref down);
+            return Task.CompletedTask;
+        }, null, session.Token, () =>
+        {
+            changed.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        using (var server = await DialAsync(IPAddress.Loopback, port))
+        {
+            Assert.Null(await CallAsync(server.GetStream(), keys.ServerPrivate, keys.ClientPublic, ServerSignal.Word));
+        }
+
+        using (var server = await DialAsync(IPAddress.Loopback, port))
+        {
+            Assert.True(await CallAsync(server.GetStream(), keys.ServerPrivate, keys.ClientPublic, ServerSignal.RoutingChanged));
+        }
+
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await session.CancelAsync();
+        await listening.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, Volatile.Read(ref down));
+    }
+
+    [Fact]
     public async Task TheListener_TurnsAwayACallerThatIsNotTheServer()
     {
         var keys = Keys();
@@ -316,7 +354,7 @@ public sealed class ServerSignalTests
             using var said = JsonDocument.Parse(opened);
 
             return said.RootElement.GetProperty("taken").GetBoolean()
-                && said.RootElement.GetProperty("signal").GetString() == ServerSignal.Word;
+                && said.RootElement.GetProperty("signal").GetString() == word;
         }
         catch (IOException)
         {

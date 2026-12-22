@@ -106,8 +106,17 @@
   <data name="Connections_UpdateSourceDefault" xml:space="preserve">
     <value>По умолчанию</value>
   </data>
-  <data name="Main_UpdateFaultHide" xml:space="preserve">
-    <value>Скрыть</value>
+  <data name="Main_UpdateFaultAll" xml:space="preserve">
+    <value>Все источники...</value>
+  </data>
+  <data name="Main_UpdateFaultMute" xml:space="preserve">
+    <value>Больше не показывать</value>
+  </data>
+  <data name="Main_UpdateFaultTitle" xml:space="preserve">
+    <value>Ошибка источника обновлений</value>
+  </data>
+  <data name="Agent_UpdateSourcesUnavailable" xml:space="preserve">
+    <value>Все источники обновлений недоступны.</value>
   </data>
   <data name="Agent_UpdateSourceUnreachable" xml:space="preserve">
     <value>Сервер обновлений {0} не отвечает</value>
@@ -911,7 +920,7 @@
     <value>Трафик для адресов и приложений из этого списка будет идти напрямую, без VPN.</value>
   </data>
   <data name="Main_RoleBlockHint" xml:space="preserve">
-    <value>Трафик для адресов из этого списка будет заблокирован.</value>
+    <value>Трафик для адресов и приложений из этого списка будет заблокирован.</value>
   </data>
   <data name="Main_RoleProxyRouteHint" xml:space="preserve">
     <value>Трафик для адресов из этого списка будет идти по маршруту, выбранному у записи.</value>
@@ -1357,6 +1366,12 @@
   <data name="MainVm_ConnectAttempt" xml:space="preserve">
     <value>Попытка {0}</value>
   </data>
+  <data name="MainVm_ConnectServerNoReply" xml:space="preserve">
+    <value>Сервер не отвечает</value>
+  </data>
+  <data name="MainVm_ConnectProxyNoReply" xml:space="preserve">
+    <value>Прокси не отвечает</value>
+  </data>
   <data name="MainVm_Disconnect" xml:space="preserve">
     <value>Отключить</value>
   </data>
@@ -1389,6 +1404,9 @@
   </data>
   <data name="MainVm_NoticeConnectFailed_AdapterStartFailed" xml:space="preserve">
     <value>Не удалось включить сетевой адаптер туннеля.</value>
+  </data>
+  <data name="MainVm_NoticeConnectFailed_NoVpnNode" xml:space="preserve">
+    <value>Ни один из доступных VPN-серверов не ответил. Повторите попытку позже.</value>
   </data>
   <data name="MainVm_NoticeConnectFailed_NoHandshake" xml:space="preserve">
     <value>Сервер не ответил: он недоступен или не принял ключ.</value>
@@ -1803,6 +1821,9 @@
   <data name="Agent_UpdateAllStarted" xml:space="preserve">
     <value>обновление запущено ({0})</value>
   </data>
+  <data name="Agent_NoUpdates" xml:space="preserve">
+    <value>Обновлений нет</value>
+  </data>
   <data name="Agent_UpdateAvailable" xml:space="preserve">
     <value>Доступно обновление до версии {0}.</value>
   </data>
@@ -2170,6 +2191,15 @@
   <data name="Main_ExportTab" xml:space="preserve">
     <value>Экспорт</value>
   </data>
+  <data name="Main_ServerCacheResetButton" xml:space="preserve">
+    <value>Сбросить кэш сервера</value>
+  </data>
+  <data name="Main_ServerCacheResetDone" xml:space="preserve">
+    <value>Кэш сервера очищен</value>
+  </data>
+  <data name="Main_ServerCacheResetFailed" xml:space="preserve">
+    <value>Не удалось очистить кэш сервера</value>
+  </data>
   <data name="Main_ConfigTextLabel" xml:space="preserve">
     <value>Текст конфигурации</value>
   </data>
@@ -2196,6 +2226,9 @@
   </data>
   <data name="FileBrowser_SharedStorage" xml:space="preserve">
     <value>Общее хранилище</value>
+  </data>
+  <data name="Android_ImportFileFailed" xml:space="preserve">
+    <value>Не удалось прочитать файл. Выберите непустой текстовый файл конфигурации до 262 144 символов.</value>
   </data>
   <data name="FileBrowser_Empty" xml:space="preserve">
     <value>Подходящих файлов нет</value>
@@ -2361,7 +2394,19 @@
     <value>потери в туннеле: пока нет данных</value>
   </data>
   <data name="Main_NamesUnrouted" xml:space="preserve">
-    <value>адреса сайтов определяет другая программа, сайты могут открываться дольше обычного</value>
+    <value>Не удалось проверить DNS AmneziaGeo. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsPortInUse" xml:space="preserve">
+    <value>Другая программа на этом устройстве мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.</value>
+  </data>
+  <data name="Main_DnsPortInUseBy" xml:space="preserve">
+    <value>Возможно, {0} мешает определять адреса сайтов. Некоторые сайты могут быть недоступны.</value>
+  </data>
+  <data name="Main_DnsProxyNoResponse" xml:space="preserve">
+    <value>Локальный DNS-прокси не ответил на проверку. Подробности в журнале.</value>
+  </data>
+  <data name="Main_DnsSystemResolver" xml:space="preserve">
+    <value>Windows не удалось разрешить тестовое имя через DNS AmneziaGeo. Подробности в журнале.</value>
   </data>
   <data name="Main_CardActiveFlag" xml:space="preserve">
     <value>Выбран</value>
@@ -2480,6 +2525,9 @@
   <data name="Main_SubscriptionsTitle" xml:space="preserve">
     <value>Подписки</value>
   </data>
+  <data name="Main_SubscriptionAttempt" xml:space="preserve">
+    <value>последняя попытка: {0}</value>
+  </data>
   <data name="Main_SubscriptionUpdated" xml:space="preserve">
     <value>обновлено: {0}</value>
   </data>
@@ -2554,6 +2602,12 @@
   </data>
   <data name="Main_CardReorder" xml:space="preserve">
     <value>Переместить</value>
+  </data>
+  <data name="Main_VpnPriority" xml:space="preserve">
+    <value>Приоритет VPN-серверов</value>
+  </data>
+  <data name="Main_VpnPriorityFailed" xml:space="preserve">
+    <value>Не удалось сохранить приоритет серверов</value>
   </data>
   <data name="Main_RolePrimary" xml:space="preserve">
     <value>Основной</value>
@@ -2638,6 +2692,15 @@
   </data>
   <data name="Agent_UpdateVerifyFailed" xml:space="preserve">
     <value>{0} не совпадает с опубликованной контрольной суммой.</value>
+  </data>
+  <data name="Agent_UpdateDpkgPending" xml:space="preserve">
+    <value>Установка приостановлена. Проверьте sudo dpkg --audit и завершите обновление системы.</value>
+  </data>
+  <data name="Agent_UpdateKernelChanges" xml:space="preserve">
+    <value>APT планирует изменить пакеты загрузки или удалить программы. Обновите систему отдельно и проверьте ядро и initrd до перезагрузки.</value>
+  </data>
+  <data name="Agent_UpdateAptCheckFailed" xml:space="preserve">
+    <value>APT не смог проверить установку. Проверьте источники пакетов и повторите попытку.</value>
   </data>
   <data name="Agent_UpdateNoTransientUnit" xml:space="preserve">
     <value>Нет systemd-run; поставьте пакеты вручную: sudo apt install {0}</value>
@@ -2990,6 +3053,9 @@
   <data name="Main_AppProxyDirectHint" xml:space="preserve">
     <value>Приложения добавляются в «Через VPN» и «Напрямую».</value>
   </data>
+  <data name="Main_AppDirectBlockHint" xml:space="preserve">
+    <value>Приложения можно добавить в разделы «{0}» и «{1}».</value>
+  </data>
   <data name="Main_AppOnlyDirectHint" xml:space="preserve">
     <value>Приложения добавляются только в «Напрямую».</value>
   </data>
@@ -3032,14 +3098,7 @@
   <data name="Notice_StoppedChannel" xml:space="preserve">
     <value>Туннель остановлен</value>
   </data>
-  <data name="Proxies_Failover" xml:space="preserve"><value>Резервные прокси</value></data>
-  <data name="Proxies_FailoverAuto" xml:space="preserve"><value>Автоматический выбор</value></data>
-  <data name="Proxies_FailoverEnableAll" xml:space="preserve"><value>Включить все прокси</value></data>
-  <data name="Proxies_FailoverUp" xml:space="preserve"><value>Поднять прокси</value></data>
-  <data name="Proxies_FailoverDown" xml:space="preserve"><value>Опустить прокси</value></data>
-  <data name="Proxies_FailoverRemove" xml:space="preserve"><value>Удалить прокси</value></data>
-  <data name="Proxies_FailoverAdd" xml:space="preserve"><value>Добавить</value></data>
-  <data name="Proxies_FailoverSave" xml:space="preserve"><value>Применить</value></data>
+  <data name="Proxies_SelectedCount" xml:space="preserve"><value>Выбрано прокси: {0}</value></data>
   <data name="Proxies_Title" xml:space="preserve"><value>Прокси</value></data>
   <data name="Proxies_RailSubtitle" xml:space="preserve"><value>Транспорт VPN</value></data>
   <data name="Proxies_Local" xml:space="preserve"><value>Локально</value></data>
@@ -3227,4 +3286,49 @@
   <data name="Main_ConfigurationUpdateTitle" xml:space="preserve"><value>Обновить конфигурацию «{0}»?</value></data>
   <data name="Main_ConfigurationUpdateLater" xml:space="preserve"><value>Позже</value></data>
   <data name="Main_ConfigurationUpdateFailed" xml:space="preserve"><value>Не удалось обновить конфигурацию. Проверьте обновления и повторите попытку.</value></data>
+  <data name="Main_RestoreGeoDefaults" xml:space="preserve">
+    <value>Восстановить списки по умолчанию</value>
+  </data>
+  <data name="Agent_GeoDefaultsRestored" xml:space="preserve">
+    <value>Списки по умолчанию восстановлены</value>
+  </data>
+  <data name="Agent_SubscriptionTlsName" xml:space="preserve">
+    <value>Сертификат не подходит для {0}. Проверьте адрес и порт в ссылке на подписку.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsExpired" xml:space="preserve">
+    <value>Срок действия сертификата для {0} истёк. Проверьте дату и время на устройстве. Если они верны, попросите администратора обновить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsFuture" xml:space="preserve">
+    <value>Сертификат для {0} ещё не действует. Проверьте дату и время на устройстве. Если они верны, обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsUntrusted" xml:space="preserve">
+    <value>Устройство не доверяет корневому сертификату для {0}. Проверьте ссылку на подписку и обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsIncomplete" xml:space="preserve">
+    <value>Не удалось проверить цепочку сертификатов для {0} до доверенного корня. Попросите администратора проверить цепочку на сервере.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakKey" xml:space="preserve">
+    <value>У сертификата для {0} слабый ключ. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsWeakSignature" xml:space="preserve">
+    <value>Сертификат для {0} подписан устаревшим алгоритмом. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsRevoked" xml:space="preserve">
+    <value>Сертификат для {0} отозван. Попросите администратора заменить сертификат.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsChain" xml:space="preserve">
+    <value>Цепочка сертификатов для {0} не прошла проверку. Попросите администратора проверить сертификаты сервера.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsMissing" xml:space="preserve">
+    <value>Сервер {0} не предоставил сертификат. Проверьте ссылку на подписку и обратитесь к администратору.</value>
+  </data>
+  <data name="Agent_SubscriptionTlsHandshake" xml:space="preserve">
+    <value>Не удалось установить защищённое соединение с {0}. Проверьте адрес и порт подписки. Если они верны, попросите администратора проверить настройки TLS.</value>
+  </data>
+  <data name="Agent_SubscriptionConnectionInterrupted" xml:space="preserve">
+    <value>Соединение прервалось. Подписка не обновлена. Проверьте подключение к интернету и повторите попытку.</value>
+  </data>
+  <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
+    <value>Сначала получите полную конфигурацию со своего сервера. Публичная копия не восстанавливает локальные ключи.</value>
+  </data>
 </root>

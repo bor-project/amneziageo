@@ -1,6 +1,5 @@
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 #pragma warning disable xUnit1030
@@ -181,7 +180,7 @@ public sealed partial class SubscriptionRefreshTests
 
     private SubscriptionService PendingService()
     {
-        return new SubscriptionService(new GeoHttp(new System.Net.Http.HttpClient(_feed), NullLogger<GeoHttp>.Instance), _store, _library);
+        return new SubscriptionService(SubscriptionHttp.For(_feed), _store, _library);
     }
 
     [Fact]
@@ -192,7 +191,7 @@ public sealed partial class SubscriptionRefreshTests
         var names = (await _store.ListSubscriptionMembersAsync(Fresh().Name).ConfigureAwait(false)).Where(one => one.ConfigName != "tablet").Select(one => one.ConfigName).ToArray();
         await ConfigurationUpdates.SaveAsync(_store, names[1], _library.Text(names[1]), Config(names[1], "second.example:1234"), default).ConfigureAwait(false);
         _feed.Body = Body(Config("tablet"));
-        var service = new SubscriptionService(new GeoHttp(new System.Net.Http.HttpClient(_feed), NullLogger<GeoHttp>.Instance), _store, new FailingDropLibrary(_library, names[1]));
+        var service = new SubscriptionService(SubscriptionHttp.For(_feed), _store, new FailingDropLibrary(_library, names[1]));
 
         var result = await service.CheckAsync([Fresh().Name], default).ConfigureAwait(false);
 

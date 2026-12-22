@@ -1,7 +1,10 @@
+using System.Net;
 using System.Net.Http;
-using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text;
 
 using AmneziaGeo.Decl;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Geo;
 
@@ -99,6 +102,37 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         }
     }
 
+    private async Task<SubscriptionSnapshot> FetchOriginAsync(Subscription subscription, CancellationToken ct)
+    {
+        var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+        var current = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription.Name);
+        if (current is not null && (current.Url != subscription.Url || current.Pin != subscription.Pin || current.Fault.Length > 0))
+        {
+            throw new InvalidOperationException("configuration-update-stale");
+        }
+
+        if (current is not null && fetched.Revision.Length > 0 && fetched.Revision == current.Revision)
+        {
+            foreach (var member in await store.ListSubscriptionMembersAsync(current.Name, ct).ConfigureAwait(false))
+            {
+                if (!member.Present)
+                {
+                    continue;
+                }
+
+                var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
+                var kept = await ServerOfferStore.KeptAsync(store, member.ConfigName, text, ct).ConfigureAwait(false);
+                if (kept is not null && kept.Asked == DateTimeOffset.UnixEpoch && kept.Offer.Features.ContainsKey(LinkedNodes.Access)
+                    && !fetched.Configs.Any(item => SubscriptionMerge.SameText(text, item.ConfText)))
+                {
+                    throw new InvalidOperationException("configuration-update-stale");
+                }
+            }
+        }
+
+        return fetched;
+    }
+
     // Читает подписку по адресу без предела ожидания.
     private async Task<SubscriptionSnapshot> ReadAsync(string url, string pin, CancellationToken ct)
     {
@@ -109,19 +143,37 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             request.Headers.TryAddWithoutValidation("Accept", "text/plain, */*");
 
             // Подписка везёт приватные ключи: чужой сертификат отвергаем, а не обходим.
-            var response = await http.SendPinnedAsync(request, pin, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
+            var response = await http.ReadSubscriptionAsync(request, pin, ct).ConfigureAwait(false);
             using (response)
             {
                 response.EnsureSuccessStatusCode();
+                if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentRange is not null)
+                {
+                    throw new InvalidOperationException("incomplete subscription response");
+                }
+
                 var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var revision = response.Headers.ETag?.Tag.Trim('"') ?? string.Empty;
+                var marked = SubscriptionCodec.IsMarked(Header(response, SubscriptionCodec.MarkHeader));
+                if (marked && revision.Length == 32 && revision.All(char.IsAsciiHexDigit)
+                    && !revision.Equals(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..32],
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException("configuration-update-stale");
+                }
+
+                if (LinkedProfileReader.IsPublic(body))
+                {
+                    throw new InvalidOperationException(NeedsOriginal);
+                }
 
                 return new SubscriptionSnapshot(
                     SubscriptionCodec.Parse(body),
                     SubscriptionCodec.ParseTitle(Header(response, "Profile-Title")) ?? string.Empty,
                     SubscriptionCodec.ParseUpdateInterval(Header(response, "Profile-Update-Interval")),
                     SubscriptionCodec.ParseUsage(Header(response, "Subscription-Userinfo")),
-                    response.Headers.ETag?.Tag.Trim('"') ?? string.Empty,
-                    SubscriptionCodec.IsMarked(Header(response, SubscriptionCodec.MarkHeader)));
+                    revision,
+                    marked);
             }
         }
     }
@@ -156,13 +208,33 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         var snapshot = default(SubscriptionSnapshot);
         try
         {
-            snapshot = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+            snapshot = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
-            var reason = Reason(ex);
+            if (Offline(ex))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (first)
+                {
+                    return NeedOriginal();
+                }
+
+                if (await PublicAsync(subscription, ct).ConfigureAwait(false) is { } fallback)
+                {
+                    return fallback;
+                }
+            }
+
+            var reason = Reason(ex, subscription.Url);
+            var held = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription.Name);
+            if (held is not null && (held.Url != subscription.Url || held.Pin != subscription.Pin || held.Fault.Length > 0))
+            {
+                return Stale();
+            }
+
             await store.SaveSubscriptionAsync(
-                subscription with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },
+                (held ?? subscription) with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },
                 ct).ConfigureAwait(false);
             return new SubscriptionResult(0, 0, 0, [], reason);
         }
@@ -176,7 +248,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
 
         // Тело без узлов при уже заведённых конфигурациях - мусор вместо подписки: каталог не трогаем.
-        if (snapshot.Configs.Count == 0 && members.Count > 0)
+        if (snapshot.Configs.Count == 0 && (first || members.Count > 0))
         {
             var reason = "the subscription holds no nodes";
             await store.SaveSubscriptionAsync(
@@ -284,10 +356,15 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     }
 
     // Почему подписка не прочитана, словами для её строки.
-    private static string Reason(Exception ex) =>
-        ex is HttpRequestException { InnerException: AuthenticationException }
-            ? "the certificate of the server is not trusted by this device"
-            : ex.Message;
+    private static string Reason(Exception ex, string url)
+    {
+        if (ex is HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } && Offline(ex))
+        {
+            return SubscriptionEntry.ConnectionInterrupted;
+        }
+
+        return SubscriptionTls.Message(ex, url) ?? ex.Message;
+    }
 
     private static string? Header(HttpResponseMessage response, string name)
     {

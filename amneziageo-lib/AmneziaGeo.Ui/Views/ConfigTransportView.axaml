@@ -60,42 +60,6 @@
           </Grid>
         </Border>
       </Grid>
-      <Button HorizontalAlignment="Left" IsVisible="{Binding CanEditProxyFailover}"
-              Command="{Binding OpenProxyFailoverCommand}" Content="{l:Tr Proxies_Failover}" />
-      <StackPanel Spacing="8" IsVisible="{Binding ShowProxyFailover}">
-        <CheckBox Content="{l:Tr Proxies_FailoverAuto}" IsChecked="{Binding AutomaticProxy}" />
-        <CheckBox Content="{l:Tr Proxies_Use}" IsChecked="{Binding AutomaticProxyEnabled}"
-                  IsEnabled="{Binding AutomaticProxy}" />
-        <Button HorizontalAlignment="Left" Content="{l:Tr Proxies_FailoverEnableAll}"
-                Command="{Binding EnableAllFailoverProxiesCommand}" />
-        <ItemsControl ItemsSource="{Binding ProxyFailoverRows}">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="vm:ProxyFailoverRow">
-              <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="4" Margin="0,2">
-                <CheckBox IsChecked="{Binding Enabled}" AutomationProperties.Name="{l:Tr Proxies_Use}" />
-                <TextBlock Grid.Column="1" Text="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="2" Command="{Binding MoveUpCommand}" Content="↑"
-                        AutomationProperties.Name="{l:Tr Proxies_FailoverUp}" />
-                <Button Grid.Column="3" Command="{Binding MoveDownCommand}" Content="↓"
-                        AutomationProperties.Name="{l:Tr Proxies_FailoverDown}" />
-                <Button Grid.Column="4" IsVisible="{Binding Manual}" Command="{Binding RemoveCommand}" Content="×"
-                        AutomationProperties.Name="{l:Tr Proxies_FailoverRemove}" />
-              </Grid>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-          <ComboBox ItemsSource="{Binding FailoverChoices}" SelectedItem="{Binding FailoverAddChoice}" HorizontalAlignment="Stretch">
-            <ComboBox.ItemTemplate>
-              <DataTemplate x:DataType="vm:TransportProxyChoice">
-                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
-              </DataTemplate>
-            </ComboBox.ItemTemplate>
-          </ComboBox>
-          <Button Grid.Column="1" Content="{l:Tr Proxies_FailoverAdd}" Command="{Binding AddFailoverProxyCommand}" />
-        </Grid>
-        <Button HorizontalAlignment="Right" Content="{l:Tr Proxies_FailoverSave}" Command="{Binding ApplyProxyFailoverCommand}" />
-      </StackPanel>
     </StackPanel>
 
     <Border Classes="rowsep" />
@@ -106,7 +70,8 @@
         <TextBlock Text="{l:Tr Transport_ServicesPortHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
       </StackPanel>
       <TextBox Classes="field" Width="110" HorizontalAlignment="Left" Text="{Binding ServicesPort}" PlaceholderText="{Binding ServicesPortDefault}"
-               ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
+               ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.AllowEmpty="True"
+               controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
                Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
                Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}"
                Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gapTop8}" />

@@ -52,6 +52,22 @@ public sealed class DnsProxyRulesTests
     }
 
     [Fact]
+    public void MovingBackFromBlockSelectsTheTunnelInOneUpdate()
+    {
+        var proxy = Proxy([]);
+        proxy.UpdateBuckets([GitHub], [], [YouTube]);
+        var blocked = proxy.NameVerdict("api.github.com");
+        Assert.Equal(RouteVerdict.Block, blocked);
+
+        var changed = proxy.UpdateBuckets([], [], [GitHub]);
+        var current = proxy.NameVerdict("api.github.com");
+        var removed = proxy.Departed(["api.github.com"]);
+        Assert.True(changed);
+        Assert.Equal(RouteVerdict.Proxy, current);
+        Assert.Empty(removed);
+    }
+
+    [Fact]
     public void AnEdit_TakesOutOfTheTunnel_ATrackedNameADirectOrBlockRuleNowClaims()
     {
         var proxy = Proxy([]);

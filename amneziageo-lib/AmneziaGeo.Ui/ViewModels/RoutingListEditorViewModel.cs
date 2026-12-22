@@ -973,12 +973,24 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
     /// <summary>
     /// Names where applications are added in this mode, shown in the buckets that take none.
     /// </summary>
-    public string AppBucketsHint => Loc.Instance.Get((OperatingSystem.IsAndroid(), GlobalProxyActive) switch
+    public string AppBucketsHint
     {
-        (_, true) => "Main_AppOnlyDirectHint",
-        (true, false) => "Main_AppProxyDirectHint",
-        _ => "Main_AppOnlyProxyHint",
-    });
+        get
+        {
+            if (OperatingSystem.IsWindows() && GlobalProxyActive)
+            {
+                return Loc.Instance.Get("Main_AppDirectBlockHint", DirectTabText, BlockTabText);
+            }
+
+            var key = (OperatingSystem.IsAndroid(), GlobalProxyActive) switch
+            {
+                (_, true) => "Main_AppOnlyDirectHint",
+                (true, false) => "Main_AppProxyDirectHint",
+                _ => "Main_AppOnlyProxyHint",
+            };
+            return Loc.Instance.Get(key);
+        }
+    }
 
     /// <summary>
     /// Whether the search field carries a magnifier beside the hint.
@@ -1258,6 +1270,11 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
         GeoSuggestions = filtered;
     }
 
+    protected virtual IpcCommand SaveCommand(IReadOnlyList<string> args)
+    {
+        return new IpcCommand(IpcContract.OpSaveRoutingList, args);
+    }
+
     /// <summary>
     /// Saves the list (insert or update) through the agent.
     /// </summary>
@@ -1285,7 +1302,8 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
             args.AddRange(ProxyRules.Select(r => $"proxy|{r}"));
             args.AddRange(DirectRules.Select(r => $"direct|{r}"));
             args.AddRange(BlockRules.Select(r => $"block|{r}"));
-            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpSaveRoutingList, args));
+            var command = SaveCommand(args);
+            var ack = await _connection.SendCommandAsync(command);
             if (ack.Ok && long.TryParse(ack.Message, NumberStyles.Integer, CultureInfo.InvariantCulture, out var resultId))
             {
                 _id = resultId;

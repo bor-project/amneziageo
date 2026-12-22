@@ -78,6 +78,8 @@
                <TextBlock Text="{l:Tr Main_UpdateAllButton}" />
              </Button>
            </Grid>
+           <Button Classes="linkbtn" HorizontalAlignment="Right"
+                   Content="{l:Tr Main_RestoreGeoDefaults}" Command="{Binding RestoreGeoDefaultsCommand}" />
            <ItemsControl ItemsSource="{Binding Sources}" IsVisible="{Binding HasSources}">
                <ItemsControl.ItemTemplate>
                  <DataTemplate x:DataType="vm:SourceItemViewModel">

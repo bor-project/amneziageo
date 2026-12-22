@@ -122,6 +122,24 @@ public sealed class GeoFileUpdaterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ADatabaseFromTheTunnelMustMatchTheDigestInHello()
+    {
+        var original = GeoIp("TT");
+        var expected = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(original));
+        var source = _source with { ExpectedSha256 = expected };
+        _feed.Body = GeoIp("UU");
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => _updater.FetchAsync(source));
+        Assert.Empty(_files.Written);
+        Assert.Null(await _store.GetGeoFileAsync(source.Name).ConfigureAwait(false));
+
+        _feed.Body = original;
+        var saved = await _updater.UpdateAsync(source).ConfigureAwait(false);
+        Assert.Equal(expected, saved.Sha256);
+        Assert.Equal(original, _files.Written[source.Name]);
+    }
+
+    [Fact]
     public async Task AFileWithoutACategory_FailsAtTheFetch()
     {
         _feed.Body = [];

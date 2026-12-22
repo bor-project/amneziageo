@@ -14,18 +14,26 @@ public sealed class FleetLentNamesTests
     [Fact]
     public void ANameARuleOfAnotherTunnelMatchesNamesThatTunnel()
     {
+        var youtube = new GeoDomain(GeoDomainKind.Domain, "youtube.com");
+        var tracker = new GeoDomain(GeoDomainKind.Full, "rutracker.org");
+        var bravo = new NameRules([youtube], [], []);
+        var charlie = new NameRules([tracker], [], []);
         var owners = new List<FleetLentOwner>
         {
-            new("bravo", new DomainMatcher([new GeoDomain(GeoDomainKind.Domain, "youtube.com")])),
-            new("charlie", new DomainMatcher([new GeoDomain(GeoDomainKind.Full, "rutracker.org")])),
+            new("bravo", bravo),
+            new("charlie", charlie),
         };
 
-        Assert.Equal("bravo", FleetLentNames.OwnerOf(owners, "www.youtube.com"));
-        Assert.Equal("charlie", FleetLentNames.OwnerOf(owners, "rutracker.org"));
+        var suffix = FleetLentNames.Pick(owners, "www.youtube.com");
+        var full = FleetLentNames.Pick(owners, "rutracker.org");
+        var other = FleetLentNames.Pick(owners, "example.com");
+        var subdomain = FleetLentNames.Pick(owners, "forum.rutracker.org");
+        var alone = FleetLentNames.Pick([], "www.youtube.com");
 
-        // A name none of them matches is answered here, as every other name is.
-        Assert.Null(FleetLentNames.OwnerOf(owners, "example.com"));
-        Assert.Null(FleetLentNames.OwnerOf(owners, "forum.rutracker.org"));
-        Assert.Null(FleetLentNames.OwnerOf([], "www.youtube.com"));
+        Assert.Equal("bravo", suffix.Owner);
+        Assert.Equal("charlie", full.Owner);
+        Assert.Null(other.Owner);
+        Assert.Null(subdomain.Owner);
+        Assert.Null(alone.Owner);
     }
 }

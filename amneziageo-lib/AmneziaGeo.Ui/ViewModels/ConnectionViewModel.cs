@@ -1,6 +1,7 @@
 using System.Net.NetworkInformation;
 using Avalonia.Media;
 using Avalonia.Threading;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -130,14 +131,18 @@ internal partial class ConnectionViewModel : ViewModelBase
     private string _updateFaultText = string.Empty;
 
     // When that failure began; hiding the mark holds it hidden until a new one begins.
+    private string _updateSourceKey = UpdateSources.OriginKey;
+
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ShowUpdateFault))]
-    private long _updateFaultSince;
+    private bool _hasUpdateFaultSources;
+
+    public IAsyncRelayCommand RetryUpdateCommand => _host.General.CheckUpdateCommand;
 
     /// <summary>
-    /// Whether the mark of a failed search for updates stands by the status.
+    /// Indicates whether the update source warning is visible.
     /// </summary>
-    public bool ShowUpdateFault => UpdateFaultText.Length > 0 && UpdateFaultSince != _prefs.HiddenUpdateFault;
+    public bool ShowUpdateFault => UpdateFaultText.Length > 0 &&
+        !string.Equals(_updateSourceKey, _prefs.MuteUpdateFaultSource, StringComparison.Ordinal);
 
     // The last dial gave up; keeps a failed trace on the status surfaces until the next connect.
     [ObservableProperty]
@@ -175,6 +180,13 @@ internal partial class ConnectionViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(RetryText))]
     [NotifyPropertyChangedFor(nameof(ConnectHint))]
     private int _retryAttempt;
+
+    private string? _retryPathSelection;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RetryPathErrorText))]
+    [NotifyPropertyChangedFor(nameof(ShowRetryPathError))]
+    private DialPathIssue _retryPathIssue;
 
     /// <summary>
     /// ctor
@@ -502,7 +514,10 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public IBrush LinkChurnBrush => _orange;
 
-    // Whether the resolver this machine sends its lookups to stopped answering.
+    private string? _dnsFailureReason;
+    private string? _dnsConflictProcess;
+
+    // Whether the system probe failed to reach the name proxy.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowNamesUnrouted))]
     [NotifyPropertyChangedFor(nameof(ConnectStatusBrush))]
@@ -515,9 +530,17 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool ShowNamesUnrouted => ConnState == 2 && NamesUnrouted;
 
     /// <summary>
-    /// Warning that another program resolves site addresses.
+    /// Describes the DNS check failure.
     /// </summary>
-    public string NamesUnroutedText => Loc.Instance.Get("Main_NamesUnrouted");
+    public string NamesUnroutedText => _dnsFailureReason switch
+    {
+        "port-in-use" when DnsConflict.HasProgramName(_dnsConflictProcess) =>
+            Loc.Instance.Get("Main_DnsPortInUseBy", _dnsConflictProcess),
+        "port-in-use" => Loc.Instance.Get("Main_DnsPortInUse"),
+        "proxy-no-response" => Loc.Instance.Get("Main_DnsProxyNoResponse"),
+        "system-resolver" => Loc.Instance.Get("Main_DnsSystemResolver"),
+        _ => Loc.Instance.Get("Main_NamesUnrouted"),
+    };
 
     /// <summary>
     /// Colour of the silent-resolver warning.
@@ -575,7 +598,21 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool ShowRetry => RetryAttempt >= 1;
 
     // "Attempt N" label; N counts the attempt now in flight (retries past the first).
-    public string RetryText => ShowRetry ? Loc.Instance.Get("MainVm_ConnectAttempt", RetryAttempt + 1) : string.Empty;
+    public string RetryText => AttemptText(RetryAttempt);
+
+    internal static string AttemptText(int failures) =>
+        failures > 0 ? Loc.Instance.Get("MainVm_ConnectAttempt", failures + 1) : string.Empty;
+
+    public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
+
+    public string RetryPathErrorText => PathErrorText(RetryPathIssue);
+
+    internal static string PathErrorText(DialPathIssue issue) => issue switch
+    {
+        DialPathIssue.Server => Loc.Instance.Get("MainVm_ConnectServerNoReply"),
+        DialPathIssue.Proxy => Loc.Instance.Get("MainVm_ConnectProxyNoReply"),
+        _ => string.Empty,
+    };
 
     // The notice banner's action label: retry a stalled disconnect (#14), else reconnect / retry a failed connect.
     public string NoticeActionText => TakeoverPending
@@ -658,10 +695,12 @@ internal partial class ConnectionViewModel : ViewModelBase
         ReconnectAvailable = false;
         RestartPending = false;
         SetDialTarget(null);
+        _retryPathSelection = null;
+        RetryPathIssue = DialPathIssue.None;
         ConnectFailed = false;
         DisconnectFailed = false;
         TakeoverPending = false;
-        NamesUnrouted = false;
+        ApplyDnsWarning(null);
     }
 
     /// <summary>
@@ -679,19 +718,17 @@ internal partial class ConnectionViewModel : ViewModelBase
         IsReady = true;
         BoundTarget = snapshot.BoundTarget;
         BoundStatus = snapshot.BoundStatus;
-        RetryAttempt = snapshot.RetryAttempt;
+        RetryAttempt = _host.ShowHomeFleet ? 0 : snapshot.RetryAttempt;
         RestartPending = snapshot.RestartRequired;
-        NamesUnrouted = snapshot.DnsUnreachable;
-        UpdateFaultText = IpcMessage.TryParse(snapshot.UpdateSourceError, out var faultKey, out var faultArgs)
-            ? Loc.Instance.Get(faultKey, faultArgs)
-            : snapshot.UpdateSourceError;
-        UpdateFaultSince = snapshot.UpdateSourceErrorSince;
+        ApplyDnsWarning(snapshot);
+        ApplyUpdateFault(snapshot);
         if (!ToggleInFlight && KnowsAsked(snapshot.Active))
         {
             IsTunnelActive = snapshot.Active;
         }
 
         ApplySelection(snapshot);
+        ApplyRetryPath(snapshot);
 
         // First catalogue in hand: measure every server once, so the home list opens carrying real numbers.
         if (!_probedOnce && _host.HasConfigs)
@@ -815,6 +852,34 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
     }
 
+    private void ApplyRetryPath(StatusSnapshot snapshot)
+    {
+        var selected = snapshot.SelectedTarget ?? snapshot.BoundTarget;
+        if (_retryPathSelection == selected)
+        {
+            _retryPathSelection = null;
+        }
+
+        RetryPathIssue = !_clearingActive && _retryPathSelection is null && ActiveConfig is { } config
+            && RetryAttempt >= DialPathProbe.FailedAttempts
+            && string.Equals(snapshot.RetryPathTarget, config.Name, StringComparison.Ordinal)
+            ? snapshot.RetryPathIssue : DialPathIssue.None;
+    }
+
+    private void ApplyDnsWarning(StatusSnapshot? snapshot)
+    {
+        var reason = snapshot?.DnsFailureReason;
+        var process = snapshot?.DnsConflictProcess;
+        if (_dnsFailureReason != reason || _dnsConflictProcess != process)
+        {
+            _dnsFailureReason = reason;
+            _dnsConflictProcess = process;
+            OnPropertyChanged(nameof(NamesUnroutedText));
+        }
+
+        NamesUnrouted = snapshot?.DnsUnreachable == true;
+    }
+
     // Re-raise everything the silent-server verdict feeds.
     private void NotifyServerSilentChanged()
     {
@@ -905,6 +970,12 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     partial void OnActiveConfigChanged(ConfigItemViewModel? oldValue, ConfigItemViewModel? newValue)
     {
+        RetryPathIssue = DialPathIssue.None;
+        if (!_suppressActivePush)
+        {
+            _retryPathSelection = newValue?.Name;
+        }
+
         if (oldValue is not null)
         {
             oldValue.IsSelected = false;
@@ -1000,6 +1071,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         _clearingActive = true;
+        RetryPathIssue = DialPathIssue.None;
         try
         {
             if (IsTunnelActive && !await DisconnectAsync())
@@ -1272,13 +1344,49 @@ internal partial class ConnectionViewModel : ViewModelBase
     [RelayCommand]
     private Task UpdateConfigs() => _host.Config.RefreshAllSubscriptionsCommand.ExecuteAsync(null);
 
-    // Hides the mark of the failed search for updates till a new failure begins.
     [RelayCommand]
-    private void HideUpdateFault()
+    private void MuteUpdateFault()
     {
-        _prefs.HiddenUpdateFault = UpdateFaultSince;
+        SetUpdateFaultMute(_updateSourceKey);
+    }
+
+    internal void ClearUpdateFaultMute() => SetUpdateFaultMute(string.Empty);
+
+    private void SetUpdateFaultMute(string source)
+    {
+        if (string.Equals(_prefs.MuteUpdateFaultSource, source, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _prefs.MuteUpdateFaultSource = source;
         _prefs.Save();
         OnPropertyChanged(nameof(ShowUpdateFault));
+    }
+
+    [RelayCommand]
+    private void OpenUpdateSources() => _host.ShowUpdateSources();
+
+    private void ApplyUpdateFault(StatusSnapshot snapshot)
+    {
+        HasUpdateFaultSources = snapshot.UpdateSources is { Count: > 0 };
+        var source = snapshot.UpdateSource.Length > 0 ? snapshot.UpdateSource : _updateSourceKey;
+        var sourceChanged = !string.Equals(_updateSourceKey, source, StringComparison.Ordinal);
+        _updateSourceKey = source;
+        if (snapshot.UpdateChecking ||
+            (snapshot.UpdateSource.Length > 0 && _prefs.MuteUpdateFaultSource.Length > 0 &&
+             !string.Equals(_prefs.MuteUpdateFaultSource, source, StringComparison.Ordinal)))
+        {
+            ClearUpdateFaultMute();
+        }
+
+        UpdateFaultText = IpcMessage.TryParse(snapshot.UpdateSourceError, out var faultKey, out var faultArgs)
+            ? Loc.Instance.Get(faultKey, faultArgs)
+            : snapshot.UpdateSourceError;
+        if (sourceChanged)
+        {
+            OnPropertyChanged(nameof(ShowUpdateFault));
+        }
     }
 
     // Hides the update warning till the servers name the next revisions.
@@ -1502,6 +1610,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     private async Task ChangeConnectionAsync(string? config, bool connect)
     {
         var request = ++_connectionRequest;
+        RetryPathIssue = DialPathIssue.None;
         AskActive(connect);
         BoundStatus = connect ? ConnectionStatus.Connecting : ConnectionStatus.Disconnecting;
         ToggleInFlight = true;
@@ -1587,6 +1696,7 @@ internal partial class ConnectionViewModel : ViewModelBase
             "ServiceLaunchFailed" => "MainVm_NoticeConnectFailed_ServiceLaunchFailed",
             "UnderlayUnreachable" => "MainVm_NoticeConnectFailed_UnderlayUnreachable",
             "AdapterStartFailed" => "MainVm_NoticeConnectFailed_AdapterStartFailed",
+            "NoVpnNode" => "MainVm_NoticeConnectFailed_NoVpnNode",
             "NoHandshake" or "SwitchNoHandshake" => "MainVm_NoticeConnectFailed_NoHandshake",
             "TransportRejected" => "MainVm_NoticeConnectFailed_TransportRejected",
             "Timeout" => "MainVm_NoticeConnectFailed_Timeout",

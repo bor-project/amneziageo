@@ -29,4 +29,9 @@ public static class StateKeys
     /// The addresses the geo sources took from servers, a source name and an address per line.
     /// </summary>
     public const string OfferedSourceAddresses = "geo-offered-urls";
+
+    /// <summary>
+    /// The project geo sources offered by the server.
+    /// </summary>
+    public const string ProjectGeoCatalog = "geo.project-catalog";
 }

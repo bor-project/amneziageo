@@ -20,7 +20,7 @@ internal sealed partial class TransportProxyCard : UserControl
     public TransportProxyCard()
     {
         InitializeComponent();
-        _reorder = new ListReorder<TransportProxyItemViewModel>(this, FacePart, MovePart, FooterPart, MoveFramePart, ReorderPart,
+        _reorder = new ListReorder<TransportProxyItemViewModel>(this, FacePart, MovePart, ActionsPart, DetailsPart, MoveFramePart, ReorderPart,
             () => (DataContext as TransportProxyItemViewModel)?.Address ?? string.Empty, () => Catalogue?.Sheet, SelectedPart);
         AddHandler(KeyDownEvent, OnCardKeyDown, RoutingStrategies.Tunnel);
     }

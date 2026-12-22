@@ -126,9 +126,9 @@ internal sealed class UiPreferences
     public string SkippedConfigUpdates { get; set; } = string.Empty;
 
     /// <summary>
-    /// When the failure of the search for updates whose mark the home screen hid began; 0 while none was hidden.
+    /// The update source with a hidden home screen warning.
     /// </summary>
-    public long HiddenUpdateFault { get; set; }
+    public string MuteUpdateFaultSource { get; set; } = string.Empty;
 
     /// <summary>
     /// Speed service the send leg of a probe uploads to; empty measures against the built-in one.
@@ -228,7 +228,7 @@ internal sealed class UiPreferences
             ["region-auto"] = RegionAuto,
             ["shown-update"] = ShownUpdateVersion,
             ["skipped-config-updates"] = SkippedConfigUpdates,
-            ["hidden-update-fault"] = HiddenUpdateFault.ToString(CultureInfo.InvariantCulture),
+            ["mute-update-fault"] = MuteUpdateFaultSource,
             ["probe-upload"] = ProbeUploadUrl,
             ["probe-path"] = ProbePath,
             ["accepted-terms"] = AcceptedTerms.ToString(CultureInfo.InvariantCulture),
@@ -321,10 +321,9 @@ internal sealed class UiPreferences
             prefs.SkippedConfigUpdates = skippedUpdates;
         }
 
-        if (values.TryGetValue("hidden-update-fault", out var hiddenFault)
-            && long.TryParse(hiddenFault, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hiddenSince))
+        if (values.TryGetValue("mute-update-fault", out var mutedFault))
         {
-            prefs.HiddenUpdateFault = hiddenSince;
+            prefs.MuteUpdateFaultSource = mutedFault;
         }
 
         if (values.TryGetValue("last-config", out var lastConfig))

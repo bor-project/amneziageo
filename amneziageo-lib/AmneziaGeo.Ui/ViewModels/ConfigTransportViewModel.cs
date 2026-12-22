@@ -583,7 +583,7 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
         // Any edit clears a stale validation / status line (#3).
         StatusMessage = string.Empty;
 
-        var dirty = ServicePortDirty || ProxySelectionDirty || UseWebSocket != _baseUseWebSocket
+        var dirty = ServicePortDirty || ProxySelectionDirty || _draftProxyPlanChanged || UseWebSocket != _baseUseWebSocket
             || !string.Equals(WebSocketHost, _baseWebSocketHost, StringComparison.Ordinal)
             || !string.Equals(WebSocketPort, _baseWebSocketPort, StringComparison.Ordinal)
             || AuthMode != _baseAuthMode
@@ -832,6 +832,11 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
                 {
                     return false;
                 }
+            }
+
+            if (ack.Ok && !await SaveDraftProxyPlanAsync())
+            {
+                return false;
             }
 
             // Only a failure reason stays inline; a reconnect need shows as the mark by the connect control (RestartRequired).

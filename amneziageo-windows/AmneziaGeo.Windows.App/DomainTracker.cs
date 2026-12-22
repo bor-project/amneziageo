@@ -8,18 +8,12 @@ using Microsoft.Extensions.Logging;
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Resolves tunneled domains to IPs on demand and keeps a live, in-memory set of RULE-BACKED resolutions
-/// (their /32 routes + allowed-ips). Resolutions are persisted to the domain_ips table and restored LAZILY:
-/// nothing is pre-resolved or bulk warm-started, and a matched domain is hydrated from the DB only when it is
-/// actually queried (<see cref="TryHydrateFromCacheAsync"/>), so memory holds just what this session used. A
-/// name that is NOT in any rule never lands here (it bypasses the tunnel, negatively cached by the DNS proxy).
-/// An actively-used domain self-heals via <see cref="Replace"/> (reachability-gated re-resolve + evict) and
-/// every change is written back, so a stale/dead CDN IP is dropped rather than accumulated.
+/// Tracks routes and allowed IPs for names in the active rules.
 /// </summary>
-internal sealed class DomainTracker(
+internal sealed partial class DomainTracker(
     IStateStore store,
-    RouteManager routes,
-    UapiClient uapi,
+    ITunnelRoutes routes,
+    ITunnelAllowedIps uapi,
     ILogger<DomainTracker> logger,
     string tunnelName,
     string peerPublicKey,
@@ -31,7 +25,15 @@ internal sealed class DomainTracker(
     SynSentReset? synReset = null)
 {
     private readonly object _lock = new();
-    private readonly Dictionary<string, HashSet<string>> _current = [];
+    private IReadOnlyList<string> _services = [];
+
+    private readonly record struct AddressTime(
+        DateTimeOffset ResolvedAt,
+        long Touched,
+        DateTimeOffset? LastUsedAt = null);
+
+    private readonly Dictionary<string, Dictionary<string, AddressTime>> _current = [];
+
     // App-discovered remote IPs, unioned into allowed-ips so the watcher and DNS path share one authority. Each
     // carries its last contact and ages on the same idle window as a name: an address nobody talks to is reclaimed
     // whatever put it here.
@@ -55,9 +57,6 @@ internal sealed class DomainTracker(
     // them - infrastructure routes (in _staticRoutes but not here, e.g. the tunnel resolver /32s) are never touched.
     private readonly HashSet<string> _listRoutes = new(stripV6 ? listRoutes.Where(c => !c.Contains(':')) : listRoutes, StringComparer.Ordinal);
 
-    // Last time each tracked domain was resolved or served; drives eviction on the same idle window the address
-    // cache uses, so a name nobody visits stops holding routes.
-    private readonly Dictionary<string, long> _touched = new(StringComparer.Ordinal);
     private long _idleTtlMs = Math.Max(routeTtlSeconds, 0) * 1000L;
     // Sweep cadence follows the window: a short lifetime is checked more often so it is actually honoured.
     private int _evictIntervalMs = EvictInterval(routeTtlSeconds);
@@ -76,13 +75,7 @@ internal sealed class DomainTracker(
         Volatile.Write(ref _evictIntervalMs, EvictInterval(seconds));
     }
 
-    // Baseline for the poll signal: list materialization generation.
-    private long? _knownGeneration;
-    private long _knownShare;
-
-    // Live geo-domain sink; rebuilt on materialization generation change so a source refresh takes effect without reconnect.
-    private volatile Action<IReadOnlyList<GeoDomain>, CancellationToken>? _onGeoDomainsChanged;
-
+    private bool _listApplied;
     private uint? _interfaceIndex;
 
     // The routing list currently projected onto this tunnel; tags persisted rows so a list's cached resolutions
@@ -93,22 +86,12 @@ internal sealed class DomainTracker(
     private readonly object _persistLock = new();
     private Task _persistTail = Task.CompletedTask;
 
-    // Kept only so any awaiter of WarmStartCompleted (e.g. the retained DnsProxy.SeedRoutesAsync) never hangs;
-    // this build has no DB warm start - the in-memory cache is populated purely on demand.
     private readonly TaskCompletionSource _warmStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
-    /// Completes immediately in this build (no DB warm start); retained for callers that still await it.
+    /// Signals the end of the initial route restore.
     /// </summary>
     public Task WarmStartCompleted => _warmStart.Task;
-
-    /// <summary>
-    /// Attaches the live geo-domain sink; a generation change rebuilds the proxy matcher without reconnect.
-    /// </summary>
-    public void SetGeoDomainSink(Action<IReadOnlyList<GeoDomain>, CancellationToken> sink)
-    {
-        _onGeoDomainsChanged = sink;
-    }
 
     /// <summary>
     /// Whether any tracked domain still holds this address.
@@ -120,7 +103,7 @@ internal sealed class DomainTracker(
         {
             foreach (var pair in _current)
             {
-                if (pair.Value.Contains(text))
+                if (pair.Value.ContainsKey(text))
                 {
                     return true;
                 }
@@ -142,19 +125,23 @@ internal sealed class DomainTracker(
             var result = new List<(string, IReadOnlyList<string>, int, int)>(_current.Count);
             foreach (var pair in _current)
             {
-                var touched = LastContactLocked(pair.Key, _touched.TryGetValue(pair.Key, out var last) ? last : now);
-                var idle = (int)Math.Clamp((now - touched) / 1000, 0, ttl);
-                result.Add((pair.Key, [.. pair.Value], idle, ttl));
+                var addresses = pair.Value;
+                var touched = addresses.Values.Max(time => time.Touched);
+                var contact = routing?.LastContact(addresses.Keys) ?? touched;
+                var last = Math.Max(touched, contact);
+                var seconds = (now - last) / 1000;
+                var idle = (int)Math.Clamp(seconds, 0, ttl);
+                result.Add((pair.Key, [.. addresses.Keys], idle, ttl));
             }
 
             return result;
         }
     }
 
-    // Marks a domain as in use; assumes _lock held.
-    private void TouchLocked(string key)
+    private void PersistLocked(string host, long listId)
     {
-        _touched[key] = Environment.TickCount64;
+        var addresses = _current[host].Select(pair => (pair.Key, pair.Value.ResolvedAt)).ToArray();
+        EnqueuePersist(() => store.SaveRoutingAnswersAsync(tunnelName, host, addresses, listId));
     }
 
     /// <summary>
@@ -170,10 +157,7 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// The last-good IPv4 addresses tracked for a domain (whose /32 routes are already installed), or null
-    /// when the domain is untracked or has no routable IPv4. Lets the DNS proxy answer a known domain from
-    /// live routing state instead of re-querying the tunnel resolver. IPv4-only: an A answer is synthesized
-    /// from these, so IPv6 is filtered here rather than trusting the stripV6 flag.
+    /// Returns the IPv4 routes held for this domain.
     /// </summary>
     public IReadOnlyList<string>? KnownIps(string domain)
     {
@@ -185,14 +169,12 @@ internal sealed class DomainTracker(
                 return null;
             }
 
-            TouchLocked(key);
-            var v4 = new List<string>();
-            foreach (var ip in set)
+            var v4 = set.Keys.Where(ip => !ip.Contains(':')).ToList();
+            var now = Environment.TickCount64;
+            var usedAt = DateTimeOffset.UtcNow;
+            foreach (var ip in v4)
             {
-                if (!ip.Contains(':'))
-                {
-                    v4.Add(ip);
-                }
+                set[ip] = set[ip] with { Touched = now, LastUsedAt = usedAt };
             }
 
             return v4.Count > 0 ? v4 : null;
@@ -206,7 +188,7 @@ internal sealed class DomainTracker(
     /// stale IP happens only via <see cref="Replace"/> (re-resolve) or <see cref="Remove"/> (left the lists).
     /// With <paramref name="late"/> the connections that left before the new routes are reset.
     /// </summary>
-    public void Add(string domain, IReadOnlyList<string> ips, bool persist = true, bool late = false)
+    public void Add(string domain, IReadOnlyList<string> ips, bool late = false)
     {
         var addedCidrs = new List<string>();
         lock (_lock)
@@ -221,13 +203,13 @@ internal sealed class DomainTracker(
             var key = domain.TrimEnd('.').ToLowerInvariant();
             // IPv4-only tunnel: never route IPv6 (no transit).
             var effective = stripV6 ? ips.Where(ip => !ip.Contains(':')) : ips;
-            _current.TryGetValue(key, out var old);
-            old ??= [];
+            _current.TryGetValue(key, out var tracked);
+            tracked ??= [];
 
             var added = new HashSet<string>();
             foreach (var ip in effective)
             {
-                if (old.Contains(ip) || added.Contains(ip))
+                if (tracked.ContainsKey(ip) || added.Contains(ip))
                 {
                     continue;
                 }
@@ -257,10 +239,17 @@ internal sealed class DomainTracker(
                 return;
             }
 
-            var union = new HashSet<string>(old);
-            union.UnionWith(added);
-            _current[key] = union;
-            TouchLocked(key);
+            var time = new AddressTime(DateTimeOffset.UtcNow, Environment.TickCount64);
+            foreach (var ip in ips)
+            {
+                if (added.Contains(ip) || (!late && tracked.ContainsKey(ip)))
+                {
+                    tracked[ip] = time;
+                }
+            }
+
+            _current[key] = tracked;
+            var union = tracked.Keys;
 
             logger.LogInformation("{Domain}: {Added} new address(es) now go through the tunnel, {Total} in total ({Ips})",
                 key, added.Count, union.Count, Brief(union));
@@ -269,17 +258,10 @@ internal sealed class DomainTracker(
                 RouteLog.Note($"resolve {key} -> [{string.Join(",", union)}] (+{addedCidrs.Count} route(s))");
             }
 
-            // Persist the domain's full current set. Skipped when hydrating (persist:false) - it already came
-            // from the DB, so re-writing the same rows would be pointless churn.
-            if (persist)
-            {
-                var snapshot = union.ToList();
-                var listId = _activeListId;
-                EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
-            }
+            PersistLocked(key, _activeListId);
         }
 
-        // Advertise off-lock: the UAPI pipe round-trip must not block concurrent resolves or serve-known lookups.
+        // Advertise off-lock: the UAPI pipe round-trip must not block concurrent resolves.
         // Route-before-answer still holds - the caller waits here before serving, just not while holding _lock.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         Adopt(addedCidrs);
@@ -374,12 +356,7 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// Refreshes a rule-backed domain from a fresh resolution, EVICTING addresses that dropped out of the
-    /// answer - unlike <see cref="Add"/>, which only unions. This is the self-heal path: when an actively-used
-    /// domain is re-resolved through the tunnel, a stale or dead CDN IP is actually removed from routes and
-    /// allowed-ips instead of lingering forever. Eviction is family-scoped: a v4-only answer never blanks the
-    /// domain's v6 routes (and vice versa). An empty/failed answer is ignored so a lost re-resolve cannot
-    /// blackhole a live domain.
+    /// Replaces routes for address families present in the new DNS answer.
     /// </summary>
     public void Replace(string domain, IReadOnlyList<string> ips)
     {
@@ -409,12 +386,13 @@ internal sealed class DomainTracker(
 
             // Install routes for genuinely new IPs; keep only those whose /32 actually installed. Collect the
             // added CIDRs so the engine gets only the delta, not a rebuild of the whole set.
-            var next = new HashSet<string>();
+            var next = new Dictionary<string, AddressTime>(StringComparer.Ordinal);
+            var time = new AddressTime(DateTimeOffset.UtcNow, Environment.TickCount64);
             foreach (var ip in effective)
             {
-                if (old.Contains(ip))
+                if (old.ContainsKey(ip))
                 {
-                    next.Add(ip);
+                    next[ip] = time;
                     continue;
                 }
 
@@ -426,29 +404,38 @@ internal sealed class DomainTracker(
 
                 if (routes.AddTunnelRoute(parsed, index.Value))
                 {
-                    next.Add(ip);
+                    next[ip] = time;
                     addedCidrs.Add(Cidr(parsed));
                 }
             }
 
             // Carry over old IPs of a family the answer did not cover, so a v4-only refresh keeps v6 routes.
-            foreach (var ip in old)
+            foreach (var (ip, previous) in old)
             {
                 var isV6 = ip.Contains(':');
                 if ((isV6 && !answerHasV6) || (!isV6 && !answerHasV4))
                 {
-                    next.Add(ip);
+                    next[ip] = previous;
                 }
             }
 
+            if (next.Count == 0)
+            {
+                return;
+            }
+
             _current[key] = next;
-            TouchLocked(key);
+            PersistLocked(key, _activeListId);
+            if (addedCidrs.Count == 0 && next.Count == old.Count)
+            {
+                return;
+            }
 
             // Evict old IPs that dropped out and are no longer referenced by any other domain or the app set.
             List<IPAddress>? stale = null;
-            foreach (var ip in old)
+            foreach (var ip in old.Keys)
             {
-                if (next.Contains(ip))
+                if (next.ContainsKey(ip))
                 {
                     continue;
                 }
@@ -465,21 +452,16 @@ internal sealed class DomainTracker(
                 staleCidrs.AddRange(stale.Select(Cidr));
             }
 
-            logger.LogInformation("{Domain}: refreshed, {Total} address(es) in the tunnel, {Evicted} dead one(s) dropped ({Ips})",
-                key, next.Count, stale?.Count ?? 0, Brief(next));
+            logger.LogDebug("{Domain}: refreshed, {Total} address(es) in the tunnel, {Evicted} old one(s) dropped ({Ips})",
+                key, next.Count, stale?.Count ?? 0, Brief(next.Keys));
             if (RouteLog.Enabled)
             {
-                RouteLog.Note($"re-resolve {key} -> [{string.Join(",", next)}] (evicted {stale?.Count ?? 0})");
+                RouteLog.Note($"re-resolve {key} -> [{string.Join(",", next.Keys)}] (evicted {stale?.Count ?? 0})");
             }
-
-            // Persist the re-resolved set so the heal survives a restart.
-            var snapshot = next.ToList();
-            var listId = _activeListId;
-            EnqueuePersist(() => store.SaveDomainResolutionAsync(tunnelName, new DomainResolution(key, snapshot), listId));
         }
 
         // Advertise the delta off-lock (O(new)); evictions already dropped their OS routes, and the pipe round-trip
-        // must not block concurrent resolves / serve-known held under _lock.
+        // must not block concurrent resolves.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         // Withdraw the evicted ones too: their routes are gone, and an allowed-ip left behind keeps accepting
         // inbound packets from that address for the rest of the session.
@@ -517,7 +499,7 @@ internal sealed class DomainTracker(
 
             // Compute stale before dropping the key; IsStillReferenced already excludes this domain.
             List<IPAddress>? stale = null;
-            foreach (var ip in ips)
+            foreach (var ip in ips.Keys)
             {
                 if (!IsStillReferenced(ip, key))
                 {
@@ -526,7 +508,6 @@ internal sealed class DomainTracker(
             }
 
             _current.Remove(key);
-            _touched.Remove(key);
 
             // Forget the persisted resolution too (domain left the routing lists).
             EnqueuePersist(() => store.DeleteDomainResolutionAsync(tunnelName, key));
@@ -538,7 +519,7 @@ internal sealed class DomainTracker(
                 staleCidrs.AddRange(stale.Select(Cidr));
             }
 
-            logger.LogInformation("{Domain}: no longer matches any rule; {Count} route(s) removed, its traffic now leaves directly", key, stale?.Count ?? 0);
+            logger.LogInformation("{Domain}: removed {Count} route(s) from this tunnel", key, stale?.Count ?? 0);
             if (RouteLog.Enabled)
             {
                 RouteLog.Note($"untrack {key} (-{stale?.Count ?? 0} route(s))");
@@ -550,63 +531,14 @@ internal sealed class DomainTracker(
         Forget(staleCidrs);
     }
 
-    /// <summary>
-    /// Hydrates a single matched domain from the persisted cache on demand (no bulk warm start). When the
-    /// domain is not already tracked, its last-good IPs are loaded from the DB and installed like a fresh
-    /// <see cref="Add"/> - so a queried domain seen in a previous session skips the (lossy) tunnel resolver.
-    /// Returns the routable v4 IPs for a serve-known answer, or null when nothing is cached (caller resolves).
-    /// </summary>
-    public async Task<IReadOnlyList<string>?> TryHydrateFromCacheAsync(string domain, Func<string, bool> isStillTunneled, CancellationToken ct = default)
+    internal Task PendingWrites()
     {
-        var key = domain.TrimEnd('.').ToLowerInvariant();
-        lock (_lock)
+        lock (_persistLock)
         {
-            if (_current.ContainsKey(key))
-            {
-                return null; // already in memory; the caller's KnownIps path serves it
-            }
+            return _persistTail;
         }
-
-        DomainResolution? cached;
-        try
-        {
-            cached = await store.GetDomainResolutionAsync(tunnelName, key, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "domain cache lookup failed for {Domain}", key);
-            return null;
-        }
-
-        if (cached is null || cached.Ips.Count == 0)
-        {
-            return null; // nothing cached -> caller resolves through the tunnel
-        }
-
-        // Re-check membership after the await: a list edit during the DB read may have swapped the matcher so
-        // this domain just left the lists (same guard as the resolve/Track path) - never pin a departed domain.
-        if (!isStillTunneled(domain))
-        {
-            return null;
-        }
-
-        // Install the cached set's routes/allowed-ips without a re-resolve; persist:false since it is the DB.
-        // Isolated like Track: an IPC/route failure during tunnel churn must not drop the query - returning null
-        // falls the caller through to a real resolve (which answers SERVFAIL) instead of leaving it unanswered.
-        try
-        {
-            Add(key, cached.Ips, persist: false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "hydrate route install failed for {Domain}", key);
-            return null;
-        }
-
-        return KnownIps(key);
     }
 
-    // Serialises this tunnel's resolution writes so a later change never lands in the DB before an earlier one.
     private void EnqueuePersist(Func<Task> op)
     {
         lock (_persistLock)
@@ -630,9 +562,7 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// Watches for routing-list changes and reconciles the static geoip ranges + rebuilds the proxy matcher
-    /// live (so a source refresh takes effect without reconnect). There is no warm start and no bulk
-    /// re-resolve: rule-backed domains are (re)resolved purely on demand by the DNS proxy.
+    /// Restores current domain routes and expires idle entries.
     /// </summary>
     public async Task RunAsync(CancellationToken ct)
     {
@@ -640,31 +570,32 @@ internal sealed class DomainTracker(
         {
             while (routes.FindTunnelIndex(tunnelName) is null)
             {
-                await Task.Delay(500, ct);
+                await Task.Delay(500, ct).ConfigureAwait(false);
             }
 
-            // No bulk DB warm start: resolutions are hydrated lazily per queried domain. Release any awaiter.
-            _warmStart.TrySetResult();
-
-            // Seed the active routing list id so persisted rows are tagged for list-scoped cleanup.
             try
             {
-                var listId = await store.GetActiveRoutingListIdAsync(tunnelName) ?? 0;
+                var listId = await store.GetActiveRoutingListIdAsync(tunnelName, ct).ConfigureAwait(false) ?? 0;
                 lock (_lock)
                 {
-                    _activeListId = listId;
+                    if (!_listApplied)
+                    {
+                        _activeListId = listId;
+                    }
                 }
+
+                await RestoreNamesAsync(listId, ct).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                logger.LogDebug(ex, "initial active routing list id lookup failed for {Tunnel}", tunnelName);
+                logger.LogWarning(ex, "Unable to restore known addresses for {Tunnel}", tunnelName);
             }
 
-            // A rule change is announced by the agent over the runtime pipe; the only work left on this loop is
-            // reclaiming names nobody visits.
+            _warmStart.TrySetResult();
             while (true)
             {
-                await Task.Delay(Volatile.Read(ref _evictIntervalMs), ct);
+                var interval = Volatile.Read(ref _evictIntervalMs);
+                await Task.Delay(interval, ct).ConfigureAwait(false);
                 try
                 {
                     EvictIdle();
@@ -687,21 +618,8 @@ internal sealed class DomainTracker(
         }
     }
 
-    // Last contact with a name: its own resolutions, or traffic to any address it holds. Without the second the
-    // name would be evicted out from under a live flow whenever the resolver answered from its own cache.
-    private long LastContactLocked(string domain, long resolved)
-    {
-        if (!_current.TryGetValue(domain, out var ips) || routing?.LastContact(ips) is not { } contact)
-        {
-            return resolved;
-        }
-
-        return Math.Max(resolved, contact);
-    }
-
-    // Drops what nobody has touched for the idle window - names and app destinations alike - releasing their /32
-    // routes and allowed-ips, while the persisted resolution stays as the hydration cache the next query reads.
-    private void EvictIdle()
+    // Releases idle routes and allowed IPs.
+    internal void EvictIdle()
     {
         var now = Environment.TickCount64;
         var idleTtlMs = Volatile.Read(ref _idleTtlMs);
@@ -711,21 +629,32 @@ internal sealed class DomainTracker(
         List<IPAddress>? stale = null;
         lock (_lock)
         {
-            foreach (var pair in _touched)
+            foreach (var (domain, addresses) in _current)
             {
-                if (now - LastContactLocked(pair.Key, pair.Value) > idleTtlMs)
+                foreach (var (ip, time) in addresses)
                 {
-                    domains.Add(pair.Key);
+                    if (now - time.Touched < idleTtlMs)
+                    {
+                        continue;
+                    }
+
+                    var last = LastTrafficLocked(ip, time.Touched);
+                    if (now - last >= idleTtlMs)
+                    {
+                        addresses.Remove(ip);
+                        released.Add(ip);
+                    }
+                }
+
+                if (addresses.Count == 0)
+                {
+                    domains.Add(domain);
                 }
             }
 
-            foreach (var key in domains)
+            foreach (var domain in domains)
             {
-                _touched.Remove(key);
-                if (_current.Remove(key, out var ips))
-                {
-                    released.UnionWith(ips);
-                }
+                _current.Remove(domain);
             }
 
             // An app destination ages like a name: its clock is the traffic to it, whatever routed it here. A
@@ -800,32 +729,27 @@ internal sealed class DomainTracker(
     }
 
     /// <summary>
-    /// Applies a routing list the agent just persisted: squares the standing ranges with <paramref name="standing"/>,
-    /// retags persisted rows and rebuilds the domain matcher. Newly listed domains are not pre-resolved - they
-    /// resolve when first queried.
+    /// Updates the static routes and the active list.
     /// </summary>
-    public void ApplyList(AmneziaGeo.Decl.ActiveRoutingListMaterialization current, IReadOnlyList<string>? standing, CancellationToken ct)
+    public void ApplyList(ActiveRoutingListMaterialization current, IReadOnlyList<string>? standing)
     {
-        if (current.Generation == _knownGeneration && current.Share == _knownShare)
-        {
-            return;
-        }
-
-        if (standing is not null)
-        {
-            ReconcileStaticRoutes(standing);
-        }
-
-        // Retag before the matcher rebuild: a domain newly matched under the new list must persist with the
-        // correct list_id, not the previous one.
         lock (_lock)
         {
-            _activeListId = current.ListId;
-        }
+            if (standing is not null)
+            {
+                ReconcileStaticRoutes(standing);
+            }
 
-        _onGeoDomainsChanged?.Invoke(current.Domains, ct);
-        _knownGeneration = current.Generation;
-        _knownShare = current.Share;
+            if (_activeListId != current.ListId)
+            {
+                _learned.Clear();
+                _ipToNames.Clear();
+                _nameToIps.Clear();
+            }
+
+            _activeListId = current.ListId;
+            _listApplied = true;
+        }
     }
 
     /// <summary>
@@ -860,7 +784,7 @@ internal sealed class DomainTracker(
             (allHandled, addedCidrs) = RouteAppIpsLocked(ips, datagrams);
         }
 
-        // Advertise off-lock so the pipe round-trip never blocks the DNS resolve / serve-known path on _lock.
+        // Advertise off-lock so the pipe round-trip never blocks the DNS resolver on _lock.
         uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
         Adopt(addedCidrs);
         Reset(addedCidrs);
@@ -951,9 +875,11 @@ internal sealed class DomainTracker(
             {
                 _ipToNames.Clear();
                 _nameToIps.Clear();
+                _learned.Clear();
                 _promotedApps.Clear();
             }
 
+            RememberAnswer(key, ips);
             var fwd = _nameToIps.TryGetValue(key, out var f) ? f : (_nameToIps[key] = new(StringComparer.Ordinal));
             foreach (var ip in ips)
             {
@@ -1060,17 +986,19 @@ internal sealed class DomainTracker(
         return string.Empty;
     }
 
-    // True when an IP is still held by another tracked domain or _appIps, excluding the just-applied set.
+    // Проверяет, остались ли другие владельцы маршрута.
     private bool IsStillReferenced(string ip, string excludeKey)
     {
-        if (_appIps.ContainsKey(ip))
+        var prefix = ip.Contains(':') ? 128 : 32;
+        var route = $"{ip}/{prefix}";
+        if (_listRoutes.Contains(route) || _services.Contains(route) || _appIps.ContainsKey(ip))
         {
             return true;
         }
 
         foreach (var (k, set) in _current)
         {
-            if (k != excludeKey && set.Contains(ip))
+            if (k != excludeKey && set.ContainsKey(ip))
             {
                 return true;
             }
@@ -1120,71 +1048,138 @@ internal sealed class DomainTracker(
         return $"{ip}/{prefix}";
     }
 
-    // Reconciles the routing list's static geoip ranges live on a list change: adds ranges new to the list and
-    // removes ranges that left it. Only the list subset (_listRoutes) is touched; infrastructure routes such as
-    // the tunnel-DNS /32s are never removed.
-    private void ReconcileStaticRoutes(IReadOnlyList<string> freshRoutes)
+    public void SetServices(IReadOnlyList<string> routesInUse)
     {
-        var addedCidrs = new List<string>();
         lock (_lock)
         {
+            foreach (var old in _services)
+            {
+                if (!_listRoutes.Contains(old))
+                {
+                    _staticRoutes.Remove(old);
+                }
+            }
+
+            _services = routesInUse;
+            _staticRoutes.UnionWith(routesInUse);
+        }
+    }
+
+    public bool KeepsRoute(string route)
+    {
+        lock (_lock)
+        {
+            if (_listRoutes.Contains(route))
+            {
+                return true;
+            }
+
+            var slash = route.IndexOf('/');
+            var ip = slash < 0 ? route : route[..slash];
+            return _appIps.ContainsKey(ip) || _current.Values.Any(set => set.ContainsKey(ip));
+        }
+    }
+
+    public bool PrepareRanges(IReadOnlyList<string> freshRoutes)
+    {
+        lock (_lock)
+        {
+            var added = freshRoutes.Where(cidr => !stripV6 || !cidr.Contains(':'))
+                .Except(_listRoutes, StringComparer.Ordinal).ToList();
+            if (added.Count == 0)
+            {
+                return true;
+            }
+
             var index = EnsureIndex();
             if (index is null)
+            {
+                return false;
+            }
+
+            uapi.FlushWithdrawals();
+            if (!uapi.AddAllowedIps(tunnelName, peerPublicKey, added))
+            {
+                return false;
+            }
+
+            var rejected = new List<string>();
+            foreach (var cidr in added)
+            {
+                if (!_services.Contains(cidr) && !routes.AddTunnelCidr(cidr, index.Value))
+                {
+                    if (!RetainedHost(cidr))
+                    {
+                        rejected.Add(cidr);
+                    }
+
+                    continue;
+                }
+
+                _staticRoutes.Add(cidr);
+                _listRoutes.Add(cidr);
+            }
+
+            if (rejected.Count > 0)
+            {
+                uapi.RemoveAllowedIps(tunnelName, peerPublicKey, rejected);
+            }
+
+            return added.All(_listRoutes.Contains);
+        }
+    }
+
+    private bool RetainedHost(string cidr)
+    {
+        var host = cidr.EndsWith("/32", StringComparison.Ordinal) || cidr.EndsWith("/128", StringComparison.Ordinal);
+        return host && KeepsRoute(cidr);
+    }
+
+    private void ReconcileStaticRoutes(IReadOnlyList<string> freshRoutes)
+    {
+        lock (_lock)
+        {
+            if (!PrepareRanges(freshRoutes))
+            {
+                throw new InvalidOperationException("The new tunnel ranges could not be installed.");
+            }
+
+            var removed = _listRoutes.Except(freshRoutes, StringComparer.Ordinal).ToList();
+            if (removed.Count == 0)
             {
                 return;
             }
 
-            // v4-only tunnel: never route IPv6.
-            var fresh = new HashSet<string>(
-                stripV6 ? freshRoutes.Where(c => !c.Contains(':')) : freshRoutes,
-                StringComparer.Ordinal);
-
-            foreach (var cidr in fresh)
+            var index = EnsureIndex();
+            if (index is null)
             {
-                if (!_listRoutes.Add(cidr))
+                throw new InvalidOperationException("The tunnel adapter is unavailable.");
+            }
+
+            var withdrawn = new List<string>();
+            foreach (var cidr in removed)
+            {
+                _listRoutes.Remove(cidr);
+                if (_services.Contains(cidr))
                 {
                     continue;
                 }
 
-                // Advertise the range only once its route is installed, so routes and allowed-ips stay in sync.
-                if (routes.AddTunnelCidr(cidr, index.Value))
-                {
-                    _staticRoutes.Add(cidr);
-                    addedCidrs.Add(cidr);
-                }
-                else
-                {
-                    _listRoutes.Remove(cidr);
-                }
-            }
-
-            // Remove ranges that left the list. Delete the OS route FIRST (traffic then falls back to the default
-            // route = direct); rebuild allowed-ips after. The reverse order would leave a route-to-tunnel with no
-            // matching allowed-ip = blackhole.
-            var removed = 0;
-            foreach (var cidr in _listRoutes.Where(c => !fresh.Contains(c)).ToList())
-            {
-                _listRoutes.Remove(cidr);
                 _staticRoutes.Remove(cidr);
+                if (RetainedHost(cidr))
+                {
+                    continue;
+                }
+
                 routes.RemoveTunnelCidr(cidr, index.Value);
-                removed++;
+                withdrawn.Add(cidr);
             }
 
-            if (addedCidrs.Count > 0)
+            if (!uapi.RemoveAllowedIps(tunnelName, peerPublicKey, withdrawn))
             {
-                logger.LogInformation("{Count} new address range(s) added to the tunnel without reconnecting", addedCidrs.Count);
+                logger.LogWarning("{Name}: the engine did not withdraw {Count} obsolete allowed IPs", tunnelName, withdrawn.Count);
             }
-
-            if (removed > 0)
-            {
-                logger.LogInformation("{Count} address range(s) left the rules and were removed from the tunnel", removed);
-            }
-
         }
-
-        // Advertise added ranges off-lock (O(added)); removed ranges need no engine update - their OS routes are
-        // already gone, and the pipe round-trip must not block resolves waiting on _lock.
-        uapi.AddAllowedIps(tunnelName, peerPublicKey, addedCidrs);
     }
 
     private uint? EnsureIndex()

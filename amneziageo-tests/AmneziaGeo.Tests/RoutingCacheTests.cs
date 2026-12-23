@@ -665,6 +665,119 @@ public sealed class RoutingCacheTests
         Assert.Equal(new[] { YandexAddress }, applier.Tunneled);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HomeDnsDoesNotKeepAnAppClaimAfterRuleChanges(bool direct)
+    {
+        const string subnet = "192.168.178.0/24";
+        var router = Numeric("192.168.178.1");
+        var dns = Numeric("192.168.178.53");
+        var applier = new FakeApplier { Generation = 1 };
+        var bypass = direct ? new[] { subnet } : [];
+        var cache = Cache(applier, true, direct: bypass);
+        cache.Stand([subnet]);
+        cache.Note(router, app: true);
+        cache.Note(dns, app: false);
+        cache.Note(dns, app: true);
+
+        Assert.Empty(applier.Tunneled);
+        var held = cache.Snapshot();
+        Assert.All(held, entry => Assert.False(entry.ByApp));
+        cache.Rebuild([], [], [subnet]);
+        Assert.Contains(router, applier.Dropped);
+        Assert.Contains(dns, applier.Dropped);
+    }
+
+    [Fact]
+    public async Task HomeDnsRestoredFromAnOldAppClaimFollowsCurrentRules()
+    {
+        var before = new FakeApplier { Generation = 1 };
+        var previous = Cache(before, true, hot: 10);
+        var dns = Numeric(LanAddress);
+        previous.Note(dns, app: true);
+        var saved = previous.Hot();
+        var legacy = Assert.Single(saved);
+        Assert.True(legacy.ByApp);
+
+        var after = new FakeApplier { Generation = 1 };
+        var cache = Cache(after, true, hot: 10);
+        cache.Stand([LanRange]);
+        cache.Restore(saved);
+        await cache.WarmAsync(CancellationToken.None).ConfigureAwait(false);
+        Assert.Empty(after.Tunneled);
+        Assert.Contains(dns, after.Permitted);
+        var current = cache.Hot();
+        var restored = Assert.Single(current);
+        Assert.False(restored.ByApp);
+        cache.Rebuild([], [], [LanRange]);
+        Assert.Contains(dns, after.Dropped);
+    }
+
+    [Fact]
+    public void HomeDnsReleasesOnlyTheAppRouteThatBecameLocal()
+    {
+        const string remote = "10.19.1.53";
+        var dns = Numeric(LanAddress);
+        var other = Numeric(remote);
+        var external = Numeric(YandexAddress);
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true);
+        cache.Note(dns, app: true);
+        cache.Note(other, app: true);
+        cache.Note(external, app: true);
+        Assert.Equal(3, applier.Tunneled.Count);
+
+        cache.Stand([LanRange]);
+        cache.Stand([LanRange]);
+        Assert.Equal([LanAddress], applier.Untunneled);
+        Assert.Contains(dns, applier.Permitted);
+
+        cache.Stand([]);
+        cache.Note(dns, app: true);
+        Assert.Equal(4, applier.Tunneled.Count);
+        Assert.Equal(LanAddress, applier.Tunneled[^1]);
+    }
+
+    [Fact]
+    public async Task HomeDnsIsPermittedForDatagramsFromMatchedApps()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true);
+        cache.Stand([LanRange]);
+        cache.SetAppMatch(_ => true);
+        cache.SetDatagramRule(_ => true);
+        var dns = IPAddress.Parse(LanAddress);
+        cache.Report(dns, "matched.exe", datagram: true);
+        await PumpAsync(cache, () => applier.Permitted.Count > 0).ConfigureAwait(false);
+
+        var expected = Numeric(LanAddress);
+        Assert.Contains(expected, applier.Permitted);
+        Assert.Empty(applier.PermittedStreams);
+        Assert.Empty(applier.Tunneled);
+    }
+
+    [Fact]
+    public void HomeDnsDoesNotReclaimAnAppRouteAfterAProbe()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var cache = Cache(applier, true);
+        var dns = Numeric(LanAddress);
+        cache.Note(dns, app: true);
+        var address = IPAddress.Parse(LanAddress);
+        var probe = cache.Force(address, RouteVerdict.Direct);
+        Assert.NotNull(probe);
+        cache.Stand([LanRange]);
+        cache.Unforce(probe);
+
+        Assert.Single(applier.Tunneled);
+        Assert.Single(applier.Untunneled);
+        var held = cache.Snapshot();
+        var entry = Assert.Single(held);
+        Assert.False(entry.ByApp);
+        Assert.Equal(RoutePlan.Permit, entry.Plan);
+    }
+
     [Fact]
     public void InSplit_AppOwnedDestinationInANetworkTheMachineStandsIn_KeepsTheMachinesPath()
     {

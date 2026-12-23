@@ -689,6 +689,51 @@ internal sealed partial class DomainTracker(
             return;
         }
 
+        WithdrawHosts(stale);
+        logger.LogInformation("{Domains} domain(s) and {Apps} app destination(s) went unused; {Routes} route(s) removed, they return to the tunnel when used again",
+            domains.Count, apps.Count, stale.Count);
+    }
+
+    internal bool IsLocal(IPAddress address)
+    {
+        return routing?.IsLocal(address) == true;
+    }
+
+    internal void ReleaseLocalAppIps()
+    {
+        if (routing is null)
+        {
+            return;
+        }
+
+        var stale = new List<IPAddress>();
+        lock (_lock)
+        {
+            foreach (var ip in _appIps.Keys)
+            {
+                if (!IPAddress.TryParse(ip, out var address) || !routing.IsLocal(address))
+                {
+                    continue;
+                }
+
+                _appIps.Remove(ip);
+                _udpIps.Remove(ip);
+                var cidr = Cidr(address);
+                if (!_staticRoutes.Contains(cidr) && !IsStillReferenced(ip, string.Empty))
+                {
+                    stale.Add(address);
+                }
+            }
+        }
+
+        if (stale.Count > 0)
+        {
+            WithdrawHosts(stale);
+        }
+    }
+
+    private void WithdrawHosts(List<IPAddress> stale)
+    {
         var index = EnsureIndex();
         if (index is not null)
         {
@@ -698,8 +743,6 @@ internal sealed partial class DomainTracker(
         var staleCidrs = stale.Select(Cidr).ToList();
         uapi.QueueRemoveAllowedIps(tunnelName, peerPublicKey, staleCidrs);
         Forget(staleCidrs);
-        logger.LogInformation("{Domains} domain(s) and {Apps} app destination(s) went unused; {Routes} route(s) removed, they return to the tunnel when used again",
-            domains.Count, apps.Count, stale.Count);
     }
 
     // Last traffic to a single address, as the routing cache saw it; without it an app destination would age on the
@@ -793,7 +836,10 @@ internal sealed partial class DomainTracker(
 
     // Installs /32(/128) routes for app IPs; assumes _lock held. Returns the CIDRs whose routes were installed so
     // the caller advertises them to the engine OFF-lock, plus whether every input IP was handled (else caller retries).
-    private (bool AllHandled, List<string> AddedCidrs) RouteAppIpsLocked(IEnumerable<string> ips, bool datagrams = false)
+    private (bool AllHandled, List<string> AddedCidrs) RouteAppIpsLocked(
+        IEnumerable<string> ips,
+        bool datagrams = false,
+        List<string>? remotes = null)
     {
         var addedCidrs = new List<string>();
         var index = EnsureIndex();
@@ -814,6 +860,7 @@ internal sealed partial class DomainTracker(
 
             if (_appIps.ContainsKey(ip))
             {
+                remotes?.Add(ip);
                 _appIps[ip] = now;
                 if (!datagrams)
                 {
@@ -823,6 +870,13 @@ internal sealed partial class DomainTracker(
                 continue;
             }
 
+            var parsed = IPAddress.Parse(ip);
+            if (IsLocal(parsed))
+            {
+                continue;
+            }
+
+            remotes?.Add(ip);
             // Bound the set so a chatty app cannot grow it without limit.
             if (_appIps.Count >= 8192)
             {
@@ -830,8 +884,6 @@ internal sealed partial class DomainTracker(
                 break;
             }
 
-            // Record the IP only once its /32 route is installed, so routes and allowed-ips stay in sync.
-            var parsed = IPAddress.Parse(ip);
             if (KeptOffTunnel(parsed))
             {
                 continue;
@@ -932,13 +984,14 @@ internal sealed partial class DomainTracker(
     /// </summary>
     public bool NoteAppRemotes(IReadOnlyList<string> ips)
     {
-        List<string> addedCidrs;
+        var addedCidrs = default(List<string>);
         var promoted = default(List<string>);
-        bool allHandled;
+        var remotes = new List<string>(ips.Count);
+        var allHandled = false;
         lock (_lock)
         {
-            (allHandled, addedCidrs) = RouteAppIpsLocked(ips);
-            foreach (var ip in ips)
+            (allHandled, addedCidrs) = RouteAppIpsLocked(ips, remotes: remotes);
+            foreach (var ip in remotes)
             {
                 // Promote only from an IP mapped to a single known domain: a shared anycast edge (Cloudflare) would
                 // otherwise promote unrelated sites that merely share it, routing their process-agnostic traffic too.
@@ -979,7 +1032,11 @@ internal sealed partial class DomainTracker(
             }
         }
 
-        _onAppDestinations?.Invoke(ips);
+        if (remotes.Count > 0)
+        {
+            _onAppDestinations?.Invoke(remotes);
+        }
+
         return allHandled;
     }
 

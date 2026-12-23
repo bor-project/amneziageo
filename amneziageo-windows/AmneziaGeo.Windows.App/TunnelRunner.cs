@@ -1073,14 +1073,14 @@ internal sealed partial class TunnelRunner(
                 {
                 }
             });
-            _ = Task.Run(() => appDns.RunAsync(sessionCts.Token));
+            appDns.Watch(sessionCts.Token);
         }
 
         // An ask reported only after the answer went out still routes what the name answered with, for the next try.
         if (proxy is not null && passDns is not null)
         {
             passDns.NameLearned += proxy.PassKnown;
-            _ = Task.Run(() => passDns.RunAsync(sessionCts.Token));
+            passDns.Watch(sessionCts.Token);
         }
 
         if (tracker is not null)
@@ -2464,10 +2464,17 @@ internal sealed partial class TunnelRunner(
 
     private bool ApplyAppRules(RoutingCache routing, RoutingList? list, string tunnelName)
     {
-        var changed = _appMatcher?.Reload(ApplicationRules(list, RouteRole.Proxy)) == true;
-        changed |= _directAppMatcher?.Reload(ApplicationRules(list, RouteRole.Direct)) == true;
-        changed |= _blockAppMatcher?.Reload(ApplicationRules(list, RouteRole.Block)) == true;
-        if (!changed)
+        var proxyRules = ApplicationRules(list, RouteRole.Proxy);
+        var directRules = ApplicationRules(list, RouteRole.Direct);
+        var blockRules = ApplicationRules(list, RouteRole.Block);
+        var tunnel = _appMatcher?.Reload(proxyRules) == true;
+        var direct = _directAppMatcher?.Reload(directRules) == true;
+        var block = _blockAppMatcher?.Reload(blockRules) == true;
+        if (tunnel || direct)
+        {
+            session.Proxy?.RefreshApplications(tunnel, direct);
+        }
+        else if (!block)
         {
             return false;
         }

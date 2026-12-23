@@ -859,6 +859,14 @@ internal sealed partial class DomainTracker(
         return (allHandled, addedCidrs);
     }
 
+    public void ClearAppPromotions()
+    {
+        lock (_lock)
+        {
+            _promotedApps.Clear();
+        }
+    }
+
     /// <summary>
     /// Records a real DNS resolution into the app-promotion hint cache (name->IPs + reverse index). When the
     /// name is already app-promoted, its IPs are routed immediately so a promoted app domain's fresh sibling

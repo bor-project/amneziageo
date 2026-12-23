@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Net;
+using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
 using AmneziaGeo.Windows.App.Fleet;
@@ -92,6 +94,70 @@ public sealed class DnsAppTests
         Assert.Equal([LentAddress], DnsMessage.Addresses(first!).Select(address => address.ToString()));
         Assert.DoesNotContain(LentAddress, DnsMessage.Addresses(answer!).Select(address => address.ToString()));
         Assert.Equal(1, lent.Asked);
+    }
+
+    [WindowsFact("matches the DNS caller by Windows process id")]
+    public void ReplacingRulesClearsMarksAndPidDecisions()
+    {
+        var matcher = new AppMatcher([ThisProgram], NullLogger<AppMatcher>.Instance);
+        using var tracker = new AppDnsTracker(matcher, NullLogger<AppDnsTracker>.Instance);
+        var pid = (uint)Environment.ProcessId;
+        tracker.Report(pid, Name);
+        Assert.True(tracker.IsTunneled(Name));
+
+        matcher.Reload(["name=other-probe.exe"]);
+        tracker.Refresh();
+        Assert.False(tracker.IsTunneled(Name));
+        Assert.False(tracker.AskedSince(Name, 0));
+        tracker.Report(pid, Name);
+        Assert.False(tracker.IsTunneled(Name));
+
+        matcher.Reload([]);
+        tracker.Refresh();
+        tracker.MarkName(Name);
+        Assert.False(tracker.IsTunneled(Name));
+    }
+
+    [Fact]
+    public Task Ipv6AnswersRespectApplicationChanges() => CheckIpv6Async();
+
+    private static async Task CheckIpv6Async()
+    {
+        var matcher = new AppMatcher([], NullLogger<AppMatcher>.Instance);
+        using var tracker = new AppDnsTracker(matcher, NullLogger<AppDnsTracker>.Instance);
+        var upstream = new NameUpstream(DnsTransports.Plain, (query, _) =>
+        {
+            var packet = DnsMessage.BuildNoData(query);
+            var response = new List<byte>(packet);
+            response[7] = 1;
+            response.AddRange([0xc0, 0x0c, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+            var address = IPAddress.IPv6Loopback.GetAddressBytes();
+            response.AddRange(address);
+            var bytes = response.ToArray();
+            return Task.FromResult(bytes);
+        });
+        var domain = new GeoDomain(GeoDomainKind.Domain, Name);
+        var proxy = new DnsProxy([domain], [], Nowhere, Nowhere, null, [], true, [], [], null,
+            NullLogger<DnsProxy>.Instance, stripV6: false, appDns: tracker, listen: false,
+            dnsTransport: DnsTransports.Plain, tunnelResolver: upstream);
+        var query = DnsMessage.BuildQuery(Name, 28);
+        matcher.Reload(["name=probe.exe"]);
+        proxy.RefreshApplications(true, false);
+        tracker.MarkName(Name);
+        var answer = await proxy.AnswerAsync(query, CancellationToken.None).ConfigureAwait(false);
+        Assert.NotNull(answer);
+        var ttl = DnsMessage.MinTtl(answer);
+        var addresses = DnsMessage.Addresses(answer);
+        Assert.Equal(0, ttl);
+        Assert.Equal([IPAddress.IPv6Loopback], addresses);
+
+        matcher.Reload([]);
+        proxy.RefreshApplications(true, false);
+        Assert.False(tracker.IsTunneled(Name));
+        answer = await proxy.AnswerAsync(query, CancellationToken.None).ConfigureAwait(false);
+        Assert.NotNull(answer);
+        ttl = DnsMessage.MinTtl(answer);
+        Assert.Equal(60, ttl);
     }
 
     // The rule that names the test host itself.

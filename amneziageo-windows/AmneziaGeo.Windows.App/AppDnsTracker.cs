@@ -34,10 +34,12 @@ internal sealed partial class AppDnsTracker : IDisposable
     private readonly ConcurrentDictionary<string, long> _asked = new(StringComparer.Ordinal);
     // Completed and replaced on every reported ask, so a waiting answer wakes as its asker is reported.
     private TaskCompletionSource _reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    // ETW handler is single-threaded; no lock needed.
+    private readonly object _sync = new();
     private readonly Dictionary<uint, (long Expiry, bool Match)> _pidMatch = [];
-    private TraceSession? _session;
-    private ETWTraceEventSource? _source;
+    private volatile TraceSession? _session;
+    private CancellationToken? _lifetime;
+
+    public bool Enabled => _matcher.HasMatchers;
     // The monitoring session of this tunnel.
     private readonly string _sessionName;
     // Whether the matched apps are kept past the tunnel rather than carried through it.
@@ -86,7 +88,16 @@ internal sealed partial class AppDnsTracker : IDisposable
     /// <summary>
     /// Marks a name outside the ETW path, for an app whose own resolver never reaches DNS-Client.
     /// </summary>
-    public void MarkName(string name) => Mark(name);
+    public void MarkName(string name)
+    {
+        lock (_sync)
+        {
+            if (Enabled)
+            {
+                Mark(name);
+            }
+        }
+    }
 
     /// <summary>
     /// Notes a name as asked now, outside the ETW path.
@@ -166,21 +177,52 @@ internal sealed partial class AppDnsTracker : IDisposable
         }
     }
 
-    /// <summary>
-    /// Reads the DNS-Client provider until the session closes (cancellation).
-    /// </summary>
-    public async Task RunAsync(CancellationToken ct)
+    public void Watch(CancellationToken ct)
+    {
+        lock (_sync)
+        {
+            _lifetime = ct;
+            UpdateSession();
+        }
+    }
+
+    public void Refresh()
+    {
+        lock (_sync)
+        {
+            _names.Clear();
+            _asked.Clear();
+            _pidMatch.Clear();
+            UpdateSession();
+        }
+    }
+
+    private void UpdateSession()
+    {
+        if (!Enabled)
+        {
+            Stop();
+        }
+        else if (_session is null && _lifetime is { IsCancellationRequested: false } ct)
+        {
+            _ = RunAsync(ct);
+        }
+    }
+
+    private async Task RunAsync(CancellationToken ct)
     {
         var sessionName = _sessionName;
+        var session = default(TraceSession);
         try
         {
             _logger.LogDebug("starting the session {Session} of name lookups", sessionName);
-            using (_session = TraceSession.Start(sessionName, DnsClientProvider, DnsQueryIssuedId))
-            using (_source = new ETWTraceEventSource(sessionName, TraceEventSourceType.Session))
+            using (session = TraceSession.Start(sessionName, DnsClientProvider, DnsQueryIssuedId))
+            using (var source = new ETWTraceEventSource(sessionName, TraceEventSourceType.Session))
             {
-                ct.Register(Stop);
-                _source.Dynamic.All += Handle;
-                if (!_session.Filtered)
+                using var registration = ct.Register(session.Stop);
+                source.Dynamic.All += evt => Handle(session, evt);
+                _session = session;
+                if (!session.Filtered)
                 {
                     _logger.LogDebug("the provider of name lookups writes every event of its own into the session {Session}; the asks are picked out here", sessionName);
                 }
@@ -194,7 +236,7 @@ internal sealed partial class AppDnsTracker : IDisposable
                     _logger.LogInformation("watching which programs look up which names, so an app you route through the tunnel takes its domains with it");
                 }
 
-                await Task.Run(() => _source.Process(), CancellationToken.None).ConfigureAwait(false);
+                await Task.Run(source.Process, CancellationToken.None).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -204,9 +246,13 @@ internal sealed partial class AppDnsTracker : IDisposable
         {
             _logger.LogWarning(ex, "no longer watching which programs look up which names; per-app rules now depend on outgoing connections alone");
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _session, null, session);
+        }
     }
 
-    private void Handle(TraceEvent evt)
+    private void Handle(TraceSession session, TraceEvent evt)
     {
         if ((int)evt.ID != DnsQueryIssuedId)
         {
@@ -219,7 +265,13 @@ internal sealed partial class AppDnsTracker : IDisposable
             return;
         }
 
-        Report(pid, name);
+        lock (_sync)
+        {
+            if (_session == session && Enabled)
+            {
+                Report(pid, name);
+            }
+        }
     }
 
     /// <summary>
@@ -334,13 +386,9 @@ internal sealed partial class AppDnsTracker : IDisposable
 
     private void Stop()
     {
-        try
-        {
-            _session?.Stop();
-        }
-        catch
-        {
-        }
+        var session = _session;
+        _session = null;
+        session?.Stop();
     }
 
     /// <summary>
@@ -348,8 +396,11 @@ internal sealed partial class AppDnsTracker : IDisposable
     /// </summary>
     public void Dispose()
     {
-        _source?.Dispose();
-        _session?.Dispose();
+        lock (_sync)
+        {
+            _lifetime = null;
+            Stop();
+        }
     }
 
     [LibraryImport("winmm.dll", EntryPoint = "timeBeginPeriod")]

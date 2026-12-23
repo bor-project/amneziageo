@@ -55,15 +55,27 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (Interlocked.Exchange(ref _addressesStale, 0) == 1)
+            if (!_applied.Enabled && !await settings.ProxyEnabledAsync(ct).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            var current = await settings.LoadAsync(ct).ConfigureAwait(false);
+            var wanted = current.Proxy();
+            if (wanted.Enabled && Interlocked.Exchange(ref _addressesStale, 0) == 1)
             {
                 _addresses = LocalProxyServer.UsableAddresses();
             }
 
-            var wanted = (await settings.LoadAsync(ct).ConfigureAwait(false)).Proxy();
             if (wanted == _applied)
             {
                 return;
+            }
+
+            if (!wanted.Enabled)
+            {
+                _addresses = [];
+                Interlocked.Exchange(ref _addressesStale, 1);
             }
 
             _applied = wanted;
@@ -103,7 +115,11 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
         {
             NetworkChange.NetworkAddressChanged -= OnAddressChanged;
             _server.Stop();
-            Firewall(new LocalProxyOptions());
+            if (_applied.Enabled)
+            {
+                var disabled = new LocalProxyOptions();
+                Firewall(disabled);
+            }
         }
     }
 

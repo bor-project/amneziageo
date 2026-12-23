@@ -764,8 +764,21 @@ internal sealed partial class TunnelRunner(
         }
 
         var hotspot = default(HotspotGateway);
+        var gatewayLoop = Task.CompletedTask;
+        var gatewayDecided = false;
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
+            if (op == RuntimeSnapshotPipe.OpPrepareHotspot)
+            {
+                var decided = Volatile.Read(ref gatewayDecided);
+                var current = Volatile.Read(ref hotspot);
+                current?.PrepareSharing();
+                var required = current is not null || !decided;
+                var status = new RuntimeSnapshotPipe.HotspotPreparation(required);
+                var result = System.Text.Json.JsonSerializer.Serialize(status);
+                return Task.FromResult(result);
+            }
+
             if (op == RuntimeSnapshotPipe.OpGateway)
             {
                 var snapshot = Volatile.Read(ref hotspot)?.Snapshot();
@@ -1007,14 +1020,13 @@ internal sealed partial class TunnelRunner(
             var outbound = new NamedProxyOutbound(proxy, substituted, TunnelInterface,
                 () => routingProbe is null ? 0u : routes.EndpointHop(routingProbe).InterfaceIndex,
                 outboundLogger, guard);
-            substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
             var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note,
                 gatewayLogger, store, substituted, _protection.Gateway, guard);
             Volatile.Write(ref hotspot, gateway);
-            sessionCts.Token.Register(gateway.Dispose);
-            _ = Task.Run(() => gateway.RunAsync(sessionCts.Token));
         }
+
+        Volatile.Write(ref gatewayDecided, true);
 
         // Per-app DNS: a name queried by a matched app resolves through the tunnel and routes its answer. On
         // learn, drop the proxy's pre-mark answer AND flush the OS resolver cache so the app's retry re-queries
@@ -1176,6 +1188,12 @@ internal sealed partial class TunnelRunner(
         var blockRefresh = Task.CompletedTask;
         try
         {
+            if (hotspot is { } gateway)
+            {
+                var token = sessionCts.Token;
+                gatewayLoop = Task.Run(() => gateway.RunAsync(token));
+            }
+
             if (endpoint?.AddressFamily == AddressFamily.InterNetworkV6 && !excluded)
             {
                 throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The IPv6 endpoint has no route beside the tunnel.");
@@ -1263,7 +1281,7 @@ internal sealed partial class TunnelRunner(
             }).ConfigureAwait(false);
             if (hotspot is not null)
             {
-                await cleanup.RunAsync("the gateway diagnostics", hotspot.PendingCapture).ConfigureAwait(false);
+                await cleanup.RunAsync("the gateway", () => gatewayLoop).ConfigureAwait(false);
             }
 
             if (tracker is not null)
@@ -2029,15 +2047,6 @@ internal sealed partial class TunnelRunner(
             learning?.Cancel();
             learning?.Dispose();
         }
-    }
-
-    // Lets the connections to an address the system got in place of a real one through the leak protection on their
-    // way into the gateway.
-    private void Admit(IPAddress address)
-    {
-        var octets = address.GetAddressBytes();
-        var numeric = ((uint)octets[0] << 24) | ((uint)octets[1] << 16) | ((uint)octets[2] << 8) | octets[3];
-        firewall.TryPermitHost(numeric, out _, out _, out _);
     }
 
     // Puts the name proxy on HTTPS, points the adapters at it and keeps that only if the system's lookups

@@ -10,6 +10,8 @@ public static class HotspotReasons
     /// </summary>
     public const string Ready = "";
 
+    public const string GatewayPending = "gateway-pending";
+
     /// <summary>
     /// No wireless adapter on this machine.
     /// </summary>

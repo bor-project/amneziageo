@@ -409,6 +409,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             // the server gave it, a local one an id of its own.
             await AddColumnAsync(connection, schema, "routing_lists", "uid", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await FreeRoutingListNamesAsync(connection, ct).ConfigureAwait(false);
+            await EnsureRoutingListTotalsAsync(connection, ct).ConfigureAwait(false);
             await ExecuteAsync(
                 connection,
                 """
@@ -443,6 +444,46 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
 
             await SetUserVersionAsync(connection, ct).ConfigureAwait(false);
         }
+    }
+
+    // Keep catalogue reads off the materialized JSON pages.
+    private static Task EnsureRoutingListTotalsAsync(SqliteConnection connection, CancellationToken ct)
+    {
+        const string totals = """
+            INSERT OR REPLACE INTO routing_list_totals (list_id, route_count, domain_count)
+            SELECT id,
+                   CASE WHEN json_valid(routes_json) THEN json_array_length(routes_json) ELSE 0 END
+                 + CASE WHEN json_valid(direct_routes_json) THEN json_array_length(direct_routes_json) ELSE 0 END
+                 + CASE WHEN json_valid(block_routes_json) THEN json_array_length(block_routes_json) ELSE 0 END,
+                   CASE WHEN json_valid(domains_json) THEN json_array_length(domains_json) ELSE 0 END
+                 + CASE WHEN json_valid(direct_domains_json) THEN json_array_length(direct_domains_json) ELSE 0 END
+                 + CASE WHEN json_valid(block_domains_json) THEN json_array_length(block_domains_json) ELSE 0 END
+            FROM routing_lists
+            """;
+        const string schema = $"""
+            CREATE INDEX IF NOT EXISTS routing_lists_catalog ON routing_lists (sort_order, name, id);
+            CREATE TABLE IF NOT EXISTS routing_list_totals (
+                list_id      INTEGER PRIMARY KEY,
+                route_count  INTEGER NOT NULL,
+                domain_count INTEGER NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS routing_list_totals_insert AFTER INSERT ON routing_lists
+            BEGIN
+                {totals} WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS routing_list_totals_update
+            AFTER UPDATE OF routes_json, domains_json, direct_routes_json, direct_domains_json,
+                            block_routes_json, block_domains_json ON routing_lists
+            BEGIN
+                {totals} WHERE id = NEW.id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS routing_list_totals_delete AFTER DELETE ON routing_lists
+            BEGIN
+                DELETE FROM routing_list_totals WHERE list_id = OLD.id;
+            END;
+            {totals} WHERE NOT EXISTS (SELECT 1 FROM routing_list_totals t WHERE t.list_id = routing_lists.id);
+            """;
+        return ExecuteAsync(connection, schema, ct);
     }
 
     private static async Task MigrateRoutingSelectionsAsync(SqliteConnection connection, CancellationToken ct)
@@ -2841,12 +2882,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                     """
                     SELECT rl.id, rl.name,
                            (SELECT COUNT(*) FROM routing_list_rules r WHERE r.list_id = rl.id),
-                           COALESCE(json_array_length(NULLIF(rl.routes_json, '')), 0)
-                             + COALESCE(json_array_length(NULLIF(rl.direct_routes_json, '')), 0)
-                             + COALESCE(json_array_length(NULLIF(rl.block_routes_json, '')), 0),
-                           COALESCE(json_array_length(NULLIF(rl.domains_json, '')), 0)
-                             + COALESCE(json_array_length(NULLIF(rl.direct_domains_json, '')), 0)
-                             + COALESCE(json_array_length(NULLIF(rl.block_domains_json, '')), 0),
+                           totals.route_count, totals.domain_count,
                            (SELECT COUNT(*) FROM routing_list_rules r WHERE r.list_id = rl.id AND r.role = 'Proxy'),
                            (SELECT COUNT(*) FROM routing_list_rules r WHERE r.list_id = rl.id AND r.role = 'Direct'),
                            (SELECT COUNT(*) FROM routing_list_rules r WHERE r.list_id = rl.id AND r.role = 'Block'),
@@ -2855,7 +2891,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                            COALESCE(o.source, ''),
                            CASE WHEN COALESCE(o.pending, '') <> '' THEN 1 ELSE 0 END,
                            COALESCE(o.read_only, 0)
-                    FROM routing_lists rl
+                    FROM routing_lists rl INDEXED BY routing_lists_catalog
+                    JOIN routing_list_totals totals ON totals.list_id = rl.id
                     LEFT JOIN routing_settings rs ON rs.list_id = rl.id
                     LEFT JOIN routing_list_origins o ON o.list_id = rl.id
                     ORDER BY rl.sort_order, rl.name, rl.id;

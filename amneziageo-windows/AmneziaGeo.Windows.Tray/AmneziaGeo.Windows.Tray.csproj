@@ -1,11 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!--
-    The resident tray anchor: a tiny Win32 process (no Avalonia) that holds the agent presence pipe so the
-    tunnel stays up while the heavy GUI is closed, reflects connection state in the notify icon, and launches
-    AmneziaGeo.Windows.Ui.exe on demand. Published NativeAOT so its idle working set is a few MB instead of the
-    ~180 MB the Avalonia GUI costs; the GUI process now fully exits on close and only this stays memory-resident.
-  -->
+  <!-- Hosts the tray icon and opens the window on demand. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

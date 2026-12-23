@@ -74,9 +74,14 @@ internal static class WindowsTethering
     /// Raises the point on the name, password and band given, taking down what stands first. Answers with the
     /// fault, or empty when it came up.
     /// </summary>
-    public static async Task<string> StartAsync(string ssid, string password, string band, CancellationToken ct)
+    public static async Task<string> StartAsync(
+        string ssid,
+        string password,
+        string band,
+        bool requireGateway,
+        CancellationToken ct)
     {
-        var (manager, reason) = Manager();
+        var (manager, reason) = Manager(requireGateway);
         if (manager is null)
         {
             return reason;
@@ -146,9 +151,14 @@ internal static class WindowsTethering
     }
 
     // The tethering of the connection the point is shared over, and the reason there is none.
-    private static (NetworkOperatorTetheringManager? Manager, string Reason) Manager()
+    private static (NetworkOperatorTetheringManager? Manager, string Reason) Manager(bool requireGateway = false)
     {
         var profile = Carried();
+        if (requireGateway && profile?.ProfileName != GatewayProfile)
+        {
+            return (null, HotspotReasons.GatewayPending);
+        }
+
         if (profile is null)
         {
             return (null, HotspotReasons.NoApMode);

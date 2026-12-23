@@ -18,7 +18,18 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
 {
     private readonly List<PipeConnection> _clients = [];
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, string> _lastJsonByRoot = new(StringComparer.OrdinalIgnoreCase);
+    private long _snapshotRevision;
+
+    internal bool HasFullSubscribers
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _clients.Exists(client => !client.TrayOnly);
+            }
+        }
+    }
 
     // Per-connection user scope: command handlers read the store/configRepo/geo of the connecting user.
     private readonly AsyncLocal<BrokerScope?> _connectionScope = new();
@@ -124,9 +135,12 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     /// <summary>
     /// Handles a connected client: sends the current snapshot, then reads until the client disconnects.
     /// </summary>
-    public async Task HandleClientAsync(NamedPipeServerStream stream, CancellationToken ct)
+    public async Task HandleClientAsync(
+        NamedPipeServerStream stream,
+        bool trayOnly,
+        CancellationToken ct)
     {
-        var connection = new PipeConnection(stream);
+        var connection = new PipeConnection(stream) { TrayOnly = trayOnly };
         var scope = ResolveScope(stream);
         connection.Scope = scope;
         _connectionScope.Value = scope;
@@ -138,8 +152,14 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         logger.LogInformation("status client connected for {Root}", scope.UserRoot);
         try
         {
-            var json = await BuildJsonAsync(scope, ct);
-            await connection.SendAsync(json, ct);
+            var revision = Interlocked.Increment(ref _snapshotRevision);
+            var json = await BuildJsonAsync(scope, trayOnly, ct).ConfigureAwait(false);
+            await connection.SendSnapshotAsync(json, revision, ct).ConfigureAwait(false);
+            if (!trayOnly && control.Running)
+            {
+                control.SignalStatus();
+            }
+
             using (var reader = new StreamReader(stream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
             {
                 while (!ct.IsCancellationRequested)
@@ -173,6 +193,11 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 _clients.Remove(connection);
             }
 
+            if (connection.UiAttached)
+            {
+                hotspot.DetachUi();
+            }
+
             connection.Dispose();
             logger.LogInformation("status client disconnected");
         }
@@ -181,7 +206,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     /// <summary>
     /// Pushes a fresh snapshot to all clients when it differs from the last one sent.
     /// </summary>
-    public async Task BroadcastIfChangedAsync(CancellationToken ct)
+    public async Task BroadcastIfChangedAsync(
+        CancellationToken ct,
+        bool includeTray = true)
     {
         List<PipeConnection> clients;
         lock (_gate)
@@ -191,34 +218,47 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 return;
             }
 
-            clients = [.. _clients];
+            clients = includeTray ? [.. _clients] : _clients.FindAll(client => !client.TrayOnly);
         }
 
-        // One snapshot per distinct user: each client sees its own library, over the shared tunnel state.
-        foreach (var group in clients.Where(c => c.Scope is not null).GroupBy(c => c.Scope!.UserRoot, StringComparer.OrdinalIgnoreCase))
+        var revision = Interlocked.Increment(ref _snapshotRevision);
+        foreach (var group in clients.GroupBy(client => (client.Scope, client.TrayOnly)))
         {
-            var scope = group.First().Scope!;
-            var json = await BuildJsonAsync(scope, ct);
-            lock (_gate)
+            var (scope, trayOnly) = group.Key;
+            if (scope is null)
             {
-                if (_lastJsonByRoot.TryGetValue(scope.UserRoot, out var last) && last == json)
-                {
-                    continue;
-                }
-
-                _lastJsonByRoot[scope.UserRoot] = json;
+                continue;
             }
 
+            var json = await BuildJsonAsync(scope, trayOnly, ct).ConfigureAwait(false);
             foreach (var target in group)
             {
                 try
                 {
-                    await target.SendAsync(json, ct);
+                    await target.SendSnapshotAsync(json, revision, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
                 {
+                    logger.LogDebug(ex, "Status client disconnected during a snapshot");
                 }
             }
+        }
+    }
+
+    private async Task RefreshHotspotAsync(CancellationToken ct)
+    {
+        await Task.Yield();
+        try
+        {
+            await hotspot.RefreshAsync(ct).ConfigureAwait(false);
+            await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Could not report access point availability");
         }
     }
 
@@ -235,6 +275,13 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             // UI presence is informational only: a live tunnel outlives the loss of every window (a tray crash,
             // Task Manager end-task, or an upgrade gap) and comes down only on an explicit user disconnect / exit
             // or an agent-service stop. A VPN must not fail open when its front-end dies.
+            if (!connection.UiAttached)
+            {
+                connection.UiAttached = true;
+                hotspot.AttachUi();
+                _ = RefreshHotspotAsync(ct);
+            }
+
             logger.LogInformation("UI session attached");
 
             // The window shows what the servers offer; they are asked now so the next snapshot carries it.
@@ -3658,11 +3705,84 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         return activeScope.IsOwnedBy(CurrentScope.UserRoot, CurrentScope.Sid) ? checks.LookAtLink() : new IpcAck(true, string.Empty);
     }
 
-    private async Task<string> BuildJsonAsync(BrokerScope scope, CancellationToken ct)
+    private async Task<string> BuildJsonAsync(
+        BrokerScope scope,
+        bool trayOnly,
+        CancellationToken ct)
     {
-        var snapshot = await BuildSnapshotAsync(scope, ct);
-        return JsonSerializer.Serialize(new IpcEnvelope(IpcContract.SnapshotType, snapshot), IpcJson.Options);
+        if (trayOnly)
+        {
+            var status = await BuildTrayStatusAsync(scope, ct).ConfigureAwait(false);
+            var message = new { Type = IpcContract.SnapshotType, Snapshot = status };
+            return JsonSerializer.Serialize(message, IpcJson.Options);
+        }
+
+        var snapshot = await BuildSnapshotAsync(scope, ct).ConfigureAwait(false);
+        var envelope = new IpcEnvelope(IpcContract.SnapshotType, snapshot);
+        return JsonSerializer.Serialize(envelope, IpcJson.Options);
     }
+
+    private (UpdateOrigin Origin, UpdateRoute Route, UpdateInfo? Offer) CurrentUpdate(
+        AppSettings settings,
+        IReadOnlyList<UpdateServer> servers)
+    {
+        var version = Version();
+        var origin = UpdateSources.Settle(settings.UpdateOrigin, settings.UpdateHanded, version).Origin;
+        var route = settings.UpdateChannel == UpdateChannels.Test
+            ? TestUpdateFeed.Route(settings.TestUpdateUrl)
+            : UpdateSources.Pick(settings.UpdateUrl, origin, settings.UpdateSource, servers);
+        var offer = updateState.Latest is { } held && held.MatchesSelection(route, settings.UpdateChannel)
+            && Volatile.Read(ref _updateOfferRevision) == Volatile.Read(ref _updateSelectionRevision) ? held : null;
+        return (origin, route, offer);
+    }
+
+    private async Task<TrayStatus> BuildTrayStatusAsync(BrokerScope scope, CancellationToken ct)
+    {
+        var owned = activeScope.IsOwnedBy(scope.UserRoot, scope.Sid);
+        var selected = await scope.Store.GetSettingAsync(AgentControl.SelectedTargetKey, ct).ConfigureAwait(false);
+        var states = await scope.Store.ListTunnelStatesAsync(ct).ConfigureAwait(false);
+        var bound = owned ? BoundTarget : null;
+        var status = states.FirstOrDefault(state => state.Name == bound)?.Status ?? ConnectionStatus.Disconnected;
+        var settings = await settingsStore.LoadAsync(ct).ConfigureAwait(false);
+        var servers = updateState.Latest is null || settings.UpdateChannel == UpdateChannels.Test
+            ? [] : await UpdateServersAsync(scope, ct).ConfigureAwait(false);
+        var (_, _, update) = CurrentUpdate(settings, servers);
+        var downloaded = update is not null && updateState.ReadyFor(update.Version);
+        var active = owned && control.Running;
+        var failure = active ? control.DnsFailure : null;
+        var tick = Volatile.Read(ref _geoUpdatedTick);
+        var tray = new TrayStatus
+        {
+            BoundStatus = status,
+            Active = active,
+            SelectedTarget = selected,
+            BoundTarget = bound,
+            ConnectFailed = owned && control.ConnectFailed,
+            DisconnectFailed = owned && control.DisconnectFailed,
+            ShowNotifications = settings.ShowNotifications,
+            UpdateUrl = settings.EffectiveUpdateUrl,
+            UpdateAvailable = update?.Available ?? false,
+            UpdateVersion = update?.Version ?? string.Empty,
+            UpdateDownloaded = downloaded,
+            UpdateInstalling = downloaded && updateState.DownloadPhase == UpdateDownloadPhase.Installing,
+            UpdateDownloading = updateState.DownloadPhase == UpdateDownloadPhase.Downloading,
+            UpdateDownloadPercent = updateState.DownloadPercent,
+            UpdateDownloadFailed = updateState.DownloadFailed,
+            UpdateChecking = updateState.Checking,
+            UpdateCheckFailed = updateState.CheckFailed,
+            GeoUpdatedTick = tick,
+            DnsUnreachable = failure is not null,
+            DnsFailureReason = failure?.Reason,
+            DnsConflictProcess = failure?.Process,
+        };
+        return await DescribeTrayAsync(tray, scope, states, ct).ConfigureAwait(false);
+    }
+
+    protected virtual Task<TrayStatus> DescribeTrayAsync(
+        TrayStatus tray,
+        BrokerScope scope,
+        IReadOnlyList<TunnelState> states,
+        CancellationToken ct) => Task.FromResult(tray);
 
     private async Task<StatusSnapshot> BuildSnapshotAsync(BrokerScope scope, CancellationToken ct)
     {
@@ -3762,12 +3882,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         var updateServers = UpdateSources.Servers(offered);
-        var updateOrigin = UpdateSources.Settle(settings.UpdateOrigin, settings.UpdateHanded, Version()).Origin;
-        var updateRoute = settings.UpdateChannel == UpdateChannels.Test
-            ? TestUpdateFeed.Route(settings.TestUpdateUrl)
-            : UpdateSources.Pick(settings.UpdateUrl, updateOrigin, settings.UpdateSource, updateServers);
-        var update = updateState.Latest is { } held && held.MatchesSelection(updateRoute, settings.UpdateChannel)
-            && Volatile.Read(ref _updateOfferRevision) == Volatile.Read(ref _updateSelectionRevision) ? held : null;
+        var (updateOrigin, updateRoute, update) = CurrentUpdate(settings, updateServers);
         var updateFault = _updateFault.For(updateRoute, settings.UpdateChannel);
         // A download only counts as ready when its version still matches the offered one, so a newer check
         // drops a setup downloaded for the previous version.
@@ -3778,7 +3893,11 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         var dnsFailure = owned && control.Running ? control.DnsFailure : null;
         var retryPath = owned ? control.RetryPath : null;
         var protection = owned ? control.ProtectionFor(boundTarget) : null;
-        return Describe(new StatusSnapshot(Version(), boundTarget, await ConfigurationUpdates.DescribeAsync(store, configs, ct).ConfigureAwait(false), routingLists, owned && control.Running, boundStatus, owned && control.RestartRequired, selectedTarget, selectedRouting, sources,
+        var version = Version();
+        var describedConfigs = await ConfigurationUpdates.DescribeAsync(store, configs, ct).ConfigureAwait(false);
+        var running = owned && control.Running;
+        var restart = owned && control.RestartRequired;
+        var snapshot = new StatusSnapshot(version, boundTarget, describedConfigs, routingLists, running, boundStatus, restart, selectedTarget, selectedRouting, sources,
             settings.EffectiveUpdateUrl,
             update?.Available ?? false,
             update?.Version ?? string.Empty,
@@ -3868,14 +3987,19 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             UpdateSetupPin: update?.Route?.Pin ?? string.Empty,
             TransportProxies: transportProxies,
             TestUpdateAvailable: settings.TestUpdateAvailable,
-            TestUpdateUrl: settings.TestUpdateAvailable ? settings.TestUpdateUrl : string.Empty), scope, states);
+            TestUpdateUrl: settings.TestUpdateAvailable ? settings.TestUpdateUrl : string.Empty);
+        return Describe(snapshot, scope, states, settings);
     }
 
     /// <summary>
     /// The finished snapshot, as the supervisor driving the machine sees it. One that keeps a single tunnel adds
     /// nothing to it.
     /// </summary>
-    protected virtual StatusSnapshot Describe(StatusSnapshot snapshot, BrokerScope scope, IReadOnlyList<TunnelState> states)
+    protected virtual StatusSnapshot Describe(
+        StatusSnapshot snapshot,
+        BrokerScope scope,
+        IReadOnlyList<TunnelState> states,
+        AppSettings settings)
     {
         return snapshot;
     }

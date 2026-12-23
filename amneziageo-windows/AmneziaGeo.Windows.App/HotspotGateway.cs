@@ -12,13 +12,9 @@ using Microsoft.Win32;
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Carries the clients of the access point through this machine. Sharing forwards what they send over one
-/// connection only - the one the point was raised over - and drops whatever that connection holds no route for.
-/// This puts an adapter of its own in front of the clients: what they open is terminated on it and opened again as
-/// a socket of this machine, which the routing table then carries exactly as it carries this machine's own
-/// traffic. It stands only while the access point does.
+/// Routes shared traffic and substituted addresses through a local adapter on demand.
 /// </summary>
-internal sealed class HotspotGateway : IDisposable
+internal sealed class HotspotGateway
 {
     private const string AdapterName = "AmneziaGeo Gateway";
     // Address the adapter answers on.
@@ -34,7 +30,13 @@ internal sealed class HotspotGateway : IDisposable
     private const string ScopeKey = @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters";
     private const string GatewayExe = "gateway.exe";
     private const int StopWaitMs = 5000;
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    private const int PollMs = 5_000;
+    private const int IdlePollMs = 60_000;
+    private const int AdapterPollMs = 100;
+    private readonly GatewayDemand _demand = new();
+    private long _sampleAt;
+    private long _retryAt;
+    private long _readyBy;
 
     private readonly string _tunnel;
     private readonly DnsProxy _proxy;
@@ -48,7 +50,6 @@ internal sealed class HotspotGateway : IDisposable
     private readonly GatewayPressure _pressure;
     private readonly IStateStore _store;
     private volatile GatewayTimeline? _timeline;
-    private readonly Lock _capture = new();
     private Task _pending = Task.CompletedTask;
     private readonly GatewayLoopGuard? _guard;
     private readonly HotspotNames _names = new();
@@ -60,7 +61,8 @@ internal sealed class HotspotGateway : IDisposable
     private int _servingMisses;
     // Addresses the system got in place of real ones that are routed into the gateway, and the adapter they are on.
     private readonly HashSet<IPAddress> _taken = [];
-    private readonly Lock _takenGate = new();
+    private readonly Dictionary<IPAddress, (ulong Out, ulong In)> _permits = [];
+    private int _permitGeneration;
     private uint? _takenIndex;
 
     /// <summary>
@@ -96,13 +98,7 @@ internal sealed class HotspotGateway : IDisposable
 
     internal GatewaySnapshot? Snapshot() => _timeline?.Snapshot();
 
-    internal Task PendingCapture()
-    {
-        lock (_capture)
-        {
-            return _pending;
-        }
-    }
+    internal void PrepareSharing() => _demand.Prepare(Environment.TickCount64);
 
     internal static GatewayLoopGuard CreateGuard(ILogger logger)
     {
@@ -121,107 +117,186 @@ internal sealed class HotspotGateway : IDisposable
             _substituted.Added += OnSubstituted;
         }
 
+        var listening = WatchAddresses();
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                Move();
-                await Task.Delay(PollInterval, ct).ConfigureAwait(false);
+                var next = Move();
+                var delay = listening ? next : Math.Min(next, PollMs);
+                await _demand.WaitAsync(delay, ct).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         finally
         {
+            if (listening)
+            {
+                NetworkChange.NetworkAddressChanged -= OnAddressChanged;
+            }
+
             if (_substituted is not null)
             {
                 _substituted.Added -= OnSubstituted;
             }
 
-            _pressure.Stopped();
             Lower();
+            _pressure.Stopped();
+            await _pending.ConfigureAwait(false);
         }
     }
 
-    /// <inheritdoc/>
-    public void Dispose()
-    {
-        Lower();
-    }
-
-    // Holds the gateway up for the whole session and puts it back if it fell, and serves the clients of the
-    // point while one stands.
-    private void Move()
+    private bool WatchAddresses()
     {
         try
         {
+            NetworkChange.NetworkAddressChanged += OnAddressChanged;
+            return true;
+        }
+        catch (NetworkInformationException ex)
+        {
+            _logger.LogDebug(ex, "Could not subscribe to address changes");
+            return false;
+        }
+    }
+
+    private void OnAddressChanged(object? sender, EventArgs args) => _demand.Wake();
+
+    private void OnSubstituted(IPAddress address) => _demand.Wake();
+
+    private int Move()
+    {
+        try
+        {
+            var point = Point();
+            var now = Environment.TickCount64;
+            var sharing = point is not null;
+            var substitution = _substituted?.Any == true;
+            var use = _demand.Current(now, sharing, substitution);
+            if (use == GatewayUse.None)
+            {
+                if (_process is not null)
+                {
+                    Lower();
+                }
+
+                _pressure.Stopped();
+                _retryAt = 0;
+                return IdlePollMs;
+            }
+
             var process = _process;
-            var stopped = process is null || process.HasExited;
-            if (process is not null)
+            if (process is not null && process.HasExited)
             {
-                Sample(process, stopped);
-            }
-
-            if (stopped)
-            {
+                Sample(process, stopped: true);
                 Lower();
-                Raise();
             }
-
-            // The leak protection lets the gateway's adapter through by index, and the index moves with every
-            // raise of the gateway, so the permit follows every pass.
-            var index = _process is null ? null : _routes.FindInterfaceIndex(AdapterName);
-            var active = index ?? 0u;
-            _guard?.SetInterface(active);
-            _firewall.PermitGateway(index);
 
             if (_process is null)
             {
-                return;
-            }
-
-            Carry();
-            Take();
-            var point = Point();
-            if (point is null)
-            {
-                if (_served is not null)
+                if (now < _retryAt)
                 {
-                    _proxy.StopServingClients();
-                    _served = null;
+                    return (int)(_retryAt - now);
                 }
 
-                return;
+                _retryAt = now + PollMs;
+                Raise();
+                if (_process is null)
+                {
+                    return PollMs;
+                }
+
+                _readyBy = now + 3_000;
+                _sampleAt = now + PollMs;
             }
 
-            if (_served is null || !_served.Equals(point))
+            var tick = now >= _sampleAt;
+            if (tick)
             {
-                _proxy.StopServingClients();
-                _served = _proxy.ServeClients(point, _names) ? point : null;
-                _servingMisses = 0;
+                Sample(_process, stopped: false);
+                _sampleAt = now + PollMs;
             }
 
-            // A swap of the tunnel session can leave the serving socket held by a loop nothing feeds; asked the
-            // one question it answers on the spot, a serving that stays silent is taken up again.
-            if (_served is not null)
+            var index = _routes.FindInterfaceIndex(AdapterName);
+            var active = index ?? 0u;
+            _guard?.SetInterface(active);
+            _firewall.PermitGateway(index);
+            if (index is null)
             {
-                if (_proxy.AnswersClients())
-                {
-                    _servingMisses = 0;
-                }
-                else if (++_servingMisses >= 3)
-                {
-                    _logger.LogWarning("the clients of the access point were left without answers for names, so the serving is taken up again");
-                    _proxy.StopServingClients();
-                    _served = null;
-                    _servingMisses = 0;
-                }
+                return now < _readyBy ? AdapterPollMs : PollMs;
             }
+
+            if (_takenIndex is not null && _takenIndex != index)
+            {
+                Release();
+            }
+
+            if (_carried is not null && _carried != index)
+            {
+                Uncarry();
+            }
+
+            if (use == GatewayUse.Sharing)
+            {
+                Carry(index.Value);
+            }
+            else
+            {
+                Uncarry();
+            }
+
+            if (substitution)
+            {
+                Take(index.Value);
+            }
+
+            Serve(point, tick);
+            var remaining = _sampleAt - Environment.TickCount64;
+            return (int)Math.Max(1L, remaining);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "the gateway of the access point could not be moved to what this machine now carries");
+            _logger.LogDebug(ex, "Could not update the gateway");
+            return PollMs;
+        }
+    }
+
+    private void Serve(IPAddress? point, bool tick)
+    {
+        if (point is null)
+        {
+            if (_served is not null)
+            {
+                _proxy.StopServingClients();
+                _served = null;
+                _names.Clear();
+            }
+
+            return;
+        }
+
+        if (_served is null || !_served.Equals(point))
+        {
+            _proxy.StopServingClients();
+            _served = _proxy.ServeClients(point, _names) ? point : null;
+            _servingMisses = 0;
+        }
+
+        if (_served is not null && tick)
+        {
+            if (_proxy.AnswersClients())
+            {
+                _servingMisses = 0;
+            }
+            else if (++_servingMisses >= 3)
+            {
+                _logger.LogWarning("Restarting the unresponsive access point DNS listener");
+                _proxy.StopServingClients();
+                _served = null;
+                _servingMisses = 0;
+            }
         }
     }
 
@@ -255,27 +330,24 @@ internal sealed class HotspotGateway : IDisposable
         double? cpuMs,
         bool ending = false)
     {
-        lock (_capture)
+        var timeline = _timeline;
+        if (timeline is null)
         {
-            var timeline = _timeline;
-            if (timeline is null)
-            {
-                return;
-            }
+            return;
+        }
 
-            if (ending)
-            {
-                _timeline = null;
-            }
+        if (ending)
+        {
+            _timeline = null;
+        }
 
-            var alert = timeline.Observe(now, cpuMs, _pressure.Issue);
-            if (alert != GatewayAlert.None)
-            {
-                var snapshot = timeline.Snapshot();
-                var service = TunnelPaths.AgentServiceName();
-                var agent = (int)ProcessCatalog.PidOf(service);
-                _pending = GatewayDiagnostics.RememberAsync(snapshot, alert, agent, _store, _logger, _pending);
-            }
+        var alert = timeline.Observe(now, cpuMs, _pressure.Issue);
+        if (alert != GatewayAlert.None)
+        {
+            var snapshot = timeline.Snapshot();
+            var service = TunnelPaths.AgentServiceName();
+            var agent = (int)ProcessCatalog.PidOf(service);
+            _pending = GatewayDiagnostics.RememberAsync(snapshot, alert, agent, _store, _logger, _pending);
         }
     }
 
@@ -310,14 +382,14 @@ internal sealed class HotspotGateway : IDisposable
         }
 
         _pressure.Started(Environment.TickCount64);
-        _logger.LogInformation("the gateway is up: the access point is shared over it, so what its clients open is opened again here and carried by the rules of this machine (proxy on port {Port})", relay.Port);
+        _logger.LogInformation("Gateway started with local relay on port {Port}", relay.Port);
     }
 
     // Gives sharing a way out for everything, not just the addresses this machine hands its clients: a client that
     // dials an address it was never told - no name looked up, nothing to stand in for - reaches the gateway too and
     // goes out under the same rules. Held only while this machine has a way out of its own to prefer, so what goes
     // out of the gateway is never sent back into it.
-    private void Carry()
+    private void Carry(uint index)
     {
         if (!Uplinked())
         {
@@ -330,75 +402,76 @@ internal sealed class HotspotGateway : IDisposable
             return;
         }
 
-        var index = _routes.FindInterfaceIndex(AdapterName);
-        if (index is null || !IPAddress.TryParse(AdapterHop, out var hop))
+        if (!IPAddress.TryParse(AdapterHop, out var hop))
         {
             return;
         }
 
-        if (_routes.AddCarriedDefault(index.Value, hop, CarriedMetric))
+        if (_routes.AddCarriedDefault(index, hop, CarriedMetric))
         {
             _carried = index;
         }
     }
 
-    // Takes an address the system got in place of a real one into the gateway as soon as it is known.
-    private void OnSubstituted(IPAddress address)
+    private void Take(uint index)
     {
-        try
-        {
-            Take();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "{Address} was not routed into the gateway; the next pass tries again", address);
-        }
-    }
-
-    // Routes the connections to every address the system got in place of a real one into the gateway, where they are
-    // opened again by the name they carry.
-    private void Take()
-    {
-        if (_substituted is null || _process is null || !IPAddress.TryParse(AdapterHop, out var hop))
+        if (_substituted is null || !IPAddress.TryParse(AdapterHop, out var hop))
         {
             return;
         }
 
-        var index = _routes.FindInterfaceIndex(AdapterName);
-        if (index is null)
+        _takenIndex = index;
+        foreach (var address in _substituted.All)
         {
-            return;
-        }
-
-        lock (_takenGate)
-        {
-            _takenIndex = index;
-            foreach (var address in _substituted.All)
+            if (!_taken.Contains(address))
             {
-                if (!_taken.Contains(address) && _routes.AddGatewayHost(_tunnel, address, index.Value, hop))
+                if (!_routes.AddGatewayHost(_tunnel, address, index, hop))
                 {
-                    _taken.Add(address);
+                    continue;
                 }
+
+                _taken.Add(address);
+            }
+
+            if (!_firewall.Enabled || (_permitGeneration == _firewall.Generation && _permits.ContainsKey(address)))
+            {
+                continue;
+            }
+
+            var octets = address.GetAddressBytes();
+            var numeric = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(octets);
+            if (_firewall.TryPermitHost(numeric, out var outgoing, out var incoming, out var generation))
+            {
+                if (generation != _permitGeneration)
+                {
+                    _permits.Clear();
+                    _permitGeneration = generation;
+                }
+
+                _permits[address] = (outgoing, incoming);
             }
         }
     }
 
-    // Takes those routes back out.
     private void Release()
     {
-        lock (_takenGate)
+        if (_permits.Count > 0)
         {
-            if (_takenIndex is { } index)
-            {
-                foreach (var address in _taken)
-                {
-                    _routes.RemoveGatewayHost(_tunnel, address, index);
-                }
-            }
-
-            _taken.Clear();
-            _takenIndex = null;
+            var filters = _permits.Values.ToArray();
+            _firewall.DeleteHostFilters(filters, _permitGeneration);
+            _permits.Clear();
         }
+
+        if (_takenIndex is { } index)
+        {
+            foreach (var address in _taken)
+            {
+                _routes.RemoveGatewayHost(_tunnel, address, index);
+            }
+        }
+
+        _taken.Clear();
+        _takenIndex = null;
     }
 
     private void Uncarry()
@@ -437,6 +510,7 @@ internal sealed class HotspotGateway : IDisposable
     private void Lower()
     {
         Observe(Environment.TickCount64, null, ending: true);
+        _firewall.PermitGateway(null);
         _proxy.StopServingClients();
         Uncarry();
         Release();

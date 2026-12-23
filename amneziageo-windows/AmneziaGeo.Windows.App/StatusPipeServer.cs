@@ -12,30 +12,28 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl control, ILogger<StatusPipeServer> logger) : BackgroundService
 {
+    internal static readonly string TrayPipe = IpcContract.PipeName + ".Tray";
     private static readonly TimeSpan _pushInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _trayRecheck = TimeSpan.FromSeconds(30);
 
     /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var pushLoop = PushLoopAsync(stoppingToken);
-        try
-        {
-            await AcceptLoopAsync(stoppingToken);
-        }
-        finally
-        {
-            await pushLoop;
-        }
+        var updates = PushLoopAsync(stoppingToken);
+        var windows = AcceptLoopAsync(false, stoppingToken);
+        var tray = AcceptLoopAsync(true, stoppingToken);
+        return Task.WhenAll(updates, windows, tray);
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task AcceptLoopAsync(bool trayOnly, CancellationToken ct)
     {
+        var name = trayOnly ? TrayPipe : IpcContract.PipeName;
         while (!ct.IsCancellationRequested)
         {
             NamedPipeServerStream pipe;
             try
             {
-                pipe = CreatePipe();
+                pipe = CreatePipe(name);
             }
             catch (Exception ex)
             {
@@ -78,42 +76,65 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
                 continue;
             }
 
-            _ = broker.HandleClientAsync(pipe, ct);
+            _ = broker.HandleClientAsync(pipe, trayOnly, ct);
         }
+    }
+
+    internal static TimeSpan NextRefresh(bool running, bool hasWindow)
+    {
+        if (!running)
+        {
+            return Timeout.InfiniteTimeSpan;
+        }
+
+        return hasWindow ? _pushInterval : _trayRecheck;
     }
 
     private async Task PushLoopAsync(CancellationToken ct)
     {
+        var changed = control.StatusToken;
+        var lastTrayCheck = Environment.TickCount64;
+        var retry = false;
         while (!ct.IsCancellationRequested)
         {
+            var interval = retry ? _pushInterval : NextRefresh(control.Running, broker.HasFullSubscribers);
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(changed, ct);
             try
             {
-                if (control.Running)
+                await Task.Delay(interval, wake.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (changed.IsCancellationRequested)
+            {
+            }
+
+            ct.ThrowIfCancellationRequested();
+            var previous = changed;
+            changed = control.StatusToken;
+            var signalled = previous.IsCancellationRequested || previous != changed;
+            var now = Environment.TickCount64;
+            var includeTray = retry || signalled || interval == _trayRecheck || now - lastTrayCheck >= _trayRecheck.TotalMilliseconds;
+            try
+            {
+                await broker.BroadcastIfChangedAsync(ct, includeTray).ConfigureAwait(false);
+                retry = false;
+                if (includeTray)
                 {
-                    // Active session: poll so connect progress and liveness reach the UI promptly.
-                    await Task.Delay(_pushInterval, ct);
-                    await broker.BroadcastIfChangedAsync(ct);
-                }
-                else
-                {
-                    // Idle without a tunnel: wake on a status change instead of rebuilding the snapshot every 2s.
-                    var wait = control.WaitForStatusAsync(ct);
-                    await broker.BroadcastIfChangedAsync(ct);
-                    await wait;
+                    lastTrayCheck = now;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "the status could not be sent to the window; it will show the previous one until the next update");
+                retry = true;
+                logger.LogWarning(ex, "the status could not be sent to the window; retrying");
             }
         }
     }
 
-    private static NamedPipeServerStream CreatePipe()
+    private static NamedPipeServerStream CreatePipe(string name)
     {
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(
@@ -130,7 +151,7 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
             AccessControlType.Allow));
 
         return NamedPipeServerStreamAcl.Create(
-            IpcContract.PipeName,
+            name,
             PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances,
             PipeTransmissionMode.Byte,

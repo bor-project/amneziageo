@@ -87,13 +87,11 @@ internal sealed class AgentControl
     public int HandshakeAge => _handshakeAge;
 
     /// <summary>
-    /// Records the running tunnel's handshake age and reports whether the step moved.
+    /// Records the handshake age for the window.
     /// </summary>
-    public bool SetHandshakeAge(int seconds)
+    public void SetHandshakeAge(int seconds)
     {
-        var moved = _handshakeAge != seconds;
         _handshakeAge = seconds;
-        return moved;
     }
 
     /// <summary>
@@ -102,13 +100,11 @@ internal sealed class AgentControl
     public LinkReading Link => _link;
 
     /// <summary>
-    /// Records the running tunnel's link reading and reports whether it moved enough to show.
+    /// Records link metrics for the window.
     /// </summary>
-    public bool SetLink(LinkReading reading)
+    public void SetLink(LinkReading reading)
     {
-        var previous = _link;
         _link = reading;
-        return reading.DiffersFrom(previous);
     }
 
     /// <summary>

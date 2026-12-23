@@ -21,6 +21,8 @@ internal sealed class SubstitutedAddresses
     /// </summary>
     public event Action<IPAddress>? Added;
 
+    internal bool Any => !_held.IsEmpty;
+
     /// <summary>
     /// Addresses taken in so far.
     /// </summary>

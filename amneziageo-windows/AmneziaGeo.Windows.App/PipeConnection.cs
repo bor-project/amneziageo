@@ -30,15 +30,51 @@ internal sealed class PipeConnection : IDisposable
     /// </summary>
     public BrokerScope? Scope { get; set; }
 
+    internal bool TrayOnly { get; init; }
+
+    private long _revision;
+    private string? _lastSnapshot;
+
+    internal bool UiAttached { get; set; }
+
     /// <summary>
     /// Writes a line to the client under the write lock.
     /// </summary>
-    public async Task SendAsync(string line, CancellationToken ct)
+    public Task SendAsync(string line, CancellationToken ct) => WriteAsync(line, 0, ct);
+
+    internal Task SendSnapshotAsync(
+        string line,
+        long revision,
+        CancellationToken ct) => WriteAsync(line, revision, ct);
+
+    private async Task WriteAsync(
+        string line,
+        long revision,
+        CancellationToken ct)
     {
-        await _writeLock.WaitAsync(ct);
+        await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await _writer.WriteLineAsync(line.AsMemory(), ct);
+            if (revision > 0)
+            {
+                if (revision <= _revision)
+                {
+                    return;
+                }
+
+                _revision = revision;
+                if (_lastSnapshot == line)
+                {
+                    return;
+                }
+            }
+
+            var text = line.AsMemory();
+            await _writer.WriteLineAsync(text, ct).ConfigureAwait(false);
+            if (revision > 0)
+            {
+                _lastSnapshot = line;
+            }
         }
         finally
         {

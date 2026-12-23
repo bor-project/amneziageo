@@ -16,6 +16,24 @@ public sealed class HotspotSwitchTests
     private const string Password = "12345678";
 
     [Fact]
+    public void PendingGatewayShowsTheLocalizedReasonUntilSharingStarts()
+    {
+        var recorder = new Recorder();
+        var connections = new ConnectionsViewModel(recorder);
+        var pending = new StatusSnapshot("1.0", null, [])
+        {
+            HotspotSupported = true,
+            HotspotError = HotspotReasons.GatewayPending,
+        };
+        connections.Apply(pending);
+        var expected = Loc.Instance.Get("General_HotspotGatewayPending");
+        Assert.Equal(expected, connections.HotspotErrorText);
+        var ready = pending with { HotspotRunning = true, HotspotError = string.Empty };
+        connections.Apply(ready);
+        Assert.Empty(connections.HotspotErrorText);
+    }
+
+    [Fact]
     public void TheSwitch_StaysLockedUntilANameAndAPasswordAreSaved()
     {
         var connections = new ConnectionsViewModel(new Recorder());

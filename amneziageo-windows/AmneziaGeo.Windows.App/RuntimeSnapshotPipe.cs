@@ -14,6 +14,7 @@ internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
     public const string OpGateway = "gateway";
+    public const string OpPrepareHotspot = "prepare-hotspot";
     public const string OpProtection = "protection";
     public const string OpDnsListener = "dns-listener";
     public const string OpVpnPeer = "vpn-peer";
@@ -147,7 +148,7 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                if (op is OpKnownNames or OpGateway)
+                if (op is OpKnownNames or OpGateway or OpPrepareHotspot)
                 {
                     using var service = WindowsIdentity.GetCurrent();
                     var allowed = false;
@@ -245,6 +246,17 @@ internal static class RuntimeSnapshotPipe
         return ReadAsync<Fleet.KnownNames>(tunnel, OpKnownNames, logger, ct);
     }
 
+    internal sealed record HotspotPreparation(bool RequiresGateway);
+
+    internal static async Task<bool> PrepareHotspotAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        var result = await ReadAsync<HotspotPreparation>(tunnel, OpPrepareHotspot, logger, ct).ConfigureAwait(false);
+        return result?.RequiresGateway ?? true;
+    }
+
     internal static Task<GatewaySession?> ReadGatewayAsync(
         string tunnel,
         ILogger logger,
@@ -261,7 +273,7 @@ internal static class RuntimeSnapshotPipe
         {
             var path = Name(tunnel);
             var options = PipeOptions.Asynchronous;
-            if (operation is OpKnownNames or OpGateway)
+            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot)
             {
                 options |= PipeOptions.CurrentUserOnly;
             }

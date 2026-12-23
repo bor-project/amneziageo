@@ -3207,11 +3207,11 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     }
 
     /// <summary>
-    /// The settings as stored.
+    /// Reads the saved tunnel mode.
     /// </summary>
-    protected Task<AppSettings> SettingsAsync(CancellationToken ct)
+    protected Task<bool> SavedModeAsync(CancellationToken ct)
     {
-        return settingsStore.LoadAsync(ct);
+        return settingsStore.MultiServerAsync(ct);
     }
 
     private async Task<IpcAck> CollectDiagnosticsAsync(CancellationToken ct)

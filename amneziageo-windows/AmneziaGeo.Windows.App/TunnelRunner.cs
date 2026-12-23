@@ -677,7 +677,7 @@ internal sealed partial class TunnelRunner(
         var adapterIndex = default(uint?);
         uint? TunnelInterface() => adapterIndex ??= routes.FindTunnelIndex(name);
         SetRangeOwners(routing, standing, peers, TunnelInterface);
-        routing.Stand(aroundLocal.Kept);
+        RefreshAppNetworks(routes, routing, null);
         // What the previous session used most is taken back from the store: the verdicts an address settled are
         // taken again under the list in force now, and each takes its path with the connection.
         routing.SetMemory(new StoredRouteMemory(store, name, geoSplit ? apps : passApps, domains, directDomains, blockDomains));
@@ -960,16 +960,21 @@ internal sealed partial class TunnelRunner(
             return locals;
         }
 
-        // Keeps the proxy on the resolvers and suffixes the adapters have now.
-        if (proxy is not null)
+        if (proxy is not null && otherVpns is not null)
         {
-            if (otherVpns is not null)
-            {
-                proxy.UpdateSuffixPools(SuffixPools(dns.CaptureSuffixResolvers()));
-            }
-
-            _ = Task.Run(() => FollowLanAsync(name, proxy, LocalsWith, geoSplit && preferredDns.Count == 0, otherVpns is not null, sessionCts.Token));
+            var resolvers = dns.CaptureSuffixResolvers();
+            var pools = SuffixPools(resolvers);
+            proxy.UpdateSuffixPools(pools);
         }
+
+        var localFollows = geoSplit && preferredDns.Count == 0;
+        var bySuffix = otherVpns is not null;
+        void RefreshLan()
+        {
+            ReadLan(name, proxy, LocalsWith, localFollows, bySuffix, routing, tracker);
+        }
+
+        _ = Task.Run(() => FollowLanAsync(RefreshLan, sessionCts.Token));
 
         // Keeps the other VPNs squared with the tunnel as they come and go; a destination one of them leads now is
         // decided again, so a host route of the cache does not hold it on the tunnel.
@@ -2125,8 +2130,17 @@ internal sealed partial class TunnelRunner(
     // How long the adapters settle after a change before their resolvers are read, and when they are read once more.
     private static readonly TimeSpan[] LanRereadDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(15)];
 
-    // Hands the proxy the own network's resolvers and suffixes after every change of the adapters.
-    private async Task FollowLanAsync(string name, DnsProxy proxy, Func<IReadOnlyList<string>, IReadOnlyList<string>> locals, bool localFollows, bool bySuffix, CancellationToken ct)
+    internal static void RefreshAppNetworks(
+        ITunnelRoutes adapters,
+        RoutingCache routing,
+        DomainTracker? tracker)
+    {
+        var subnets = adapters.LocalSubnets();
+        routing.Stand(subnets);
+        tracker?.ReleaseLocalAppIps();
+    }
+
+    private static async Task FollowLanAsync(Action readLan, CancellationToken ct)
     {
         var changed = new SemaphoreSlim(0, 1);
         void OnChanged(object? sender, EventArgs e)
@@ -2156,7 +2170,7 @@ internal sealed partial class TunnelRunner(
                         continue;
                     }
 
-                    ReadLan(name, proxy, locals, localFollows, bySuffix);
+                    readLan();
                     step++;
                 }
             }
@@ -2170,11 +2184,23 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    // Reads the own network's resolvers and suffixes and hands them to the proxy when they moved.
-    private void ReadLan(string name, DnsProxy proxy, Func<IReadOnlyList<string>, IReadOnlyList<string>> locals, bool localFollows, bool bySuffix)
+    private void ReadLan(
+        string name,
+        DnsProxy? proxy,
+        Func<IReadOnlyList<string>, IReadOnlyList<string>> locals,
+        bool localFollows,
+        bool bySuffix,
+        RoutingCache routing,
+        DomainTracker? tracker)
     {
         try
         {
+            RefreshAppNetworks(routes, routing, tracker);
+            if (proxy is null)
+            {
+                return;
+            }
+
             var resolvers = dns.CaptureUpstream();
             var suffixes = dns.CaptureLocalDnsSuffixes();
             var (first, pool) = LanResolvers(resolvers);
@@ -2190,7 +2216,7 @@ internal sealed partial class TunnelRunner(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "{Name}: the resolvers of your own network could not be read after the adapters changed, so names keep going to the ones read before", name);
+            logger.LogWarning(ex, "{Name}: local routes and DNS settings could not be refreshed after the adapters changed", name);
         }
     }
 

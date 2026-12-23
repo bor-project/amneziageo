@@ -399,6 +399,120 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         Assert.Empty(adapter.Routes);
     }
 
+    [Fact]
+    public void HomeDnsCannotBeLearnedOrReinstalledByAppMemory()
+    {
+        const string dns = "192.168.178.53";
+        var adapter = new Adapter();
+        var cache = RoutingCacheTests.CreateSplitCache(60);
+        adapter.Subnets = ["192.168.178.0/24"];
+        TunnelRunner.RefreshAppNetworks(adapter, cache, null);
+        var tracker = Tracker("lan", adapter, routing: cache);
+        var learned = new List<string>();
+        var promoted = new List<string>();
+        tracker.SetAppDestinationSink(learned.AddRange);
+        tracker.DomainPromoted += promoted.Add;
+        tracker.NoteResolution(Host, [dns, Ip]);
+        var restored = tracker.UpdateAppIps([dns]);
+        var handled = tracker.NoteAppRemotes([dns]);
+        Assert.True(restored);
+        Assert.True(handled);
+        Assert.Empty(adapter.Routes);
+        Assert.Empty(adapter.Allowed);
+        Assert.Empty(learned);
+        Assert.Empty(promoted);
+    }
+
+    [Fact]
+    public void HomeDnsOnAdapterChangeLosesItsRememberedHostRouteAndAllowedIp()
+    {
+        const string dns = "192.168.178.53";
+        const string host = dns + "/32";
+        var adapter = new Adapter();
+        var cache = RoutingCacheTests.CreateSplitCache(60);
+        var tracker = Tracker("lan", adapter, routing: cache);
+        tracker.SetAppMemoryCheck(_ => true);
+        adapter.Allowed.Add(host);
+        adapter.Allowed.Add(Prefix);
+        var installed = tracker.UpdateAppIps([dns, Ip]);
+        Assert.True(installed);
+        Assert.Contains(host, adapter.Routes);
+        Assert.True(adapter.Carries);
+
+        adapter.Subnets = ["192.168.178.0/24"];
+        TunnelRunner.RefreshAppNetworks(adapter, cache, tracker);
+        var rearmed = tracker.UpdateAppIps([dns]);
+        Assert.True(rearmed);
+        Assert.DoesNotContain(host, adapter.Routes);
+        Assert.DoesNotContain(host, adapter.Allowed);
+        Assert.True(adapter.Carries);
+        var apps = tracker.AppRoutes();
+        Assert.DoesNotContain(dns, apps.Keys);
+    }
+
+    [Fact]
+    public async Task HomeDnsIsFilteredWhenLoadingAppMemoryFromSqlite()
+    {
+        const string dns = "192.168.178.53";
+        const string name = "app-memory";
+        var log = NullLogger<AppDestinationMemory>.Instance;
+        var before = new Adapter();
+        const string host = dns + "/32";
+        before.Allowed.Add(host);
+        before.Allowed.Add(Prefix);
+        var original = Tracker(name, before);
+        var previous = new AppDestinationMemory(_store, original, name, ["client.exe"], log);
+        previous.Note([dns, Ip]);
+        using var stop = new CancellationTokenSource();
+        var saving = previous.RunAsync(stop.Token);
+        await stop.CancelAsync().ConfigureAwait(false);
+        await saving.ConfigureAwait(false);
+
+        var after = new Adapter { Subnets = ["192.168.178.0/24"] };
+        after.Allowed.Add(Prefix);
+        var cache = RoutingCacheTests.CreateSplitCache(60);
+        TunnelRunner.RefreshAppNetworks(after, cache, null);
+        var tracker = Tracker(name, after, routing: cache);
+        var memory = new AppDestinationMemory(_store, tracker, name, ["client.exe"], log);
+        using var finish = new CancellationTokenSource();
+        var loading = memory.RunAsync(finish.Token);
+        for (var wait = 0; wait < 300 && !memory.Holds(Ip); wait++)
+        {
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+
+        await finish.CancelAsync().ConfigureAwait(false);
+        await loading.ConfigureAwait(false);
+        var local = memory.Holds(dns);
+        var remote = memory.Holds(Ip);
+        Assert.False(local);
+        Assert.True(remote);
+        Assert.True(after.Carries);
+        Assert.Single(after.Routes);
+        Assert.Single(after.Allowed);
+    }
+
+    [Fact]
+    public void HomeDnsDoesNotFollowARemoteSiblingOfAPromotedName()
+    {
+        const string dns = "192.168.178.53";
+        var adapter = new Adapter { Subnets = ["192.168.178.0/24"] };
+        adapter.Allowed.Add(Prefix);
+        var cache = RoutingCacheTests.CreateSplitCache(60);
+        TunnelRunner.RefreshAppNetworks(adapter, cache, null);
+        var tracker = Tracker("lan", adapter, routing: cache);
+        var learned = new List<string>();
+        tracker.SetAppDestinationSink(learned.AddRange);
+        tracker.NoteResolution(Host, [Ip, dns]);
+        var handled = tracker.NoteAppRemotes([Ip, dns]);
+        tracker.NoteResolution(Host, [dns]);
+        Assert.True(handled);
+        Assert.Equal([Ip], learned);
+        Assert.True(adapter.Carries);
+        Assert.Single(adapter.Routes);
+        Assert.Single(adapter.Allowed);
+    }
+
     private DomainTracker Tracker(
         string name,
         Adapter adapter,
@@ -420,7 +534,8 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         public bool Carries => Routes.Contains(Prefix) && Allowed.Contains(Prefix);
 
         public uint? FindTunnelIndex(string tunnelName) => 11;
-        public IReadOnlyList<string> LocalSubnets() => [];
+        public IReadOnlyList<string> Subnets { get; set; } = [];
+        public IReadOnlyList<string> LocalSubnets() => Subnets;
 
         private static string HostRoute(IPAddress ip)
         {

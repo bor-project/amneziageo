@@ -194,9 +194,12 @@ internal sealed class AppDestinationMemory
 
     // An address worth remembering: IPv4, and one a packet goes to through a tunnel, so what an earlier version kept
     // of the machine itself or of a group is let go on the next start.
-    private static bool Kept(string ip)
+    private bool Kept(string ip)
     {
-        return !ip.Contains(':') && IPAddress.TryParse(ip, out var address) && !SpecialAddresses.Holds(address);
+        return !ip.Contains(':')
+            && IPAddress.TryParse(ip, out var address)
+            && !SpecialAddresses.Holds(address)
+            && !_tracker.IsLocal(address);
     }
 
     // Installs every remembered address; false while the adapter is not ready, so the caller keeps trying.

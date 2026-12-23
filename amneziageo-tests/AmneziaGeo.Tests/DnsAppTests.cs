@@ -23,6 +23,51 @@ public sealed class DnsAppTests
     private static readonly IPAddress Nowhere = IPAddress.Parse("192.0.2.53");
     private static readonly byte[] Query = DnsMessage.BuildQuery(Name, 1);
 
+    [WindowsFact("checks the DNS caller after PID reuse")]
+    public void DelayedQueryMatchesOnlyItsOriginalProcess()
+    {
+        const uint pid = 4294967294;
+        var (_, tracker, _) = Tunneling();
+        using var lifetime = tracker;
+        tracker.NoteStart(pid, @"C:\apps\probe.exe", 100);
+        tracker.Report(pid, "first.example", 110);
+        tracker.NoteStart(pid, @"C:\apps\other.exe", 200);
+        tracker.Report(pid, "second.example", 210);
+        tracker.Report(pid, "late.example", 150);
+        tracker.Report(pid, "unknown.example", 50);
+
+        Assert.True(tracker.IsTunneled("first.example"));
+        Assert.False(tracker.IsTunneled("second.example"));
+        Assert.True(tracker.IsTunneled("late.example"));
+        Assert.False(tracker.IsTunneled("unknown.example"));
+    }
+
+    [WindowsFact("checks the DNS caller before a matching process starts")]
+    public void NewProcessCannotClaimAnOlderQuery()
+    {
+        const uint pid = 4294967294;
+        var (_, tracker, _) = Tunneling();
+        using var lifetime = tracker;
+        tracker.NoteStart(pid, @"C:\apps\other.exe", 100);
+        tracker.NoteStart(pid, @"C:\apps\probe.exe", 200);
+        tracker.Report(pid, "old.example", 150);
+        tracker.Report(pid, "new.example", 210);
+
+        Assert.False(tracker.IsTunneled("old.example"));
+        Assert.True(tracker.IsTunneled("new.example"));
+        Assert.True(tracker.AskedSince("old.example", 0));
+    }
+
+    [WindowsFact("checks process creation time against DNS issue time")]
+    public void LiveProcessCannotClaimAQueryBeforeItsStart()
+    {
+        var (_, tracker, _) = Tunneling(ThisProgram);
+        using var lifetime = tracker;
+        var pid = (uint)Environment.ProcessId;
+        tracker.Report(pid, Name, 1);
+        Assert.False(tracker.IsTunneled(Name));
+    }
+
     [WindowsFact("the wait for the asker raises the timer resolution through winmm")]
     public async Task AnAskOfSuchAProgramReportedWhileTheAnswerWaits_IsLookedUpBehindTheTunnel()
     {

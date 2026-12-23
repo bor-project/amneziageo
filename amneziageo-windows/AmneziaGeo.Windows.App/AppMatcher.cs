@@ -191,8 +191,34 @@ internal sealed class AppMatcher
     }
 
     /// <summary>
-    /// Whether a PID matches the app rules.
+    /// Matches the caller at the time of the DNS query.
     /// </summary>
+    internal bool MatchesDnsProcess(
+        uint pid,
+        long issued,
+        (string Path, long Created) image,
+        out long created)
+    {
+        var live = QueryProc(pid);
+        created = live.Created;
+        if (image.Created > 0 && image.Created <= issued &&
+            (live.Created > issued || live.Created < image.Created || live.Path is null && live.Created == image.Created))
+        {
+            created = image.Created;
+            return MatchesDevicePath(image.Path);
+        }
+
+        if (created <= 0 || created > issued || live.Path is null)
+        {
+            return false;
+        }
+
+        var services = ResolveServicePids();
+        var tree = SnapshotProcessTree();
+        var cache = new Dictionary<uint, (string? Path, long Created)> { [pid] = live };
+        return services.Contains(pid) || MatchesByImageOrAncestor(pid, tree, cache);
+    }
+
     internal bool MatchesPid(uint pid) => HasMatchers && (ResolveServicePids().Contains(pid) || MatchesByImageOrAncestor(pid, SnapshotProcessTree(), new Dictionary<uint, (string? Path, long Created)>()));
 
     /// <summary>

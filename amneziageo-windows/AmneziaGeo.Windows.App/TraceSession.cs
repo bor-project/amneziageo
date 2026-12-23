@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// A real-time ETW session of one provider on a single pool of small buffers: a flush hands what was logged to the
+/// A real-time ETW session on a single pool of small buffers: a flush hands what was logged to the
 /// reader at once, where the buffers of every processor reach it on the next second.
 /// </summary>
 internal sealed partial class TraceSession : IDisposable
@@ -168,7 +168,16 @@ internal sealed partial class TraceSession : IDisposable
         EnableTraceEx2(handle, ref provider, EnableProvider, LevelInformational, ulong.MaxValue, 0, 0, IntPtr.Zero);
 
     // Enables the provider with an event id filter of the one event: the filter and its descriptor in one block.
-    private static uint EnableOne(ulong handle, Guid provider, ushort eventId)
+    internal uint EnableProcessStarts()
+    {
+        return EnableOne(_handle, ProcessImages.Provider, ProcessImages.StartId, ProcessImages.Keyword);
+    }
+
+    private static uint EnableOne(
+        ulong handle,
+        Guid provider,
+        ushort eventId,
+        ulong keywords = ulong.MaxValue)
     {
         var block = Marshal.AllocHGlobal(32);
         try
@@ -189,7 +198,7 @@ internal sealed partial class TraceSession : IDisposable
                 FilterDescriptors = descriptor,
                 FilterDescriptorCount = 1,
             };
-            return EnableTraceEx2(handle, ref provider, EnableProvider, LevelInformational, ulong.MaxValue, 0, 0, ref parameters);
+            return EnableTraceEx2(handle, ref provider, EnableProvider, LevelInformational, keywords, 0, 0, ref parameters);
         }
         finally
         {

@@ -319,4 +319,62 @@ public sealed class StoredRouteMemoryTests : IAsyncLifetime
         {
         }
     }
+
+    [Fact]
+    public Task OnlySuccessfulUnchangedSnapshotsAreSkipped() => CheckPersistenceAsync();
+
+    private static async Task CheckPersistenceAsync()
+    {
+        var applier = new TunnelApplier();
+        var live = new IdleLive();
+        var cache = new RoutingCache(applier, live, true, [], [], [], 300, NullLogger<RoutingCache>.Instance);
+        var memory = new RecordingMemory();
+        cache.SetMemory(memory);
+        var seen = DateTimeOffset.UtcNow.AddSeconds(-30);
+        var route = new RememberedRoute(TelegramAddress, "Proxy", true, false, seen);
+        cache.Restore([route]);
+        var ct = CancellationToken.None;
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        Assert.Equal(1, memory.Writes);
+        var first = Assert.Single(memory.Rows);
+        var address = IPAddress.Parse(TelegramAddress);
+        cache.Note(address, RouteVerdict.Proxy);
+        memory.Fail = true;
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        memory.Fail = false;
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        Assert.Equal(3, memory.Writes);
+        var refreshed = Assert.Single(memory.Rows);
+        Assert.True(refreshed.SeenAt > first.SeenAt);
+        cache.SetMemory(memory);
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        Assert.Equal(4, memory.Writes);
+        cache.RemoveAll();
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        await cache.PersistAsync(ct).ConfigureAwait(false);
+        Assert.Empty(memory.Rows);
+        Assert.Equal(5, memory.Writes);
+    }
+
+    private sealed class RecordingMemory : IRouteMemory
+    {
+        public int Writes { get; private set; }
+        public bool Fail { get; set; }
+        public IReadOnlyList<RememberedRoute> Rows { get; private set; } = [];
+
+        public Task<IReadOnlyList<RememberedRoute>> LoadAsync(CancellationToken ct) => Task.FromResult(Rows);
+
+        public Task SaveAsync(IReadOnlyList<RememberedRoute> routes, CancellationToken ct)
+        {
+            Writes++;
+            if (Fail)
+            {
+                throw new IOException("Write failed");
+            }
+
+            Rows = routes;
+            return Task.CompletedTask;
+        }
+    }
 }

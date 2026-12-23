@@ -209,13 +209,22 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     /// <summary>
     /// Проверяет источник и импортирует конфигурации подписки.
     /// </summary>
-    public Task<SubscriptionResult> FirstReadAsync(Subscription subscription, string? soleName, CancellationToken ct)
+    public Task<SubscriptionResult> FirstReadAsync(
+        Subscription subscription,
+        string? soleName,
+        CancellationToken ct,
+        bool allowXrayImport = true)
     {
-        return LockedAsync(() => MergeAsync(subscription, soleName, true, ct), ct);
+        return LockedAsync(() => MergeAsync(subscription, soleName, true, ct, allowXrayImport), ct);
     }
 
     // Читает подписку и приводит к ней библиотеку.
-    private async Task<SubscriptionResult> MergeAsync(Subscription subscription, string? soleName, bool first, CancellationToken ct)
+    private async Task<SubscriptionResult> MergeAsync(
+        Subscription subscription,
+        string? soleName,
+        bool first,
+        CancellationToken ct,
+        bool allowXrayImport = true)
     {
         var snapshot = default(SubscriptionSnapshot);
         try
@@ -249,6 +258,11 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                 (held ?? subscription) with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },
                 ct).ConfigureAwait(false);
             return new SubscriptionResult(0, 0, 0, [], reason);
+        }
+
+        if (first && !allowXrayImport && snapshot.Configs.Any(item => XrayLinkCodec.IsLink(item.ConfText)))
+        {
+            return new SubscriptionResult(0, 0, 0, [], XrayLinkCodec.ImportUnavailableMessageKey);
         }
 
         if (first && !snapshot.Marked && (snapshot.Configs.Count == 0

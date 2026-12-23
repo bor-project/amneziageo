@@ -2077,6 +2077,11 @@ internal sealed class LinuxAgent : IDisposable
             return Fail();
         }
 
+        if (XrayLinkCodec.IsImportBlocked(args[1]))
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
         if (!VpnLinkCodec.LooksLikeConf(args[1]) && !XrayLinkCodec.TryRead(args[1], out _))
         {
             return new IpcAck(false, "the text is not a WireGuard configuration");

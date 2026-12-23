@@ -458,7 +458,7 @@
           <!-- В поле лежит адрес подписки: сохранение заведёт её, а конфигурации она принесёт сама. -->
           <TextBlock DockPanel.Dock="Bottom" Text="{l:Tr Main_SubscriptionHint}" Classes="muted"
                      FontSize="11.5" TextWrapping="Wrap" Margin="0,10,0,0"
-                     IsVisible="{Binding SectionIsSubscription}" />
+                     IsVisible="{Binding ShowSubscriptionImportHint}" />
 
           <!-- Адрес без TLS: ключи подписки приедут открытым текстом. -->
           <TextBlock DockPanel.Dock="Bottom" Text="{l:Tr Main_SubscriptionInsecure}" Classes="fieldwarn"

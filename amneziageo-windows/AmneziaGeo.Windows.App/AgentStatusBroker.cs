@@ -509,6 +509,11 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             return new IpcAck(false, "import-config requires a name and config text");
         }
 
+        if (XrayLinkCodec.IsImportBlocked(args[1]))
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
         // Import creates; replacing the text of an existing configuration is edit-config.
         if (await configRepo.ExistsAsync(args[0], ct))
         {

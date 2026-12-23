@@ -84,6 +84,7 @@ internal sealed class NetworkFlowTracker : IDisposable
     private const int AfInet = 2;
     private const int AfInet6 = 23;
     private const int TcpTableOwnerPidAll = 5;
+    private const uint InsufficientTcpTableBuffer = 122;
     private const int MibTcpStateSynSent = 3;
     private readonly HashSet<string> _scanSeen = [];
 
@@ -705,13 +706,17 @@ internal sealed class NetworkFlowTracker : IDisposable
     {
         try
         {
+            using var table = new TcpTableBuffer();
+            var candidates = new List<(uint Pid, IPAddress Remote)>();
+            var pids = new HashSet<uint>();
             var scans = 0;
             while (!ct.IsCancellationRequested)
             {
                 await Task.Delay(ScanIntervalMs, ct).ConfigureAwait(false);
                 try
                 {
-                    ScanConnections(++scans % ScansPerAppMatch == 0);
+                    var matchApps = ++scans % ScansPerAppMatch == 0;
+                    ScanConnections(table, candidates, pids, matchApps);
                 }
                 catch (Exception ex)
                 {
@@ -724,24 +729,29 @@ internal sealed class NetworkFlowTracker : IDisposable
         }
     }
 
-    private void ScanConnections(bool matchApps)
+    private void ScanConnections(
+        TcpTableBuffer table,
+        List<(uint Pid, IPAddress Remote)> candidates,
+        HashSet<uint> pids,
+        bool matchApps)
     {
         while (_forgetScan.TryDequeue(out var address))
         {
             _scanSeen.Remove(address);
         }
 
-        if (_matcher is null && _noteV4 is null)
+        matchApps = matchApps && _matcher is { HasMatchers: true };
+        if (!matchApps && _noteV4 is null)
         {
             return;
         }
 
-        var candidates = new List<(uint Pid, IPAddress Remote)>();
-        var pids = new HashSet<uint>();
-        CollectSynSent(AfInet, candidates, pids);
-        if (_tunnelV6)
+        candidates.Clear();
+        pids.Clear();
+        CollectSynSent(table, AfInet, candidates, pids);
+        if (matchApps && _tunnelV6)
         {
-            CollectSynSent(AfInet6, candidates, pids);
+            CollectSynSent(table, AfInet6, candidates, pids);
         }
 
         if (candidates.Count == 0)
@@ -806,47 +816,77 @@ internal sealed class NetworkFlowTracker : IDisposable
     }
 
     // Reads the OWNER_PID TCP table and appends tunnelable SYN_SENT remotes not already routed by a prior scan.
-    private void CollectSynSent(int af, List<(uint Pid, IPAddress Remote)> candidates, HashSet<uint> pids)
+    private unsafe void CollectSynSent(
+        TcpTableBuffer table,
+        int family,
+        List<(uint Pid, IPAddress Remote)> candidates,
+        HashSet<uint> pids)
     {
-        var size = 0;
-        GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TcpTableOwnerPidAll, 0);
-        if (size <= 0)
+        var (buffer, length) = table.Read(family);
+        if (buffer == IntPtr.Zero || length < sizeof(int))
         {
             return;
         }
 
-        var buffer = Marshal.AllocHGlobal(size);
-        try
+        var count = Marshal.ReadInt32(buffer);
+        var isV6 = family == AfInet6;
+        var rowSize = isV6 ? 56 : 24;
+        var stateOffset = isV6 ? 48 : 0;
+        var addressOffset = isV6 ? 24 : 12;
+        var addressLength = isV6 ? 16 : 4;
+        var pidOffset = isV6 ? 52 : 20;
+        if (count < 0 || count > (length - sizeof(int)) / rowSize)
         {
-            if (GetExtendedTcpTable(buffer, ref size, false, af, TcpTableOwnerPidAll, 0) != 0)
-            {
-                return;
-            }
-
-            var count = Marshal.ReadInt32(buffer);
-            var isV6 = af == AfInet6;
-            var rowSize = isV6 ? 56 : 24;
-            var stateOffset = isV6 ? 48 : 0;
-            var addrOffset = isV6 ? 24 : 12;
-            var addrLen = isV6 ? 16 : 4;
-            var pidOffset = isV6 ? 52 : 20;
-            var basePtr = buffer + 4;
-            for (var i = 0; i < count; i++)
-            {
-                var row = basePtr + (i * rowSize);
-                if (Marshal.ReadInt32(row, stateOffset) != MibTcpStateSynSent)
-                {
-                    continue;
-                }
-
-                var addr = new byte[addrLen];
-                Marshal.Copy(row + addrOffset, addr, 0, addrLen);
-                AddCandidate(new IPAddress(addr), (uint)Marshal.ReadInt32(row, pidOffset), candidates, pids);
-            }
+            return;
         }
-        finally
+
+        var first = buffer + sizeof(int);
+        for (var i = 0; i < count; i++)
         {
-            Marshal.FreeHGlobal(buffer);
+            var row = first + i * rowSize;
+            if (Marshal.ReadInt32(row, stateOffset) != MibTcpStateSynSent)
+            {
+                continue;
+            }
+
+            var bytes = new ReadOnlySpan<byte>((void*)(row + addressOffset), addressLength);
+            var remote = new IPAddress(bytes);
+            var pid = (uint)Marshal.ReadInt32(row, pidOffset);
+            AddCandidate(remote, pid, candidates, pids);
+        }
+    }
+
+    private sealed class TcpTableBuffer : IDisposable
+    {
+        private IntPtr _buffer;
+        private int Capacity { get; set; }
+
+        public (IntPtr Buffer, int Length) Read(int family)
+        {
+            var size = Capacity;
+            var status = GetExtendedTcpTable(_buffer, ref size, false, family, TcpTableOwnerPidAll, 0);
+            if (status == InsufficientTcpTableBuffer && size > Capacity)
+            {
+                var capacity = size <= int.MaxValue - 4096 ? size + 4096 : size;
+                _buffer = _buffer == IntPtr.Zero
+                    ? Marshal.AllocHGlobal(capacity)
+                    : Marshal.ReAllocHGlobal(_buffer, (IntPtr)capacity);
+                Capacity = capacity;
+                size = capacity;
+                status = GetExtendedTcpTable(_buffer, ref size, false, family, TcpTableOwnerPidAll, 0);
+            }
+
+            return status == 0 && size <= Capacity ? (_buffer, size) : default;
+        }
+
+        public void Dispose()
+        {
+            if (_buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(_buffer);
+                _buffer = IntPtr.Zero;
+                Capacity = 0;
+            }
         }
     }
 

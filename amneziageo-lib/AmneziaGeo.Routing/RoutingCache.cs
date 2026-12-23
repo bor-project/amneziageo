@@ -165,6 +165,15 @@ public sealed class RoutingCache
     private readonly SemaphoreSlim _writing = new(1, 1);
     private MemoryBinding? _memory;
     private long _persistedAt;
+    private MemoryBinding? _savedBinding;
+    private HotRoute[] _savedRoutes = [];
+
+    private readonly record struct HotRoute(
+        long Touch,
+        uint Address,
+        RouteVerdict Verdict,
+        bool ByName,
+        bool ByApp);
 
     /// <summary>
     /// ctor
@@ -798,32 +807,53 @@ public sealed class RoutingCache
     /// </summary>
     public IReadOnlyList<RememberedRoute> Hot()
     {
-        var now = Environment.TickCount64;
-        var stamp = DateTimeOffset.UtcNow;
-        var rows = new List<(long Touch, Entry Entry)>();
+        var snapshot = CaptureHot(true);
+        return Materialize(snapshot);
+    }
+
+    private HotRoute[] CaptureHot(bool keepClaims)
+    {
+        var rows = new List<HotRoute>();
         foreach (var pair in _entries)
         {
-            // An adopted address belongs to the domain tracker, which persists its names itself; one an application
-            // took past the tunnel is earned again by its traffic.
-            if (pair.Value.Plan == RoutePlan.External || pair.Value.DirectApplication || Passed(pair.Value))
+            var entry = pair.Value;
+            if (entry.Plan == RoutePlan.External || entry.DirectApplication || Passed(entry))
             {
                 continue;
             }
 
-            rows.Add((Volatile.Read(ref pair.Value.LastTouch), pair.Value));
+            var touch = Volatile.Read(ref entry.LastTouch);
+            var byName = keepClaims && entry.ByName;
+            var byApp = keepClaims && entry.ByApp;
+            var row = new HotRoute(touch, pair.Key, entry.Verdict, byName, byApp);
+            rows.Add(row);
         }
 
-        rows.Sort(static (left, right) => right.Touch.CompareTo(left.Touch));
-        var hot = new List<RememberedRoute>(Math.Min(rows.Count, _hot));
-        foreach (var (touch, entry) in rows)
+        rows.Sort(static (left, right) =>
         {
-            if (hot.Count == _hot)
-            {
-                break;
-            }
+            var order = right.Touch.CompareTo(left.Touch);
+            return order != 0 ? order : left.Address.CompareTo(right.Address);
+        });
+        var count = Math.Min(rows.Count, _hot);
+        var snapshot = new HotRoute[count];
+        rows.CopyTo(0, snapshot, 0, count);
+        return snapshot;
+    }
 
-            hot.Add(new RememberedRoute(entry.Address.ToString(), entry.Verdict.ToString(), entry.ByName, entry.ByApp,
-                stamp.AddMilliseconds(touch - now)));
+    private static List<RememberedRoute> Materialize(HotRoute[] snapshot)
+    {
+        var now = Environment.TickCount64;
+        var stamp = DateTimeOffset.UtcNow;
+        var hot = new List<RememberedRoute>(snapshot.Length);
+        foreach (var row in snapshot)
+        {
+            var ip = ToAddress(row.Address);
+            var address = ip.ToString();
+            var verdict = row.Verdict.ToString();
+            var offset = row.Touch - now;
+            var seen = stamp.AddMilliseconds(offset);
+            var route = new RememberedRoute(address, verdict, row.ByName, row.ByApp, seen);
+            hot.Add(route);
         }
 
         return hot;
@@ -1017,13 +1047,18 @@ public sealed class RoutingCache
                 }
 
                 Volatile.Write(ref _persistedAt, Environment.TickCount64);
-                var routes = Hot();
-                if (binding.Generation != Volatile.Read(ref _rules).Generation)
+                var keepClaims = binding.Generation == Volatile.Read(ref _rules).Generation;
+                var snapshot = CaptureHot(keepClaims);
+                if (ReferenceEquals(binding, _savedBinding) && snapshot.AsSpan().SequenceEqual(_savedRoutes))
                 {
-                    routes = [.. routes.Select(route => route with { ByName = false, ByApp = false })];
+                    return;
                 }
 
+                _savedBinding = null;
+                var routes = Materialize(snapshot);
                 await binding.Memory.SaveAsync(routes, ct).ConfigureAwait(false);
+                _savedRoutes = snapshot;
+                _savedBinding = binding;
             }
             finally
             {

@@ -2,6 +2,15 @@ namespace AmneziaGeo.Decl;
 
 public static class XrayLinkCodec
 {
+    public const string ImportUnavailableMessageKey = "Config_XrayImportUnavailable";
+
+    public static bool ImportEnabled => false;
+
+    public static bool IsImportBlocked(string? text)
+    {
+        return !ImportEnabled && text is not null && TryRead(text.Trim(), out _);
+    }
+
     public static bool IsLink(string? text)
     {
         return text?.StartsWith("vless://", StringComparison.OrdinalIgnoreCase) == true;

@@ -493,6 +493,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection
                     return Fail();
                 }
 
+                if (command.Op == IpcContract.OpImportConfig && XrayLinkCodec.IsImportBlocked(args[1]))
+                {
+                    return ProfileImport.XrayImportRefusal();
+                }
+
                 var rejected = RejectBadConfig(args[1]);
                 if (rejected is not null)
                 {

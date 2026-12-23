@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -10,6 +11,28 @@ namespace AmneziaGeo.Tests;
 public sealed partial class SubscriptionRefreshTests
 {
     private const string Vless = "vless://11111111-2222-3333-4444-555555555555@one.example:443?security=tls&type=ws&path=%2Fa#Paris";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task XrayImportIsDeferredWithoutSavingProfilesOrSubscriptions(bool encoded)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var subscription = Fresh();
+        var bytes = Encoding.UTF8.GetBytes(Vless);
+        _feed.Body = encoded ? Convert.ToBase64String(bytes) : Vless;
+        using var http = SubscriptionHttp.For(_feed);
+        var service = new SubscriptionService(http, _store, _library);
+
+        var result = await service.AddAsync([subscription.Url], ct).ConfigureAwait(false);
+
+        Assert.False(result.Ack.Ok);
+        Assert.True(IpcMessage.TryParse(result.Ack.Message, out var key, out _));
+        Assert.Equal(XrayLinkCodec.ImportUnavailableMessageKey, key);
+        Assert.Empty(_library.Names);
+        var subscriptions = await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        Assert.Empty(subscriptions);
+    }
 
     [Fact]
     public async Task ReimportOfAnXraySubscriptionUsesTheExistingProfile()
@@ -19,7 +42,7 @@ public sealed partial class SubscriptionRefreshTests
         var bytes = Encoding.UTF8.GetBytes(Vless);
         _feed.Body = Convert.ToBase64String(bytes);
         using var http = SubscriptionHttp.For(_feed);
-        var service = new SubscriptionService(http, _store, _library);
+        var service = new SubscriptionService(http, _store, _library) { XrayImportEnabled = true };
         var first = await service.AddAsync([subscription.Url, "source", "custom"], ct).ConfigureAwait(false);
         Assert.True(first.Ack.Ok, first.Ack.Message);
         var changed = Vless.Replace("%2Fa", "%2Fb", StringComparison.Ordinal);
@@ -51,7 +74,7 @@ public sealed partial class SubscriptionRefreshTests
         Assert.False(duplicate);
         _feed.Body = Vless;
         using var http = SubscriptionHttp.For(_feed);
-        var service = new SubscriptionService(http, _store, _library);
+        var service = new SubscriptionService(http, _store, _library) { XrayImportEnabled = true };
         var result = await service.AddAsync([original.Url], ct).ConfigureAwait(false);
         Assert.True(result.Ack.Ok, result.Ack.Message);
         Assert.Equal(0, result.Added);
@@ -71,7 +94,7 @@ public sealed partial class SubscriptionRefreshTests
         var link = Link(config);
         var mixed = $"{Vless}\n{link}";
         using var http = SubscriptionHttp.For(_feed);
-        var service = new SubscriptionService(http, _store, _library);
+        var service = new SubscriptionService(http, _store, _library) { XrayImportEnabled = true };
         _feed.Body = mixed;
         var refused = await service.AddAsync([subscription.Url], ct).ConfigureAwait(false);
         Assert.True(refused.Foreign);

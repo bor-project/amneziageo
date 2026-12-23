@@ -97,7 +97,7 @@
                           FocusAdorner="{x:Null}"
                           Command="{Binding Home.ToggleConnectionCommand}"
                           IsEnabled="{Binding Home.CanToggleConnection}"
-                          ToolTip.Tip="{Binding Home.ConnectHint}">
+                          ToolTip.Tip="{Binding Home.ConnectHint}" ToolTip.ShowOnDisabled="True">
                     <Grid Width="168" Height="168">
                       <Ellipse Width="168" Height="168" Stroke="{DynamicResource AgBorderBrush}"
                                StrokeThickness="1" Opacity="0.7" />
@@ -258,7 +258,12 @@
                             <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center"
                                      Fill="{Binding CardStatusBrush}" />
                             <StackPanel Grid.Column="1" Spacing="2">
-                              <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                              <StackPanel.Styles>
+                                <Style Selector="TextBlock.xray">
+                                  <Setter Property="Foreground" Value="#15965D" />
+                                </Style>
+                              </StackPanel.Styles>
+                              <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
                                          TextTrimming="CharacterEllipsis" />
                               <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
                                       HorizontalAlignment="Left" IsEnabled="{Binding RolesFree}"
@@ -337,7 +342,14 @@
                               SelectedItem="{Binding Home.ActiveConfigChoice, Mode=TwoWay}">
                       <controls:AdaptiveComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:ConfigChoice">
-                          <TextBlock Text="{Binding Name}" />
+                          <Panel>
+                            <Panel.Styles>
+                              <Style Selector="TextBlock.xray">
+                                <Setter Property="Foreground" Value="#15965D" />
+                              </Style>
+                            </Panel.Styles>
+                            <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" />
+                          </Panel>
                         </DataTemplate>
                       </controls:AdaptiveComboBox.ItemTemplate>
                     </controls:AdaptiveComboBox>
@@ -377,7 +389,7 @@
                                     ToolTip.Tip="{Binding Routing.HomeRoutingTip}" ToolTip.ShowOnDisabled="True" />
                     </Grid>
                   </StackPanel>
-                  <StackPanel IsVisible="{Binding Home.ActiveConfig, Converter={x:Static ObjectConverters.IsNotNull}}"
+                  <StackPanel IsVisible="{Binding Home.ActiveConfig.Profile.SupportsTransportProxy, FallbackValue=False}"
                               Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
                     <TextBlock Text="{l:Tr Proxies_Title}" Classes="muted" FontSize="11.5" FontWeight="SemiBold" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">

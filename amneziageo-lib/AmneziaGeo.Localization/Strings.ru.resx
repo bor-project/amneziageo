@@ -1070,7 +1070,7 @@
     <value>Скачать QR</value>
   </data>
   <data name="Main_QrUnavailableHint" xml:space="preserve">
-    <value>Конфигурация не помещается в QR-код. Используйте вкладку «Конфиг» или ссылку vpn://.</value>
+    <value>Конфигурация не помещается в QR-код. Скопируйте её текст или ссылку.</value>
   </data>
   <data name="Main_RailConfigSubtitle" xml:space="preserve">
     <value>Каталог серверов</value>
@@ -1343,7 +1343,7 @@
     <value>Конфигурация «{0}» уже есть. Введите другое имя.</value>
   </data>
   <data name="MainVm_ConfigNotRecognized" xml:space="preserve">
-    <value>Не похоже на конфигурацию: нужен файл .conf или ссылка vpn://</value>
+    <value>Не удалось распознать конфигурацию. Выберите файл .conf или вставьте ссылку vpn://, vless:// либо адрес подписки.</value>
   </data>
   <data name="MainVm_Connect" xml:space="preserve">
     <value>Подключить</value>
@@ -1690,7 +1690,7 @@
     <value>не удалось загрузить подписку {0}: {1}</value>
   </data>
   <data name="Agent_SubscriptionForeign" xml:space="preserve">
-    <value>подписка {0} не от панели AmneziaGeo: добавляются только подписки AmneziaGeo</value>
+    <value>Не удалось добавить подписку «{0}». Укажите ссылку на подписку AmneziaGeo или список ссылок VLESS.</value>
   </data>
   <data name="Agent_SubscriptionAdded" xml:space="preserve">
     <value>подписка {0}: конфигураций {1}</value>
@@ -3357,4 +3357,10 @@
   <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
     <value>Сначала получите полную конфигурацию со своего сервера. Публичная копия не восстанавливает локальные ключи.</value>
   </data>
+  <data name="Transport_ManagedByServer" xml:space="preserve"><value>Управляется сервером</value></data>
+  <data name="Config_XraySecurity" xml:space="preserve"><value>Защита</value></data>
+  <data name="Config_XrayPort" xml:space="preserve"><value>Порт</value></data>
+  <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию. Вставьте полную ссылку VLESS.</value></data>
+  <data name="Config_XrayQrWarning" xml:space="preserve"><value>QR-код содержит данные доступа. Не передавайте его посторонним.</value></data>
+  <data name="Config_XrayUnavailable" xml:space="preserve"><value>В этой версии подключение через Xray пока недоступно.</value></data>
 </root>

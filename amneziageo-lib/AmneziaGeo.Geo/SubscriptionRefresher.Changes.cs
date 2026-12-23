@@ -163,6 +163,8 @@ public sealed partial class SubscriptionRefresher
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
             var baseline = new FullBaseline(members, new(StringComparer.Ordinal));
             var missing = !members.Any(item => item.Present);
+            var externalXray = false;
+            var panel = subscription.FromHello;
             foreach (var member in members)
             {
                 var name = member.ConfigName;
@@ -170,11 +172,25 @@ public sealed partial class SubscriptionRefresher
                 var text = await library.TextAsync(name, ct).ConfigureAwait(false);
                 baseline.Configs[name] = (generation, text);
                 missing |= member.Present && text is null;
-                if (!member.Present || text is null || ConfigServices.Target(text) is not { } target)
+                if (!member.Present || text is null)
                 {
                     continue;
                 }
 
+                if (XrayLinkCodec.IsLink(text))
+                {
+                    externalXray = true;
+                    var offered = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
+                    panel |= offered.Subscription()?.Url == subscription.Url;
+                    continue;
+                }
+
+                if (ConfigServices.Target(text) is not { } target)
+                {
+                    continue;
+                }
+
+                panel = true;
                 var offer = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
                 if (offer.Subscription() is not { Fault.Length: 0 } linked || linked.Url != subscription.Url
                     || !offer.Features.TryGetValue(LinkedNodes.Access, out var raw)
@@ -199,7 +215,7 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-            if (Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url) && url.Scheme == "https"
+            if ((!externalXray || panel) && Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url) && url.Scheme == "https"
                 && url.UserInfo.Length == 0 && url.Fragment.Length == 0)
             {
                 var tag = subscription.Revision;
@@ -404,7 +420,7 @@ public sealed partial class SubscriptionRefresher
         {
             try
             {
-                WgConfigValidator.Validate(item.ConfText);
+                ProfileImport.Validate(item.ConfText);
             }
             catch (WgConfigFormatException ex)
             {

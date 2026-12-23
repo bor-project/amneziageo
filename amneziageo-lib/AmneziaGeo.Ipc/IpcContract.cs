@@ -87,6 +87,7 @@ public static class IpcContract
     /// the next connect.
     /// </summary>
     public const string OpSetSignal = "set-signal";
+    public const string OpSetProfileChoices = "set-profile-choices";
     public const string OpSetServicesPort = "set-services-port";
 
     /// <summary>

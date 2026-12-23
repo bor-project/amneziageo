@@ -18,7 +18,12 @@
               Margin="12,10">
           <!-- Имя с адресом занимают строку целиком. -->
           <StackPanel Grid.Row="0" Grid.Column="0" Classes="cardhead" VerticalAlignment="Center">
-            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+            <StackPanel.Styles>
+              <Style Selector="TextBlock.xray">
+                <Setter Property="Foreground" Value="#15965D" />
+              </Style>
+            </StackPanel.Styles>
+            <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
                        TextTrimming="CharacterEllipsis" />
             <TextBlock Text="{Binding CardAddress}" FontSize="11" Classes="muted"
                        TextTrimming="CharacterEllipsis" IsVisible="{Binding HasAddress}" />
@@ -27,7 +32,7 @@
                кнопку в шапке: цвет состояния и дуга на переключении, стоит по центру обеих строк. -->
           <Button x:Name="ConnectPart" Grid.Row="0" Grid.RowSpan="2" Grid.Column="1" Classes="cardpower"
                   VerticalAlignment="Center"
-                  ToolTip.Tip="{Binding CardActionText}"
+                  ToolTip.Tip="{Binding CardActionText}" ToolTip.ShowOnDisabled="True"
                   Command="{Binding $parent[controls:CatalogCard].ConnectCommand}" CommandParameter="{Binding}">
             <Panel Width="64" Height="64">
               <Ellipse Classes="connspin" Classes.spinning="{Binding CardBusy}"

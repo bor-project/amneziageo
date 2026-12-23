@@ -16,7 +16,7 @@
   </UserControl.Resources>
   <!-- Настройки транспорта конфигурации. -->
   <StackPanel Spacing="14">
-    <StackPanel Spacing="8">
+    <StackPanel IsVisible="{Binding !IsXray}" Spacing="8">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="34">
         <TextBlock Text="{l:Tr Proxies_Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
         <Button Grid.Column="1" Classes="cardpick" ClickMode="Press" Command="{Binding ToggleSelectedProxyCommand}"
@@ -62,9 +62,9 @@
       </Grid>
     </StackPanel>
 
-    <Border Classes="rowsep" />
+    <Border IsVisible="{Binding !IsXray}" Classes="rowsep" />
 
-    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40">
+    <Grid IsVisible="{Binding !IsXray}" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40">
       <StackPanel Spacing="2" VerticalAlignment="Center">
         <TextBlock Text="{l:Tr Transport_ServicesPort}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
         <TextBlock Text="{l:Tr Transport_ServicesPortHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
@@ -77,18 +77,18 @@
                Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gapTop8}" />
     </Grid>
 
-    <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
+    <Border IsVisible="{Binding !IsXray}" Height="1" Background="{DynamicResource AgBorderBrush}" />
 
     <StackPanel Spacing="8">
       <StackPanel Spacing="2">
         <TextBlock Text="{l:Tr Main_TunnelMtuLabel}" FontWeight="SemiBold" FontSize="15" />
         <TextBlock Text="{l:Tr Main_MtuHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
       </StackPanel>
-      <Grid ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" HorizontalAlignment="Left">
+      <Grid IsEnabled="{Binding MtuEditable}" ToolTip.ShowOnDisabled="True" ToolTip.Tip="{Binding MtuTip}" ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" HorizontalAlignment="Left">
         <controls:AdaptiveComboBox x:Name="MtuMode" Classes="field" Width="160"
                                   SelectedIndex="{Binding MtuMode, Mode=TwoWay}" AutomationProperties.Name="{l:Tr Main_TunnelMtuLabel}">
           <ComboBoxItem Content="{l:Tr Main_MtuModeAuto}" />
-          <ComboBoxItem Content="{l:Tr Main_MtuModeConfig}" />
+          <ComboBoxItem Content="{l:Tr Main_MtuModeConfig}" IsVisible="{Binding !IsXray}" />
           <ComboBoxItem Content="{l:Tr Main_MtuModeCustom}" />
         </controls:AdaptiveComboBox>
         <TextBox Grid.Column="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}"
@@ -113,7 +113,7 @@
         </StackPanel>
         <TextBlock Classes="muted" FontSize="11.5" TextWrapping="Wrap" Text="{l:Tr Main_VpnDnsHint}" />
       </StackPanel>
-      <Grid Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
+      <Grid IsEnabled="{Binding DnsEditable}" ToolTip.ShowOnDisabled="True" ToolTip.Tip="{Binding DnsTip}" Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
             Grid.Column="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=col}"
             Grid.ColumnSpan="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}"
             Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gapTop14}"
@@ -141,7 +141,7 @@
         <TextBlock Text="{l:Tr Main_UseIpv6Title}" FontWeight="SemiBold" FontSize="15" />
         <TextBlock Text="{l:Tr Main_UseIpv6Hint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
       </StackPanel>
-      <controls:AdaptiveComboBox x:Name="Ipv6Mode" Classes="field" Width="160" HorizontalAlignment="Left"
+      <controls:AdaptiveComboBox IsEnabled="{Binding Ipv6Editable}" ToolTip.ShowOnDisabled="True" ToolTip.Tip="{Binding Ipv6Tip}" x:Name="Ipv6Mode" Classes="field" Width="160" HorizontalAlignment="Left"
                                 SelectedIndex="{Binding Ipv6Mode, Mode=TwoWay}" AutomationProperties.Name="{l:Tr Main_UseIpv6Title}">
         <ComboBoxItem Content="{l:Tr Main_MtuModeAuto}" />
         <ComboBoxItem Content="{l:Tr Transport_Ipv6Yes}" />
@@ -154,7 +154,7 @@
 
     <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_UseRoutingTitle}" Description="{l:Tr Main_UseRoutingHint}"
                                IsChecked="{Binding RoutingSwitch, Mode=TwoWay}"
-                               SwitchEnabled="{Binding !ServerListsOnly}" SwitchTip="{Binding RoutingSwitchTip}"
+                               SwitchEnabled="{Binding RoutingEditable}" SwitchTip="{Binding RoutingSwitchTip}"
                                HorizontalAlignment="Stretch">
       <controls:SettingSwitchRow.Mark>
         <controls:ServerMark Text="{l:Tr Main_ServerMarkRouting}" IsVisible="{Binding ServerListsOnly}" />
@@ -164,10 +164,11 @@
     <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
     <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_HoldTrafficTitle}" Description="{l:Tr Main_HoldTrafficHint}"
+                               SwitchEnabled="{Binding HoldEditable}" SwitchTip="{Binding HoldTip}"
                                IsChecked="{Binding HoldTraffic, Mode=TwoWay}" HorizontalAlignment="Stretch" />
 
     <!-- Приём входящих по адресу этой машины в туннеле. -->
-    <StackPanel Spacing="14" IsVisible="{Binding InboundAvailable}">
+    <StackPanel Spacing="14" IsVisible="{Binding ShowInbound}">
       <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
       <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_InboundTitle}" Description="{l:Tr Main_InboundHint}"
@@ -184,7 +185,7 @@
       <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
       <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_SignalTitle}" Description="{l:Tr Main_SignalHint}"
-                                 IsChecked="{Binding SignalSwitch, Mode=TwoWay}" SwitchEnabled="{Binding SignalOffered}"
+                                 IsChecked="{Binding SignalSwitch, Mode=TwoWay}" SwitchEnabled="{Binding SignalEditable}" SwitchTip="{Binding SignalTip}"
                                  HorizontalAlignment="Stretch">
         <controls:SettingSwitchRow.Mark>
           <controls:ServerMark Text="{l:Tr Main_ServerMarkSignal}" State="{Binding SignalMarkState}" />

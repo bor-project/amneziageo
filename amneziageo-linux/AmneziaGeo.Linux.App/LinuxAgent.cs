@@ -1197,6 +1197,9 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpPrioritizeVpnNode:
                 return await VpnPriorityCommands.ExecuteAsync(_store, command, ct).ConfigureAwait(false);
 
+            case IpcContract.OpSetProfileChoices:
+                return await ProfileChoiceCommands.SetAsync(_store, args, ct).ConfigureAwait(false);
+
             case IpcContract.OpSetServicesPort:
                 return await ConfigServicePortCommands.SetAsync(_store, args,
                     args.Count > 0 && await _store.ConfigExistsAsync(args[0], ct).ConfigureAwait(false), ct).ConfigureAwait(false);
@@ -2074,7 +2077,7 @@ internal sealed class LinuxAgent : IDisposable
             return Fail();
         }
 
-        if (!VpnLinkCodec.LooksLikeConf(args[1]))
+        if (!VpnLinkCodec.LooksLikeConf(args[1]) && !XrayLinkCodec.TryRead(args[1], out _))
         {
             return new IpcAck(false, "the text is not a WireGuard configuration");
         }
@@ -2135,7 +2138,7 @@ internal sealed class LinuxAgent : IDisposable
     {
         try
         {
-            WgConfigValidator.Validate(text);
+            ProfileImport.Validate(text);
             return null;
         }
         catch (WgConfigFormatException ex)
@@ -4156,6 +4159,9 @@ internal sealed class LinuxAgent : IDisposable
         var dns = await _store.GetConfigDnsAsync(name, ct).ConfigureAwait(false);
         var exclusions = await _store.GetConfigExclusionsAsync(name, ct).ConfigureAwait(false);
         var offer = await _offers.OfferAsync(name, text, ct).ConfigureAwait(false);
+        var settings = ClientProfileSettings.Resolve(name, text, transport, dns, offer);
+        transport = settings.Transport;
+        dns = settings.Dns;
         var vpnDns = VpnDns.Showing(dns, offer.Dns(), WgConfigEditor.GetDns(text), _tunnel.Beside());
         var offered = member is null ? null : offer.Subscription();
         var bound = string.Equals(name, _boundTarget, StringComparison.Ordinal);
@@ -4166,7 +4172,7 @@ internal sealed class LinuxAgent : IDisposable
             ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
         return new ConfigEntry(
             name,
-            WgConfigEditor.GetEndpoint(text) ?? string.Empty,
+            ProfileImport.Address(text),
             geo?.GeoSplit ?? false,
             StatusFor(name),
             geo is null ? [] : [.. geo.Rules.Select(GeoConfigurator.Format)],
@@ -4216,6 +4222,7 @@ internal sealed class LinuxAgent : IDisposable
             proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
+            IsXray: XrayLinkCodec.IsLink(text), LockedSettings: settings.Locked,
             TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));
     }

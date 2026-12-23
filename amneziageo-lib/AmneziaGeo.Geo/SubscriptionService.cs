@@ -56,15 +56,29 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var name = args.Count > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1].Trim() : uri.Host;
         var soleName = args.Count > 2 && !string.IsNullOrWhiteSpace(args[2]) ? args[2].Trim() : null;
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
-        var existing = subscriptions.FirstOrDefault(item => item.Name == name
-            || Uri.TryCreate(item.Url, UriKind.Absolute, out var saved) && saved == uri);
+        var sameUrl = subscriptions.FirstOrDefault(item => Uri.TryCreate(item.Url, UriKind.Absolute, out var saved)
+            && saved == uri && saved.UserInfo == uri.UserInfo);
+        if (sameUrl is not null)
+        {
+            var members = await store.ListSubscriptionMembersAsync(sameUrl.Name, ct).ConfigureAwait(false);
+            foreach (var member in members.Where(one => one.Present))
+            {
+                var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
+                if (XrayLinkCodec.TryRead(text, out _))
+                {
+                    var refreshed = await RefreshAsync([sameUrl.Name], ct).ConfigureAwait(false);
+                    return refreshed with { Name = sameUrl.Name };
+                }
+            }
+        }
+
+        var existing = sameUrl ?? subscriptions.FirstOrDefault(item => item.Name == name);
         if (existing is not null)
         {
             return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionNameTaken", existing.Name)));
         }
 
-        // Первое чтение проверяет адрес: подписка, которую не удалось прочитать или отдала не панель AmneziaGeo, не
-        // заводится.
+        // Первое чтение проверяет источник подписки.
         var result = await Refresher().FirstReadAsync(new Subscription(name, url), soleName, ct).ConfigureAwait(false);
         if (!result.Ok)
         {

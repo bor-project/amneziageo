@@ -278,6 +278,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 IpcContract.OpAskServers => await RefreshProxyCatalogAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpSetGeo => await SetGeoAsync(command.Args, ct),
                 IpcContract.OpSetWebSocket => await SetWebSocketAsync(command.Args, ct),
+                IpcContract.OpSetProfileChoices => await ProfileChoiceCommands.SetAsync(store, command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpSetServicesPort => await ConfigServicePortCommands.SetAsync(store, command.Args,
                     command.Args.Count > 0 && await configRepo.ExistsAsync(command.Args[0], ct).ConfigureAwait(false), ct).ConfigureAwait(false),
                 IpcContract.OpSetSignal => await SetSignalAsync(command.Args, ct),
@@ -3718,6 +3719,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             var shown = bound ? now : LinkNow.Unknown;
             var member = members.GetValueOrDefault(name);
             var offer = await scope.Offers.OfferAsync(name, configText, ct).ConfigureAwait(false);
+            var profileSettings = ClientProfileSettings.Resolve(name, configText, transport, configDns, offer);
+            transport = profileSettings.Transport;
+            configDns = profileSettings.Dns;
             var vpnDns = VpnDns.Showing(configDns, offer.Dns(), WgConfigEditor.GetDns(configText), PrivateNetworks.Beside(routes.LocalSubnets()));
             offered.Add((name, offer, configText));
             var offeredSubscription = member is null ? null : offer.Subscription();
@@ -3727,7 +3731,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
             configs.Add(new ConfigEntry(name, ReadEndpoint(configText), geoSettings?.GeoSplit ?? false, status, rules, transport?.UseWebSocket ?? false, configDns?.Servers ?? string.Empty, exclusions, transport?.Mtu ?? 0, Ipv6Plan.Enabled(transport, configText), handshake, reading.RxBitsPerSecond, reading.TxBitsPerSecond, reading.HandshakesPerMinute, shown.LossPercent, shown.RttMs, member?.Subscription ?? string.Empty, member is { Present: false }, WgConfigEditor.GetMtu(configText), transport?.MtuMode ?? MtuMode.Auto, MtuPlan.ResolveForLearnedLink(transport, configText), transport?.UseRouter ?? true, transport?.AllowInbound ?? false, transport?.InboundNetwork ?? false, string.Join(", ", WgConfigEditor.GetAddresses(configText)), WsEndpoint.Of(configText, offer, transport)?.Display() ?? string.Empty, transport?.UseRouting ?? true, transport?.WebSocketHost ?? string.Empty, transport?.WebSocketPort ?? 0, WsEndpoint.SourceOf(configText, offer) == WsSource.Settings, member is not null && stale.Contains(member.Subscription), reading.Churning, shown.LossStreak, transport?.AllowSignal ?? true, offer.SignalAllowed, transport?.HoldTraffic ?? true, configDns?.VpnMode ?? VpnDnsMode.Default, configDns?.VpnServers ?? string.Empty, vpnDns.Shown, vpnDns.Network, vpnDns.Server, vpnDns.Default, vpnDns.DefaultNetwork, offer.PresetsOnly, offer.Ours, offeredSubscription?.Fault ?? string.Empty, offeredSubscription?.Detail ?? string.Empty, proxy.Reference, proxy.UserChosen, runningTransport, proxy.Enabled,
                 ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(configText), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(configText),
-                TransportProxyAutomatic: proxy.Automatic, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText)));
+                TransportProxyAutomatic: proxy.Automatic, IsXray: XrayLinkCodec.IsLink(configText), LockedSettings: profileSettings.Locked, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText)));
         }
 
         var routingLists = new List<RoutingListEntry>();
@@ -3889,6 +3893,11 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     // Extract Endpoint from a config's wg-quick text.
     private static string ReadEndpoint(string config)
     {
+        if (XrayLinkCodec.TryRead(config, out var uri))
+        {
+            return uri.Authority;
+        }
+
         foreach (var line in config.Split('\n'))
         {
             var trimmed = line.Trim();

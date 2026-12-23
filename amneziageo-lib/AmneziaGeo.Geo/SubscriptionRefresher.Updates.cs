@@ -107,7 +107,7 @@ public sealed partial class SubscriptionRefresher
 
                 if (!SubscriptionMerge.SameText(texts[change.ConfigName], change.ConfText))
                 {
-                    WgConfigValidator.Validate(change.ConfText);
+                    ProfileImport.Validate(change.ConfText);
                 }
             }
 
@@ -161,7 +161,7 @@ public sealed partial class SubscriptionRefresher
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
-        var (kept, linkedTargetChanged) = ConfigServices.Target(text) is { } target
+        var (kept, linkedTargetChanged) = ConfigServices.HelloTarget(text) is { } target
             ? await ServerOfferStore.ReadBindingAsync(store, config, target, ct).ConfigureAwait(false)
             : default;
         if (linkedTargetChanged || kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)

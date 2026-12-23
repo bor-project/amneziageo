@@ -257,6 +257,15 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     public Task<long> SaveRoutingListAsync(RoutingList list, CancellationToken ct = default) => user.SaveRoutingListAsync(list, ct);
 
     /// <inheritdoc/>
+    public Task<bool> TryUpdateRoutingBucketsAsync(
+        RoutingListStamp expected,
+        RoutingList materialized,
+        CancellationToken ct = default)
+    {
+        return user.TryUpdateRoutingBucketsAsync(expected, materialized, ct);
+    }
+
+    /// <inheritdoc/>
     public Task<RoutingList?> GetRoutingListAsync(long id, CancellationToken ct = default) => user.GetRoutingListAsync(id, ct);
 
     /// <inheritdoc/>

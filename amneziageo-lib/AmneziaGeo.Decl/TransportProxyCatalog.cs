@@ -105,46 +105,107 @@ public sealed class TransportProxyCatalog
             throw new TransportProxyFault("unknown-config");
         }
 
-        var target = ConfigServices.Target(text);
-        if (target is not null && (target.TlsName.Length > 0 || target.TlsPin.Length > 0))
+        var endpoint = DescribeConfig(config, text);
+        await ChangeStateAsync(async held =>
         {
-            await ChangeAsync(state =>
-            {
-                CatalogTransportProxy Trust(CatalogTransportProxy record) => !record.Local && record.Legacy && record.LegacyPublisher == config
-                    && string.Equals(record.Proxy.Host, target.Host, StringComparison.OrdinalIgnoreCase)
-                    ? record with { Proxy = record.Proxy with { Tls = new OfferedProxyTls(
-                        target.TlsName.Length > 0 ? target.TlsName : target.Host, target.TlsPin, record.Proxy.Tls.Enabled) } }
-                    : record;
-                var next = state with
-                {
-                    Locals = [.. state.Locals.Select(Trust)],
-                    Publications = [.. state.Publications.Select(one => one with { Records = [.. one.Records.Select(Trust)] })],
-                };
-                return (next, true);
-            }, ct).ConfigureAwait(false);
+            var next = await EnsureSelectionAsync(held, text, endpoint, ct).ConfigureAwait(false);
+            return (next, true);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<TransportProxyState> EnsureSelectionAsync(
+        TransportProxyState state,
+        string text,
+        Context endpoint,
+        CancellationToken ct)
+    {
+        var config = endpoint.Config;
+        var target = endpoint.Target;
+        if (target is not null)
+        {
+            state = RefreshLegacyTrust(state, config, target);
+            state = Bootstrap(state, config, text, target);
         }
 
-        await ChangeAsync(state => (target is null ? state : Bootstrap(state, config, text, target), false), ct).ConfigureAwait(false);
-        var held = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
-        if (held.Selections.Any(one => one.Config == config && (one.UserChosen || one.Automatic || one.Reference is not null))
-            && (target is null || held.Publications.Any(one => one.Publisher == config && one.Slot == "catalog" && one.Mark == target.Mark())))
+        var selection = state.Selections.FirstOrDefault(one => one.Config == config);
+        var mark = target?.Mark();
+        var published = mark is not null && state.Publications.Any(one =>
+            one.Publisher == config && one.Slot == "catalog" && one.Mark == mark);
+        if (selection is { UserChosen: true } or { Automatic: true } or { Reference: not null }
+            && (target is null || published))
         {
-            return;
+            return state;
         }
 
-        var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-        var kept = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
-        await ChangeAsync(state =>
+        if (selection is null || (target is not null && !published))
         {
-            var next = Migrate(state, config, text, transport, kept?.Offer).State;
-            if (target is not null && kept is { Heard: true, Offer.Ours: true }
-                && !next.Publications.Any(one => one.Publisher == config && one.Slot == "catalog" && one.Mark == target.Mark()))
+            var kept = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+            if (selection is null)
             {
-                next = Synchronize(next, config, target, kept.Offer, ConfigServices.EndpointPort(text)).State;
+                var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+                state = Migrate(state, config, text, transport, kept?.Offer).State;
             }
 
-            return (DefaultSelection(next, config, new Context(target, ConfigServices.EndpointPort(text), config)), true);
-        }, ct).ConfigureAwait(false);
+            if (target is not null && !published && kept is { Heard: true, Offer.Ours: true })
+            {
+                state = Synchronize(state, config, target, kept.Offer, endpoint.Port).State;
+            }
+        }
+
+        return DefaultSelection(state, config, endpoint);
+    }
+
+    private static TransportProxyState RefreshLegacyTrust(
+        TransportProxyState state,
+        string config,
+        ServiceTarget target)
+    {
+        if (target.TlsName.Length == 0 && target.TlsPin.Length == 0)
+        {
+            return state;
+        }
+
+        CatalogTransportProxy Trust(CatalogTransportProxy record)
+        {
+            if (record.Local || !record.Legacy || record.LegacyPublisher != config
+                || !string.Equals(record.Proxy.Host, target.Host, StringComparison.OrdinalIgnoreCase))
+            {
+                return record;
+            }
+
+            var name = target.TlsName.Length > 0 ? target.TlsName : target.Host;
+            var tls = new OfferedProxyTls(name, target.TlsPin, record.Proxy.Tls.Enabled);
+            return record.Proxy.Tls == tls ? record : record with { Proxy = record.Proxy with { Tls = tls } };
+        }
+
+        TransportProxyPublication TrustPublication(TransportProxyPublication publication)
+        {
+            var records = ReplaceChanged(publication.Records, Trust);
+            return ReferenceEquals(records, publication.Records) ? publication : publication with { Records = records };
+        }
+
+        var locals = ReplaceChanged(state.Locals, Trust);
+        var publications = ReplaceChanged(state.Publications, TrustPublication);
+        return ReferenceEquals(locals, state.Locals) && ReferenceEquals(publications, state.Publications)
+            ? state
+            : state with { Locals = locals, Publications = publications };
+    }
+
+    private static IReadOnlyList<T> ReplaceChanged<T>(IReadOnlyList<T> items, Func<T, T> replace) where T : class
+    {
+        var changed = default(T[]);
+        for (var index = 0; index < items.Count; index++)
+        {
+            var value = items[index];
+            var next = replace(value);
+            if (!ReferenceEquals(value, next))
+            {
+                changed ??= items.ToArray();
+                changed[index] = next;
+            }
+        }
+
+        return changed ?? items;
     }
 
     /// <summary>
@@ -625,13 +686,45 @@ public sealed class TransportProxyCatalog
     /// </summary>
     public async Task<IReadOnlyList<TransportProxySummary>> ListAsync(CancellationToken ct = default)
     {
-        foreach (var name in (await ConfigurationsAsync(ct).ConfigureAwait(false)).Keys)
+        var snapshot = await ReadSnapshotAsync(ct).ConfigureAwait(false);
+        return snapshot.Summaries;
+    }
+
+    /// <summary>
+    /// Reads proxy choices and public metadata from the same catalog revision.
+    /// </summary>
+    public async Task<(TransportProxyState State, IReadOnlyList<TransportProxySummary> Summaries)> ReadSnapshotAsync(
+        CancellationToken ct = default)
+    {
+        var configurations = await ConfigurationsAsync(ct).ConfigureAwait(false);
+        var context = DescribeConfigs(configurations);
+        if (configurations.Count == 0)
         {
-            await EnsureSelectionAsync(name, ct).ConfigureAwait(false);
+            var empty = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+            var localProxies = DescribeProxies(empty, context);
+            return (empty, localProxies);
         }
 
-        var context = await ContextAsync(ct).ConfigureAwait(false);
-        var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        var (state, _) = await ChangeStateAsync(async held =>
+        {
+            var next = held;
+            foreach (var (config, text) in configurations)
+            {
+                ct.ThrowIfCancellationRequested();
+                var endpoint = context[config];
+                next = await EnsureSelectionAsync(next, text, endpoint, ct).ConfigureAwait(false);
+            }
+
+            return (next, true);
+        }, ct).ConfigureAwait(false);
+        var summaries = DescribeProxies(state, context);
+        return (state, summaries);
+    }
+
+    private IReadOnlyList<TransportProxySummary> DescribeProxies(
+        TransportProxyState state,
+        IReadOnlyDictionary<string, Context> context)
+    {
         var candidates = Candidates(state, context).ToArray();
         var summaries = new List<TransportProxySummary>();
         foreach (var group in candidates.GroupBy(one => one.Record.Reference))
@@ -1130,13 +1223,26 @@ public sealed class TransportProxyCatalog
 
     private async Task<IReadOnlyDictionary<string, Context>> ContextAsync(CancellationToken ct)
     {
-        var context = new Dictionary<string, Context>(StringComparer.Ordinal);
-        foreach (var (name, text) in await ConfigurationsAsync(ct).ConfigureAwait(false))
+        var configurations = await ConfigurationsAsync(ct).ConfigureAwait(false);
+        return DescribeConfigs(configurations);
+    }
+
+    private static IReadOnlyDictionary<string, Context> DescribeConfigs(IReadOnlyDictionary<string, string> configurations)
+    {
+        var result = new Dictionary<string, Context>(configurations.Count, StringComparer.Ordinal);
+        foreach (var (name, text) in configurations)
         {
-            context[name] = new Context(ConfigServices.Target(text), ConfigServices.EndpointPort(text), name);
+            result[name] = DescribeConfig(name, text);
         }
 
-        return context;
+        return result;
+    }
+
+    private static Context DescribeConfig(string name, string text)
+    {
+        var target = ConfigServices.Target(text);
+        var port = ConfigServices.EndpointPort(text);
+        return new Context(target, port, name);
     }
 
     private async Task<IReadOnlyDictionary<string, string>> ConfigurationsAsync(CancellationToken ct)
@@ -1192,22 +1298,36 @@ public sealed class TransportProxyCatalog
 
     private async Task<T> ChangeAsync<T>(Func<TransportProxyState, (TransportProxyState State, T Result)> update, CancellationToken ct)
     {
+        var (_, result) = await ChangeStateAsync(held => ValueTask.FromResult(update(held)), ct).ConfigureAwait(false);
+        return result;
+    }
+
+    private async Task<(TransportProxyState State, T Result)> ChangeStateAsync<T>(
+        Func<TransportProxyState, ValueTask<(TransportProxyState State, T Result)>> update,
+        CancellationToken ct)
+    {
         for (var attempt = 0; attempt < 32; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             var held = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
             var initialized = held.LocalSource.Length == 0 ? held with { LocalSource = Guid.NewGuid().ToString("D") } : held;
-            var (next, result) = update(MigrateLocalOwners(initialized));
+            var migrated = MigrateLocalOwners(initialized);
+            var (next, result) = await update(migrated).ConfigureAwait(false);
+            if (ReferenceEquals(held, next))
+            {
+                return (held, result);
+            }
+
             next = Normalize(next);
             if (Normalize(held).ToPayload() == next.ToPayload())
             {
-                return result;
+                return (held, result);
             }
 
             next = next with { Revision = checked(held.Revision + 1) };
             if (await _store.TrySaveTransportProxyStateAsync(next, held.Revision, ct).ConfigureAwait(false))
             {
-                return result;
+                return (next, result);
             }
 
             await Task.Yield();

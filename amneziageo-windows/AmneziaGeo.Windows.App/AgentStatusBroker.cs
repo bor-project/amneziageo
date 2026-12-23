@@ -2931,6 +2931,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         // Claim only sources not already in flight.
         var pending = sources.Where(source => _updating.TryAdd(source.Name, 0)).ToList();
         var changed = false;
+        var rebuilt = false;
         if (pending.Count > 0)
         {
             var pump = new CancellationTokenSource();
@@ -2978,7 +2979,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 {
                     using (logger.Step("re-materialize routing lists"))
                     {
-                        await RematerializeAllUsersAsync();
+                        rebuilt = await RematerializeAllUsersAsync(force: forceResolve).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex)
@@ -3002,7 +3003,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         // Advance the resolve epoch when forced or changed; stamp the refresh time.
-        if (forceResolve || changed)
+        if (forceResolve || changed || rebuilt)
         {
             await BumpResolveEpochAsync();
         }
@@ -3014,11 +3015,15 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         {
             Interlocked.Increment(ref _geoUpdatedTick);
             await BroadcastIfChangedAsync(CancellationToken.None);
-            await ReprojectRunningAsync(CancellationToken.None);
         }
 
-        logger.LogDebug("geo refresh session done: changed={Changed}, re-resolve triggered={Bumped} [{Ms} ms]",
-            changed, forceResolve || changed, geoSw.ElapsedMilliseconds);
+        if (changed || rebuilt)
+        {
+            await ReprojectRunningAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
+        logger.LogDebug("geo refresh session done: changed={Changed}, rebuilt={Rebuilt}, re-resolve triggered={Bumped} [{Ms} ms]",
+            changed, rebuilt, forceResolve || changed || rebuilt, geoSw.ElapsedMilliseconds);
     }
 
     // A base that changed reaches the running tunnel without a reconnect: its share is cut afresh from the rebuilt
@@ -3058,12 +3063,25 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     }
 
     // Re-materialize routing lists for every known user against the current geo bases.
-    private async Task RematerializeAllUsersAsync(CancellationToken ct = default)
+    private async Task<bool> RematerializeAllUsersAsync(CancellationToken ct = default, bool force = true)
     {
+        var rebuilt = false;
         foreach (var root in registry.OpenedRoots())
         {
-            await new GeoConfigurator(storeFactory.For(root), geoFiles).RematerializeAllRoutingListsAsync(ct);
+            var scopeStore = storeFactory.For(root);
+            var configurator = new GeoConfigurator(scopeStore, geoFiles);
+            if (force)
+            {
+                await configurator.RematerializeAllRoutingListsAsync(ct).ConfigureAwait(false);
+                rebuilt = true;
+            }
+            else
+            {
+                rebuilt |= await configurator.RematerializeChangedSourcesAsync(ct).ConfigureAwait(false);
+            }
         }
+
+        return rebuilt;
     }
 
     /// <summary>
@@ -3813,8 +3831,8 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         var link = boundState is not null ? control.Link : LinkReading.Empty;
         var now = boundState is not null ? control.Now : LinkNow.Unknown;
 
-        var transportProxies = await TransportProxyCatalog.For(store).ListAsync(ct).ConfigureAwait(false);
-        var proxyState = await store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        var catalog = TransportProxyCatalog.For(store);
+        var (proxyState, transportProxies) = await catalog.ReadSnapshotAsync(ct).ConfigureAwait(false);
         var configs = new List<ConfigEntry>();
         // Computed at most once per snapshot, and only for a config that has no saved exclusions.
         var defaultExclusions = default(string);

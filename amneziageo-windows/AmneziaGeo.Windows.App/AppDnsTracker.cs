@@ -21,7 +21,8 @@ internal sealed partial class AppDnsTracker : IDisposable
     // How long a name stays marked after its last query by a matched app; longer than any app retry gap.
     private const long NameTtlMs = 600_000;
     private const int MaxNames = 4096;
-    // Per-pid match decision cache; MatchesPid snapshots the process tree, so a chatty resolver skips it.
+    // Bounds cached process identities.
+    private const int MaxProcesses = 4096;
     private const long PidCacheTtlMs = 1000;
     // The timer resolution asked for while an answer waits for the report of its asker, in ms.
     private const uint WaitResolutionMs = 1;
@@ -35,7 +36,10 @@ internal sealed partial class AppDnsTracker : IDisposable
     // Completed and replaced on every reported ask, so a waiting answer wakes as its asker is reported.
     private TaskCompletionSource _reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _sync = new();
-    private readonly Dictionary<uint, (long Expiry, bool Match)> _pidMatch = [];
+    private readonly Dictionary<uint, (long Expiry, long Created, bool Match)> _pidMatch = [];
+    private ProcessImages _starts = new();
+    private readonly Dictionary<uint, (string Path, long Created)> _previous = [];
+    private bool _ordered;
     private volatile TraceSession? _session;
     private CancellationToken? _lifetime;
 
@@ -221,6 +225,13 @@ internal sealed partial class AppDnsTracker : IDisposable
             {
                 using var registration = ct.Register(session.Stop);
                 source.Dynamic.All += evt => Handle(session, evt);
+                var status = session.EnableProcessStarts();
+                if (status != 0)
+                {
+                    _logger.LogWarning("Cannot track process starts for DNS ({Status}); only live callers can be identified", status);
+                }
+
+                _ordered = status == 0;
                 _session = session;
                 if (!session.Filtered)
                 {
@@ -254,7 +265,24 @@ internal sealed partial class AppDnsTracker : IDisposable
 
     private void Handle(TraceSession session, TraceEvent evt)
     {
-        if ((int)evt.ID != DnsQueryIssuedId)
+        if (evt.ProviderGuid == ProcessImages.Provider && (int)evt.ID == ProcessImages.StartId)
+        {
+            var data = evt.EventData();
+            if (ProcessImages.TryRead(data, out var started, out var path, out var created))
+            {
+                lock (_sync)
+                {
+                    if (_session == session)
+                    {
+                        NoteStart(started, path, created);
+                    }
+                }
+            }
+
+            return;
+        }
+
+        if (evt.ProviderGuid != DnsClientProvider || (int)evt.ID != DnsQueryIssuedId)
         {
             return;
         }
@@ -269,18 +297,50 @@ internal sealed partial class AppDnsTracker : IDisposable
         {
             if (_session == session && Enabled)
             {
-                Report(pid, name);
+                var issued = evt.TimeStamp.ToFileTimeUtc();
+                Report(pid, name, issued);
             }
         }
+    }
+
+    internal void NoteStart(
+        uint pid,
+        string path,
+        long created)
+    {
+        if (_starts.TryGet(pid, out var current))
+        {
+            if (current.Created >= created)
+            {
+                return;
+            }
+
+            if (_previous.Count >= MaxProcesses)
+            {
+                _previous.Clear();
+            }
+
+            _previous[pid] = current;
+        }
+        else
+        {
+            _previous.Remove(pid);
+        }
+
+        _pidMatch.Remove(pid);
+        _starts.Remember(pid, path, created);
     }
 
     /// <summary>
     /// Takes the report that the process asked the name: a matched process marks the name before the ask is noted,
     /// so an answer that wakes on the note finds the mark in place.
     /// </summary>
-    internal void Report(uint pid, string name)
+    internal void Report(
+        uint pid,
+        string name,
+        long issued = long.MaxValue)
     {
-        if (pid != 0 && MatchesPidCached(pid))
+        if (pid != 0 && MatchesPidCached(pid, issued))
         {
             Mark(name);
         }
@@ -364,21 +424,32 @@ internal sealed partial class AppDnsTracker : IDisposable
     }
 
     // Cached per-pid app match; recomputes at most every PidCacheTtlMs so a chatty process skips the snapshot.
-    private bool MatchesPidCached(uint pid)
+    private bool MatchesPidCached(uint pid, long issued)
     {
         var now = Environment.TickCount64;
-        if (_pidMatch.TryGetValue(pid, out var entry) && entry.Expiry > now)
+        if (_ordered && _pidMatch.TryGetValue(pid, out var entry) && entry.Expiry > now && entry.Created <= issued)
         {
             return entry.Match;
         }
 
-        var match = _matcher.MatchesPid(pid);
-        if (_pidMatch.Count >= 4096)
+        if (_starts.TryGet(pid, out var image) && image.Created > issued)
+        {
+            return _previous.TryGetValue(pid, out var older) && older.Created > 0 &&
+                older.Created <= issued && _matcher.MatchesDevicePath(older.Path);
+        }
+
+        var match = _matcher.MatchesDnsProcess(pid, issued, image, out var created);
+        if (!_ordered || created <= 0 || created > issued)
+        {
+            return match;
+        }
+
+        if (_pidMatch.Count >= MaxProcesses)
         {
             _pidMatch.Clear();
         }
 
-        _pidMatch[pid] = (now + PidCacheTtlMs, match);
+        _pidMatch[pid] = (now + PidCacheTtlMs, created, match);
         return match;
     }
 
@@ -389,6 +460,10 @@ internal sealed partial class AppDnsTracker : IDisposable
         var session = _session;
         _session = null;
         session?.Stop();
+        _ordered = false;
+        _previous.Clear();
+        _starts = new ProcessImages();
+        _pidMatch.Clear();
     }
 
     /// <summary>

@@ -35,6 +35,7 @@ public sealed record SubscriptionOutcome(IpcAck Ack, int Added, int Updated, int
 /// </summary>
 public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscriptionLibrary library)
 {
+    internal bool XrayImportEnabled { get; init; } = XrayLinkCodec.ImportEnabled;
     /// <summary>
     /// Заводит подписку по адресу и читает её сразу. Аргументы: адрес, необязательное имя и необязательное имя
     /// единственной конфигурации, которую подписка принесёт.
@@ -66,6 +67,12 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
                 var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
                 if (XrayLinkCodec.TryRead(text, out _))
                 {
+                    if (!XrayImportEnabled)
+                    {
+                        var refusal = ProfileImport.XrayImportRefusal();
+                        return SubscriptionOutcome.Of(refusal) with { Name = sameUrl.Name };
+                    }
+
                     var refreshed = await RefreshAsync([sameUrl.Name], ct).ConfigureAwait(false);
                     return refreshed with { Name = sameUrl.Name };
                 }
@@ -79,7 +86,15 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         }
 
         // Первое чтение проверяет источник подписки.
-        var result = await Refresher().FirstReadAsync(new Subscription(name, url), soleName, ct).ConfigureAwait(false);
+        var subscription = new Subscription(name, url);
+        var refresher = Refresher();
+        var result = await refresher.FirstReadAsync(subscription, soleName, ct, XrayImportEnabled).ConfigureAwait(false);
+        if (result.Error == XrayLinkCodec.ImportUnavailableMessageKey)
+        {
+            var refusal = ProfileImport.XrayImportRefusal();
+            return SubscriptionOutcome.Of(refusal) with { Name = name };
+        }
+
         if (!result.Ok)
         {
             await store.RemoveSubscriptionAsync(name, ct).ConfigureAwait(false);

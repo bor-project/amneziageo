@@ -148,7 +148,16 @@ internal partial class ConfigViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSaveSectionConfig))]
     [NotifyPropertyChangedFor(nameof(CanSave))]
+    [NotifyPropertyChangedFor(nameof(ShowXrayImportNotice))]
+    [NotifyPropertyChangedFor(nameof(ShowSubscriptionImportHint))]
     private string _sectionConfigText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowXrayImportNotice))]
+    [NotifyPropertyChangedFor(nameof(ShowSubscriptionImportHint))]
+    [NotifyPropertyChangedFor(nameof(CanSaveSectionConfig))]
+    [NotifyPropertyChangedFor(nameof(CanSave))]
+    private bool _xraySubscriptionUnavailable;
 
     [ObservableProperty]
     private string _sectionConfigStatus = string.Empty;
@@ -352,7 +361,8 @@ internal partial class ConfigViewModel : ViewModelBase
         || string.Equals(SectionConfigName, _sectionConfigDefaultName, StringComparison.Ordinal);
 
     public bool CanSaveSectionConfig =>
-        (VpnLinkCodec.TryDecode(SectionConfigText) is not null || SubscriptionCodec.LooksLikeAddress(SectionConfigText))
+        !ShowXrayImportNotice
+        && (VpnLinkCodec.TryDecode(SectionConfigText) is not null || SubscriptionCodec.LooksLikeAddress(SectionConfigText))
         && !string.IsNullOrWhiteSpace(SectionConfigName);
 
     /// <summary>
@@ -368,7 +378,11 @@ internal partial class ConfigViewModel : ViewModelBase
     /// <summary>
     /// Транспорт правится у конфигурации: адресу подписки применять его не к чему.
     /// </summary>
-    public bool ShowSectionTransport => IsImportManual && !SectionIsSubscription;
+    public bool ShowSectionTransport => IsImportManual && !SectionIsSubscription && !ShowXrayImportNotice;
+
+    public bool ShowXrayImportNotice => XraySubscriptionUnavailable || XrayLinkCodec.IsImportBlocked(SectionConfigText);
+
+    public bool ShowSubscriptionImportHint => SectionIsSubscription && !XraySubscriptionUnavailable;
 
     public bool IsImportPicker => ImportMethod == ConfigImportMethod.Picker;
 
@@ -1485,6 +1499,7 @@ internal partial class ConfigViewModel : ViewModelBase
     partial void OnSectionConfigTextChanged(string value)
     {
         SectionConfigStatus = string.Empty;
+        XraySubscriptionUnavailable = false;
         OnPropertyChanged(nameof(SectionIsSubscription));
         OnPropertyChanged(nameof(SectionSubscriptionInsecure));
         OnPropertyChanged(nameof(ShowSectionTransport));
@@ -1600,6 +1615,7 @@ internal partial class ConfigViewModel : ViewModelBase
         var imported = 0;
         var bundle = 0;
         var rejected = 0;
+        var blockedXray = false;
 
         foreach (var path in paths)
         {
@@ -1607,6 +1623,10 @@ internal partial class ConfigViewModel : ViewModelBase
             if (item.Kind == DroppedKind.Bundle)
             {
                 bundle++;
+            }
+            else if (item.Config is { } config && XrayLinkCodec.IsImportBlocked(config.ConfText))
+            {
+                blockedXray = true;
             }
             else if (item.Kind == DroppedKind.VpnConfig && await ImportDroppedConfigAsync(item.Config!, taken, Path.GetFileNameWithoutExtension(path)))
             {
@@ -1618,7 +1638,8 @@ internal partial class ConfigViewModel : ViewModelBase
             }
         }
 
-        _host.Home.ShowNotice(ImportDispatcher.Notice(imported, "Drop_ImportedConfigs", bundle, rejected));
+        var notice = ImportDispatcher.Notice(imported, "Drop_ImportedConfigs", bundle, rejected, blockedXray);
+        _host.Home.ShowNotice(notice);
     }
 
     /// <summary>
@@ -2031,6 +2052,11 @@ internal partial class ConfigViewModel : ViewModelBase
             return false;
         }
 
+        if (ShowXrayImportNotice)
+        {
+            return false;
+        }
+
         if (SubscriptionCodec.LooksLikeAddress(SectionConfigText))
         {
             return await SaveSectionSubscription();
@@ -2120,12 +2146,29 @@ internal partial class ConfigViewModel : ViewModelBase
         _sectionConfigSaving = true;
         IsLoadingSubscription = true;
         SectionConfigStatus = string.Empty;
+        XraySubscriptionUnavailable = false;
         try
         {
-            var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpAddSubscription, typed ? [url, name, name] : [url, name]));
+            var command = new IpcCommand(IpcContract.OpAddSubscription, typed ? [url, name, name] : [url, name]);
+            var ack = await _connection.SendCommandRawAsync(command);
             if (!ack.Ok)
             {
-                SectionConfigStatus = ack.Message;
+                if (IpcMessage.TryParse(ack.Message, out var key, out var args))
+                {
+                    if (key == XrayLinkCodec.ImportUnavailableMessageKey)
+                    {
+                        XraySubscriptionUnavailable = IsCreatingSectionConfig && url == SectionConfigText.Trim();
+                    }
+                    else
+                    {
+                        SectionConfigStatus = Loc.Instance.Get(key, args);
+                    }
+                }
+                else
+                {
+                    SectionConfigStatus = ack.Message;
+                }
+
                 return false;
             }
 

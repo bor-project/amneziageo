@@ -1,3 +1,4 @@
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
@@ -36,7 +37,12 @@ public sealed class XrayPresentationTests
         var applied = config.ApplyImportText(Link);
         Assert.True(applied);
         Assert.NotNull(config.DraftDetails);
+        Assert.True(config.ShowXrayImportNotice);
+        Assert.False(config.CanSaveSectionConfig);
+        Assert.False(config.ShowSectionTransport);
         config.SectionConfigText = "https://sub.example/demo";
+        Assert.False(config.ShowXrayImportNotice);
+        Assert.True(config.CanSaveSectionConfig);
         Assert.Null(config.DraftDetails);
         Assert.False(config.ShowSectionTransport);
     }
@@ -93,9 +99,38 @@ public sealed class XrayPresentationTests
         Assert.Equal(["https://sub.example/new", "sub.example (2)"], agent.Added);
     }
 
+    [Fact]
+    public async Task DeferredSubscriptionShowsNoticeUntilItsAddressChanges()
+    {
+        var message = IpcMessage.Key(XrayLinkCodec.ImportUnavailableMessageKey);
+        using var agent = new Stub { AddSubscriptionReply = new IpcAck(false, message) };
+        var prefs = new UiPreferences();
+        var host = new MainWindowViewModel(agent, prefs);
+        var config = host.Config;
+        config.Apply(Array.Empty<ConfigEntry>());
+        config.BeginImportDraft();
+        config.ApplyImportText("https://sub.example/demo");
+
+        await config.SaveSectionCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.True(config.IsSectionImport);
+        Assert.True(config.ShowXrayImportNotice);
+        Assert.False(config.ShowSubscriptionImportHint);
+        Assert.False(config.CanSaveSectionConfig);
+        Assert.Empty(config.SectionConfigStatus);
+        config.SectionConfigName = "another name";
+        Assert.True(config.ShowXrayImportNotice);
+        config.SectionConfigText = "https://sub.example/other";
+        Assert.False(config.ShowXrayImportNotice);
+        Assert.True(config.ShowSubscriptionImportHint);
+        Assert.True(config.CanSaveSectionConfig);
+    }
+
     private sealed class Stub : IAgentConnection
     {
         public IReadOnlyList<string> Added { get; private set; } = [];
+
+        public IpcAck AddSubscriptionReply { get; init; } = new(true, string.Empty);
 
         public event Action? Connected
         {
@@ -122,6 +157,7 @@ public sealed class XrayPresentationTests
             if (command.Op == IpcContract.OpAddSubscription)
             {
                 Added = command.Args;
+                return Task.FromResult(AddSubscriptionReply);
             }
 
             var reply = new IpcAck(true, string.Empty);

@@ -3365,5 +3365,6 @@
   <data name="Config_XrayPort" xml:space="preserve"><value>Порт</value></data>
   <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию. Вставьте полную ссылку VLESS.</value></data>
   <data name="Config_XrayQrWarning" xml:space="preserve"><value>QR-код содержит данные доступа. Не передавайте его посторонним.</value></data>
+  <data name="Config_XrayImportUnavailable" xml:space="preserve"><value>Подключение через Xray станет доступно позже. Пока используйте конфигурации WireGuard или AmneziaWG.</value></data>
   <data name="Config_XrayUnavailable" xml:space="preserve"><value>В этой версии подключение через Xray пока недоступно.</value></data>
 </root>

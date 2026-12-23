@@ -457,6 +457,19 @@ public sealed partial class MainView : UserControl
             DispatcherPriority.Loaded);
     }
 
+    private void OnNetworkRepairLink(object? sender, RoutedEventArgs e)
+    {
+        _vm?.ShowNetworkRepair();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm is { ShowContent: true, IsSettingsGeneral: true } && _contentScroll is { } scroll)
+            {
+                var general = scroll.GetVisualDescendants().OfType<Views.GeneralView>().FirstOrDefault();
+                general?.RevealNetworkRepair();
+            }
+        }, DispatcherPriority.Background);
+    }
+
     // The update row on home opens the sheet that carries the step itself: download, install or cancel the
     // download, next to dropping the offer and to leaving it as it stands.
     private void OnHomeUpdate(object? sender, RoutedEventArgs e)

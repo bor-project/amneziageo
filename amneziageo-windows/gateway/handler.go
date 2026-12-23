@@ -20,6 +20,7 @@ const readBuffer = 65535
 type handler struct {
 	proxy string
 	named bool
+	guard *hotspotGuard
 	log   *lines
 
 	access  sync.Mutex
@@ -30,7 +31,7 @@ type handler struct {
 // The pair the proxy is told about, when it asked to be told: without it a session arrives from this process and
 // names no program of its own.
 func (h *handler) source(source M.Socksaddr) M.Socksaddr {
-	if !h.named {
+	if !h.named && h.guard == nil {
 		return M.Socksaddr{}
 	}
 
@@ -45,6 +46,14 @@ func (h *handler) PrepareConnection(
 	routeContext tun.DirectRouteContext,
 	timeout time.Duration,
 ) (tun.DirectRouteDestination, error) {
+	if h.guard != nil {
+		if h.guard.isHop(destination) && (network == N.NetworkUDP || network == N.NetworkTCP) {
+			return nil, tun.ErrDrop
+		}
+		if network == N.NetworkUDP && !h.guard.admit(source, destination, time.Now()) {
+			return nil, tun.ErrDrop
+		}
+	}
 	return nil, nil
 }
 
@@ -58,12 +67,19 @@ func (h *handler) NewConnectionEx(
 	upstream, _, err := dial(h.proxy, commandConnect, h.source(source), destination)
 	if err != nil {
 		conn.Close()
-		h.log.Warn("tcp ", destination.String(), ": ", err)
+		h.warnTCP(source, destination, err)
 		finish(onClose, err)
 		return
 	}
 
 	finish(onClose, relay(conn, upstream))
+}
+
+func (h *handler) warnTCP(source, destination M.Socksaddr, err error) {
+	if h.guard != nil && source.Addr.Is4() && destination.Addr.Is4() && err == errProxyDenied {
+		return
+	}
+	h.log.Warn("tcp ", destination.String(), ": ", err)
 }
 
 func (h *handler) NewPacketConnectionEx(
@@ -73,6 +89,8 @@ func (h *handler) NewPacketConnectionEx(
 	destination M.Socksaddr,
 	onClose N.CloseHandlerFunc,
 ) {
+	pending := pendingUDP{h.guard, source, destination}
+	defer pending.release()
 	relayAddress, control, err := h.relayFor(source)
 	if err != nil {
 		conn.Close()
@@ -96,11 +114,11 @@ func (h *handler) NewPacketConnectionEx(
 	defer socket.Close()
 
 	go func() {
-		toRelay(conn, socket)
+		h.toRelay(conn, socket, source)
 		socket.Close()
 	}()
 
-	toClient(conn, socket)
+	toClient(conn, socket, &pending)
 	conn.Close()
 	finish(onClose, nil)
 }
@@ -180,7 +198,7 @@ func relay(left net.Conn, right net.Conn) error {
 	return err
 }
 
-func toRelay(conn N.PacketConn, socket *net.UDPConn) {
+func (h *handler) toRelay(conn N.PacketConn, socket *net.UDPConn, source M.Socksaddr) {
 	for {
 		buffer := buf.NewPacket()
 		destination, err := conn.ReadPacket(buffer)
@@ -189,7 +207,12 @@ func toRelay(conn N.PacketConn, socket *net.UDPConn) {
 			return
 		}
 
-		_, err = socket.Write(packDatagram(destination, buffer.Bytes()))
+		frame := h.packDatagram(source, destination, buffer.Bytes())
+		if frame == nil {
+			buffer.Release()
+			continue
+		}
+		_, err = socket.Write(frame)
 		buffer.Release()
 		if err != nil {
 			return
@@ -197,7 +220,7 @@ func toRelay(conn N.PacketConn, socket *net.UDPConn) {
 	}
 }
 
-func toClient(conn N.PacketConn, socket *net.UDPConn) {
+func toClient(conn N.PacketConn, socket *net.UDPConn, pending *pendingUDP) {
 	raw := make([]byte, readBuffer)
 	for {
 		socket.SetReadDeadline(time.Now().Add(udpTimeout))
@@ -211,6 +234,7 @@ func toClient(conn N.PacketConn, socket *net.UDPConn) {
 			continue
 		}
 
+		pending.answered(source)
 		if err = conn.WritePacket(buf.As(payload), source); err != nil {
 			return
 		}

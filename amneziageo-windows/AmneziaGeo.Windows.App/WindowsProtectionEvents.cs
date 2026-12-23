@@ -29,7 +29,7 @@ internal static class WindowsProtectionEvents
         ILogger logger,
         ProtectionIssue issue = ProtectionIssue.None)
     {
-        if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath) || issue == ProtectionIssue.GatewayOverload)
+        if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath) || issue is ProtectionIssue.GatewayOverload or ProtectionIssue.GatewayLoop)
         {
             return null;
         }

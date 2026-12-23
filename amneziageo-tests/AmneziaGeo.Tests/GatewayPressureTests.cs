@@ -29,6 +29,41 @@ public sealed class GatewayPressureTests
     }
 
     [Fact]
+    public void RecurringReturnsWarnOnceAndClearWithoutBlamingSecuritySoftware()
+    {
+        _pressure.Sample(5000, 0, 1, recurringReturns: true);
+        _pressure.Sample(10000, 0, 1, recurringReturns: true);
+        Assert.Single(_reports);
+        Assert.Equal((ProtectionIssue.GatewayLoop, 0), _reports[0]);
+
+        var check = new WindowsProtection();
+        check.Gateway(ProtectionIssue.GatewayLoop, 0);
+        var warning = WindowsProtection.Resolve("office", check.Current, "Kaspersky");
+        Assert.NotNull(warning);
+        Assert.Equal(ProtectionIssue.GatewayLoop, warning.Issue);
+        Assert.Null(warning.Product);
+
+        _pressure.Sample(15000, 0, 1);
+        _pressure.Sample(20000, 0, 1);
+        Assert.Equal(2, _reports.Count);
+        Assert.Equal((ProtectionIssue.None, 0), _reports[1]);
+    }
+
+    [Fact]
+    public void OtherFaultsRemainVisibleWhenReturnsStop()
+    {
+        _pressure.Sample(5000, 0, 1, sendDenied: true, recurringReturns: true);
+        _pressure.Sample(10000, 0, 1, sendDenied: true);
+        Assert.Equal(ProtectionIssue.GatewayLoop, _reports[0].Issue);
+        Assert.Equal(ProtectionIssue.InterferenceSuspected, _reports[1].Issue);
+        _pressure.Sample(15000, 5000, 2048, recurringReturns: true);
+        _pressure.Sample(20000, 10000, 2048, recurringReturns: true);
+        _pressure.Sample(25000, 15000, 2048);
+        Assert.Equal(ProtectionIssue.GatewayLoop, _reports[2].Issue);
+        Assert.Equal(ProtectionIssue.GatewayOverload, _reports[3].Issue);
+    }
+
+    [Fact]
     public void ReportsBothThresholdsAfterThreeIntervalsAndClearsAfterTwoCoolSamples()
     {
         _pressure.Sample(5000, 3750, 1024);

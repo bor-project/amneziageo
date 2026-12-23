@@ -11,8 +11,17 @@ import (
 var unspecified = netip.AddrFrom4([4]byte{})
 
 // Wraps one datagram in the header the relay of the local proxy reads the destination from.
-func packDatagram(destination M.Socksaddr, payload []byte) []byte {
-	return append(appendAddress([]byte{0, 0, 0}, destination), payload...)
+func (h *handler) packDatagram(source, destination M.Socksaddr, payload []byte) []byte {
+	head := make([]byte, 0, 20+len(payload))
+	if h.guard != nil {
+		if h.guard.isHop(destination) || !source.Addr.Is4() {
+			return nil
+		}
+		head = append(head, sourceMark[:]...)
+		head = appendPair(head, source)
+	}
+	head = append(head, 0, 0, 0)
+	return append(appendAddress(head, destination), payload...)
 }
 
 // Reads back the address a datagram came from and what it carried.

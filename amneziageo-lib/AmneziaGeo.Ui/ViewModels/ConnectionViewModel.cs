@@ -516,7 +516,11 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     private (string? Key, string? Product) _protectionWarning;
 
+    private const string GatewayLoopWarning = "Main_ProtectionGatewayLoop";
+
     public bool ShowProtectionWarning => _protectionWarning.Key is not null;
+
+    public bool ShowNetworkRepairLink => _protectionWarning.Key == GatewayLoopWarning && _host.General.CanRepairNetwork;
 
     public string ProtectionWarningText => _protectionWarning switch
     {
@@ -898,6 +902,7 @@ internal partial class ConnectionViewModel : ViewModelBase
                 ProtectionIssue.GatewayDenied when product is not null => ("Main_ProtectionGatewayDeniedBy", product),
                 ProtectionIssue.GatewayDenied => ("Main_ProtectionGatewayDenied", null),
                 ProtectionIssue.GatewayOverload => ("Main_ProtectionGatewayOverload", null),
+                ProtectionIssue.GatewayLoop when snapshot.Active => (GatewayLoopWarning, null),
                 ProtectionIssue.InterferenceSuspected => ("Main_ProtectionInterferenceSuspected", null),
                 _ => default,
             };
@@ -906,6 +911,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         if (SetProperty(ref _protectionWarning, warning, nameof(ProtectionWarningText)))
         {
             OnPropertyChanged(nameof(ShowProtectionWarning));
+            OnPropertyChanged(nameof(ShowNetworkRepairLink));
             OnPropertyChanged(nameof(ShowRetryPathError));
             OnPropertyChanged(nameof(ConnectStatusBrush));
             OnPropertyChanged(nameof(TrayStatusColor));

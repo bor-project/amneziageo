@@ -174,9 +174,9 @@ internal sealed class WindowsProtection
 
     internal static ProtectionIssue Operation(ProtectionSignal signal)
     {
-        if (signal.Issue == ProtectionIssue.GatewayOverload)
+        if (signal.Issue is ProtectionIssue.GatewayOverload or ProtectionIssue.GatewayLoop)
         {
-            return ProtectionIssue.GatewayOverload;
+            return signal.Issue;
         }
 
         return signal.CheckLaunch || signal.Component == ProtectedComponent.Gateway
@@ -190,7 +190,7 @@ internal sealed class WindowsProtection
         string? product)
     {
         var issue = signal.Issue;
-        if (issue == ProtectionIssue.GatewayOverload)
+        if (issue is ProtectionIssue.GatewayOverload or ProtectionIssue.GatewayLoop)
         {
             product = null;
         }

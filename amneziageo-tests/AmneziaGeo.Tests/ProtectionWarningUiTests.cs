@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
@@ -33,6 +34,7 @@ public sealed class ProtectionWarningUiTests
 
     [Theory]
     [InlineData(ProtectionIssue.GatewayOverload)]
+    [InlineData(ProtectionIssue.GatewayLoop)]
     [InlineData(ProtectionIssue.InterferenceSuspected)]
     public void UnconfirmedCauseKeepsConnectionAndDnsStatusWithoutNamingAProduct(ProtectionIssue issue)
     {
@@ -52,6 +54,7 @@ public sealed class ProtectionWarningUiTests
         Apply(host, normal);
         Assert.False(host.Home.ShowProtectionWarning);
         Assert.Empty(host.Home.ProtectionWarningText);
+        Assert.False(host.Home.ShowNetworkRepairLink);
     }
 
     [Fact]
@@ -110,11 +113,13 @@ public sealed class ProtectionWarningUiTests
         Assert.False(host.Home.ShowProtectionWarning);
     }
 
-    [Fact]
-    public void SelectionChangeRejectsOldReportsAndResetClearsTheNewWarning()
+    [Theory]
+    [InlineData(ProtectionIssue.GatewayDenied)]
+    [InlineData(ProtectionIssue.GatewayLoop)]
+    public void SelectionChangeRejectsOldReportsAndResetClearsTheNewWarning(ProtectionIssue issue)
     {
         var host = Window();
-        var old = Snapshot(ProtectionIssue.GatewayDenied);
+        var old = Snapshot(issue);
         Apply(host, old);
         Assert.True(host.Home.ShowProtectionWarning);
 
@@ -131,6 +136,79 @@ public sealed class ProtectionWarningUiTests
         Assert.True(host.Home.ShowProtectionWarning);
         host.Home.Reset();
         Assert.False(host.Home.ShowProtectionWarning);
+        Assert.False(host.Home.ShowNetworkRepairLink);
+    }
+
+    [Fact]
+    public void GatewayLoopSurvivesTheStatusPipeWithoutChangingExistingIssueNumbers()
+    {
+        var report = Snapshot(ProtectionIssue.GatewayLoop);
+        var envelope = new IpcEnvelope(IpcContract.SnapshotType, report);
+        var json = JsonSerializer.Serialize(envelope, IpcJson.Options);
+        var restored = JsonSerializer.Deserialize<IpcEnvelope>(json, IpcJson.Options);
+        var previous = (int)ProtectionIssue.InterferenceSuspected;
+        var loop = (int)ProtectionIssue.GatewayLoop;
+        Assert.Equal(5, previous);
+        Assert.Equal(6, loop);
+        Assert.NotNull(restored);
+        Assert.NotNull(restored.Snapshot);
+        Assert.Equal(ProtectionIssue.GatewayLoop, restored.Snapshot.ProtectionIssue);
+        Assert.Equal("one", restored.Snapshot.ProtectionTarget);
+    }
+
+    [Fact]
+    public void StaleLoopReportDoesNotHideTheReasonForAConnectionRetry()
+    {
+        var host = Window();
+        var loop = Snapshot(ProtectionIssue.GatewayLoop);
+        Apply(host, loop);
+        var retry = loop with
+        {
+            Active = false,
+            BoundStatus = ConnectionStatus.Connecting,
+            BoundTarget = null,
+            RetryAttempt = 3,
+            RetryPathTarget = "one",
+            RetryPathIssue = DialPathIssue.Server,
+        };
+        Apply(host, retry);
+        Assert.False(host.Home.ShowProtectionWarning);
+        Assert.False(host.Home.ShowNetworkRepairLink);
+        Assert.True(host.Home.ShowRetryPathError);
+    }
+
+    [WindowsFact("Network repair is available on Windows.")]
+    public void OnlyTheLoopLinkOpensGeneralWithoutStartingRepairAndKeepsNormalBackNavigation()
+    {
+        foreach (var width in new[] { 390, 1080 })
+        {
+            var host = Window();
+            host.WindowWidth = width;
+            var overload = Snapshot(ProtectionIssue.GatewayOverload);
+            Apply(host, overload);
+            Assert.False(host.Home.ShowNetworkRepairLink);
+            host.ShowNetworkRepair();
+            Assert.True(host.IsHome);
+
+            var loop = Snapshot(ProtectionIssue.GatewayLoop);
+            Apply(host, loop);
+            Assert.True(host.Home.ShowNetworkRepairLink);
+            host.ShowNetworkRepair();
+            Assert.True(host.ShowContent);
+            Assert.True(host.IsSettingsGeneral);
+            Assert.True(host.General.IsGeneralMain);
+            Assert.Empty(host.General.NetworkRepairStatus);
+
+            host.NavBackCommand.Execute(null);
+            if (width < UiLayout.CompactWidth)
+            {
+                Assert.True(host.ShowRail);
+                Assert.False(host.ShowContent);
+                host.NavBackCommand.Execute(null);
+            }
+
+            Assert.True(host.IsHome);
+        }
     }
 
     private static MainWindowViewModel Window()

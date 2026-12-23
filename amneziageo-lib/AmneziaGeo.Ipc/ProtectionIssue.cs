@@ -10,5 +10,6 @@ public enum ProtectionIssue
     NetworkDenied,
     GatewayDenied,
     GatewayOverload,
-    InterferenceSuspected
+    InterferenceSuspected,
+    GatewayLoop
 }

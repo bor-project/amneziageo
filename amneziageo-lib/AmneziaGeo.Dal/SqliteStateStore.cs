@@ -2750,6 +2750,66 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     }
 
     /// <inheritdoc/>
+    public async Task<bool> TryUpdateRoutingBucketsAsync(
+        RoutingListStamp expected,
+        RoutingList materialized,
+        CancellationToken ct = default)
+    {
+        var lease = await LeaseAsync(ct).ConfigureAwait(false);
+        await using var release = lease.ConfigureAwait(false);
+        var connection = lease.Connection;
+        var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using var releaseTransaction = transaction.ConfigureAwait(false);
+        var head = await ReadRoutingListHeadAsync(connection, expected.Id, ct, transaction).ConfigureAwait(false);
+        if (head is null || head.Value.Name != expected.Name || head.Value.Generation != expected.Generation)
+        {
+            return false;
+        }
+
+        var rules = await ReadRoutingListRulesAsync(connection, expected.Id, ct, transaction).ConfigureAwait(false);
+        if (!rules.SequenceEqual(expected.Rules))
+        {
+            return false;
+        }
+
+        var routes = JsonSerializer.Serialize(materialized.Routes);
+        var domains = JsonSerializer.Serialize(materialized.Domains);
+        var directRoutes = JsonSerializer.Serialize(materialized.DirectRoutes);
+        var directDomains = JsonSerializer.Serialize(materialized.DirectDomains);
+        var blockRoutes = JsonSerializer.Serialize(materialized.BlockRoutes);
+        var blockDomains = JsonSerializer.Serialize(materialized.BlockDomains);
+        var timestamp = Timestamp();
+        var command = connection.CreateCommand();
+        await using var releaseCommand = command.ConfigureAwait(false);
+        command.Transaction = transaction;
+        command.CommandText =
+            """
+            UPDATE routing_lists
+            SET routes_json = $routes, domains_json = $domains,
+                direct_routes_json = $directRoutes, direct_domains_json = $directDomains,
+                block_routes_json = $blockRoutes, block_domains_json = $blockDomains,
+                exclude_routes_json = '[]', exclude_domains_json = '[]',
+                generation = generation + 1, updated_at = $updated
+            WHERE id = $id AND (
+                routes_json <> $routes OR domains_json <> $domains
+                OR direct_routes_json <> $directRoutes OR direct_domains_json <> $directDomains
+                OR block_routes_json <> $blockRoutes OR block_domains_json <> $blockDomains
+                OR exclude_routes_json <> '[]' OR exclude_domains_json <> '[]');
+            """;
+        command.Parameters.AddWithValue("$routes", routes);
+        command.Parameters.AddWithValue("$domains", domains);
+        command.Parameters.AddWithValue("$directRoutes", directRoutes);
+        command.Parameters.AddWithValue("$directDomains", directDomains);
+        command.Parameters.AddWithValue("$blockRoutes", blockRoutes);
+        command.Parameters.AddWithValue("$blockDomains", blockDomains);
+        command.Parameters.AddWithValue("$updated", timestamp);
+        command.Parameters.AddWithValue("$id", expected.Id);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <inheritdoc/>
     public async Task<RoutingList?> GetRoutingListAsync(long id, CancellationToken ct = default)
     {
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
@@ -2800,11 +2860,16 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     }
 
     // Reads a list's name and generation, leaving the materialized columns alone.
-    private static async Task<(string Name, long Generation)?> ReadRoutingListHeadAsync(SqliteConnection connection, long id, CancellationToken ct)
+    private static async Task<(string Name, long Generation)?> ReadRoutingListHeadAsync(
+        SqliteConnection connection,
+        long id,
+        CancellationToken ct,
+        SqliteTransaction? transaction = null)
     {
         var command = connection.CreateCommand();
         await using (command.ConfigureAwait(false))
         {
+            command.Transaction = transaction;
             command.CommandText = "SELECT name, generation FROM routing_lists WHERE id = $id;";
             command.Parameters.AddWithValue("$id", id);
             var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -3412,12 +3477,17 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
         return apps;
     }
 
-    private static async Task<IReadOnlyList<GeoRule>> ReadRoutingListRulesAsync(SqliteConnection connection, long listId, CancellationToken ct)
+    private static async Task<IReadOnlyList<GeoRule>> ReadRoutingListRulesAsync(
+        SqliteConnection connection,
+        long listId,
+        CancellationToken ct,
+        SqliteTransaction? transaction = null)
     {
         var rules = new List<GeoRule>();
         var command = connection.CreateCommand();
         await using (command.ConfigureAwait(false))
         {
+            command.Transaction = transaction;
             command.CommandText =
                 """
                 SELECT kind, value, role

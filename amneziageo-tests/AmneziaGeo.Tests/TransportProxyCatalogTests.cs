@@ -45,6 +45,29 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         return ValueTask.CompletedTask;
     }
 
+    [Fact]
+    public async Task SnapshotMigratesTogetherAndReturnsThePersistedRevision()
+    {
+        await ConfigAsync("one", Key("server-one")).ConfigureAwait(false);
+        await ConfigAsync("two", Key("server-two")).ConfigureAwait(false);
+        var legacy = new ConfigTransport("one", true, WebSocketHost: "wss://relay.example.net/front", WebSocketPort: 9443);
+        await _store.SetConfigTransportAsync(legacy).ConfigureAwait(false);
+        var before = await _store.GetTransportProxyStateAsync().ConfigureAwait(false);
+
+        var snapshot = await _catalog.ReadSnapshotAsync().ConfigureAwait(false);
+        Assert.Equal(before.Revision + 1, snapshot.State.Revision);
+        var selection = Assert.Single(snapshot.State.Selections, entry => entry.Config == "one");
+        Assert.NotNull(selection.Reference);
+        Assert.Contains(snapshot.Summaries, proxy => proxy.Reference == selection.Reference);
+        Assert.Single(snapshot.State.Selections, entry => entry.Config == "two");
+
+        var persisted = await _store.GetTransportProxyStateAsync().ConfigureAwait(false);
+        Assert.Equal(persisted.ToPayload(), snapshot.State.ToPayload());
+        var repeated = await _catalog.ReadSnapshotAsync().ConfigureAwait(false);
+        Assert.Equal(snapshot.State.Revision, repeated.State.Revision);
+        Assert.Equal(snapshot.State.ToPayload(), repeated.State.ToPayload());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

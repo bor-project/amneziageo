@@ -808,6 +808,21 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         RefreshLogsActive();
     }
 
+    [RelayCommand]
+    private void OpenHomeProxy()
+    {
+        if (Home.ActiveConfig is not { } config)
+        {
+            return;
+        }
+
+        Config.OpenConfigFor(config.Name);
+        if (Config.ConfigTransport is { } transport)
+        {
+            ShowConfigProxies(transport, returnHome: true);
+        }
+    }
+
     public void ShowTransportProxy(ProxyReference reference, string? returnConfig)
     {
         Nav = "settings";
@@ -825,7 +840,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         _ = Proxies.OpenReferenceAsync(reference, returnConfig);
     }
 
-    public void ShowConfigProxies(ConfigTransportViewModel context)
+    public void ShowConfigProxies(ConfigTransportViewModel context, bool returnHome = false)
     {
         Nav = "settings";
         _openingTransportProxy = true;
@@ -838,7 +853,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             _openingTransportProxy = false;
         }
 
-        Proxies.OpenForConfiguration(context);
+        Proxies.OpenForConfiguration(context, returnHome);
         SettingsDetailOpen = true;
         OnPropertyChanged(nameof(SettingsStepsBack));
     }

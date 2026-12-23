@@ -48,6 +48,7 @@ internal partial class ConfigItemViewModel
 
     public ProxyReference? SelectedProxyReference => _proxyEntry?.TransportProxyPlan is { } plan
         ? plan.Order.FirstOrDefault(reference => !plan.Disabled.Contains(reference)) : _proxyEntry?.TransportProxy;
+    public string HomeProxyLabel => TransportProxyPresentation.HomeLabel(_proxyCatalog, SelectedProxyReference);
     public string ActualProxyText => $"{Loc.Instance.Get("Proxies_ActuallyUsed")}: {TransportProxyPresentation.Running(_proxyCatalog, _proxyEntry?.RunningTransport)}";
 
     public void ApplyTransportProxy(ConfigEntry entry, IReadOnlyList<TransportProxySummary> catalog)
@@ -70,6 +71,7 @@ internal partial class ConfigItemViewModel
     {
         _toggleProxy?.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(SelectedProxyText));
+        OnPropertyChanged(nameof(HomeProxyLabel));
         OnPropertyChanged(nameof(HasProxySelection));
         OnPropertyChanged(nameof(HasRunningProxy));
         OnPropertyChanged(nameof(ActualProxyText));

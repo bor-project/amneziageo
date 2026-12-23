@@ -242,9 +242,9 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
     /// <summary>
     /// Returns the raw device state from a get request.
     /// </summary>
-    public string Get(string tunnelName)
+    public string Get(string tunnelName, int connectWaitMs = ConnectWaitMs)
     {
-        return Exchange(tunnelName, "get=1\n\n");
+        return Exchange(tunnelName, "get=1\n\n", connectWaitMs);
     }
 
     /// <summary>
@@ -344,12 +344,13 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
     /// <summary>
     /// Returns peer counters, or null when the device is unreachable.
     /// </summary>
-    public PeerStatus? TryGetPeerStatus(string tunnelName)
+    public PeerStatus? TryGetPeerStatus(string tunnelName, int? connectWaitMs = null)
     {
         string state;
         try
         {
-            state = Get(tunnelName);
+            var timeout = connectWaitMs ?? ConnectWaitMs;
+            state = Get(tunnelName, timeout);
         }
         catch (Exception)
         {
@@ -384,7 +385,7 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
         return new PeerStatus(handshake, rx, tx);
     }
 
-    private string Exchange(string tunnelName, string request)
+    private string Exchange(string tunnelName, string request, int connectWaitMs = ConnectWaitMs)
     {
         var device = TunnelDevice.NameOf(tunnelName);
         var gone = _gone.GetOrAdd(device, _ => new CancellationTokenSource()).Token;
@@ -393,7 +394,7 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
         {
             try
             {
-                client.ConnectAsync(ConnectWaitMs, gone).GetAwaiter().GetResult();
+                client.ConnectAsync(connectWaitMs, gone).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException)
             {

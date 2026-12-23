@@ -39,6 +39,7 @@ internal sealed partial class ConfigRunner(
 
     // How often the tunnel process is asked about the server during an attempt.
     private static readonly TimeSpan _statusPoll = TimeSpan.FromMilliseconds(250);
+    private const int WintunQuickRetryLimit = 2;
     private static readonly TimeSpan _proxyAttemptTime = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan _proxyCycleTime = TimeSpan.FromSeconds(70);
 
@@ -813,7 +814,7 @@ internal sealed partial class ConfigRunner(
     }
 
     // Outcome of a single connect attempt with its classified reason.
-    private sealed record ConnectOutcome(bool Ok, ConnectFailureReason Reason, string Detail)
+    private sealed record ConnectOutcome(bool Ok, ConnectFailureReason Reason, string Detail, bool WintunCreationFailed = false)
     {
         public static readonly ConnectOutcome Success = new(true, ConnectFailureReason.Unknown, string.Empty);
         public static readonly ConnectOutcome Cancelled = new(false, ConnectFailureReason.Unknown, string.Empty);
@@ -941,6 +942,43 @@ internal sealed partial class ConfigRunner(
 
     private async Task<ConnectOutcome> TryConnectAsync(string member, string dialEndpoint, CancellationToken ct, bool rotate)
     {
+        for (var retries = 0; ; retries++)
+        {
+            var outcome = await TryConnectOnceAsync(member, dialEndpoint, ct, rotate).ConfigureAwait(false);
+            var retry = retries + 1;
+            var delay = WintunRetryDelay(retry, outcome.WintunCreationFailed);
+            if (delay is null || ct.IsCancellationRequested)
+            {
+                return outcome;
+            }
+
+            await Task.Delay(delay.Value, ct).ConfigureAwait(false);
+            var service = serviceManager.QueryState(member);
+            var turnPath = TunnelPaths.TurnFile(member);
+            if (service != "STOPPED" || TunnelTurn.WaitFree(turnPath, TimeSpan.Zero) is null)
+            {
+                return outcome;
+            }
+
+            logger.LogWarning("{Member}: restarting after Wintun creation failure, retry {Retry}/{Limit} after {DelayMs} ms",
+                member, retry, WintunQuickRetryLimit, delay.Value.TotalMilliseconds);
+        }
+    }
+
+    internal static TimeSpan? WintunRetryDelay(int retry, bool wintunCreationFailed)
+    {
+        return wintunCreationFailed && retry is > 0 and <= WintunQuickRetryLimit
+            ? TimeSpan.FromSeconds(retry)
+            : null;
+    }
+
+    private async Task<ConnectOutcome> TryConnectOnceAsync(
+        string member,
+        string dialEndpoint,
+        CancellationToken ct,
+        bool rotate)
+    {
+        ct.ThrowIfCancellationRequested();
         if (!rotate)
         {
             await store.SetSettingAsync(TunnelPaths.ProxyAttemptKey(member), string.Empty, ct).ConfigureAwait(false);
@@ -991,6 +1029,8 @@ internal sealed partial class ConfigRunner(
         _launched = member;
         var attempt = DateTime.UtcNow;
         var created = serviceManager.CreateService(member, activeScope.OwnerRoot);
+        var serviceName = TunnelPaths.ServiceName(member);
+        var launchUtc = DateTime.UtcNow;
         var startedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var started = await StartServiceAsync(member, ct).ConfigureAwait(false);
         if (ct.IsCancellationRequested)
@@ -1008,12 +1048,20 @@ internal sealed partial class ConfigRunner(
         var window = new ConnectWindow(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(_settings.ConnectTimeoutSeconds), _noResponseWindow);
         var sawService = false;
         var serverSilent = false;
+        var wintunFailed = false;
+        var startAccepted = created == 0 && (started is 0 or ScStartTimeout);
         var lastHeartbeat = window.Started;
         while (!window.Over(DateTimeOffset.UtcNow))
         {
             if (ct.IsCancellationRequested)
             {
                 return ConnectOutcome.Cancelled;
+            }
+
+            if (startAccepted && !sawService && HasWintunCreationFailure(serviceName))
+            {
+                wintunFailed = true;
+                break;
             }
 
             var failure = await store.GetSettingAsync(TunnelPaths.ConnectReasonKey(member), ct).ConfigureAwait(false);
@@ -1026,7 +1074,8 @@ internal sealed partial class ConfigRunner(
                 }
             }
 
-            if (uapi.TryGetPeerStatus(member) is { } status)
+            var pipeWaitMs = sawService ? default(int?) : (int)_statusPoll.TotalMilliseconds;
+            if (uapi.TryGetPeerStatus(member, pipeWaitMs) is { } status)
             {
                 var now = DateTimeOffset.UtcNow;
                 window.Answer(now);
@@ -1087,7 +1136,26 @@ internal sealed partial class ConfigRunner(
             return ConnectOutcome.Cancelled;
         }
 
-        var outcome = await ClassifyFailureAsync(member, sawService, serverSilent, startFailed, created, started, ct);
+        wintunFailed |= startAccepted && !sawService && HasWintunCreationFailure(serviceName);
+        if (wintunFailed)
+        {
+            var untilUtc = DateTime.UtcNow;
+            var spent = untilUtc - launchUtc;
+            var detail = ServiceExit.WintunCreationFault;
+            logger.LogError("{Member}: tunnel service stopped after {ElapsedMs:F0} ms with {Fault} (SCM Win32 1066, service exit 3)",
+                member, spent.TotalMilliseconds, detail);
+            var failures = WintunStartupEvents.Read(launchUtc, untilUtc, logger);
+            foreach (var failure in failures)
+            {
+                logger.LogError("{Member}: Kernel-PnP event 411 during this launch, Wintun {Adapter}, problem 0x{Problem:X}, NTSTATUS 0x{Status:X8}",
+                    member, failure.Adapter, failure.Problem, failure.Status);
+            }
+
+            Halt(member);
+            return new ConnectOutcome(false, ConnectFailureReason.EngineStopped, detail, WintunCreationFailed: true);
+        }
+
+        var outcome = await ClassifyFailureAsync(member, sawService, serverSilent, startFailed, created, started, ct).ConfigureAwait(false);
         var serviceCode = sawService ? 0 : started == 0 ? created : started;
         var silent = serverSilent && outcome.Reason == ConnectFailureReason.NoHandshake;
         await CheckProtectionAsync(member, attempt, serviceCode, silent, ct).ConfigureAwait(false);
@@ -1103,6 +1171,12 @@ internal sealed partial class ConfigRunner(
         }
 
         return outcome;
+    }
+
+    private static bool HasWintunCreationFailure(string serviceName)
+    {
+        var (win32, specific) = ServiceExit.Read(serviceName);
+        return ServiceExit.IsWintunCreationFailure(win32, specific);
     }
 
     // Classifies a failed connect attempt; the service's own stored reason wins over an inferred one.

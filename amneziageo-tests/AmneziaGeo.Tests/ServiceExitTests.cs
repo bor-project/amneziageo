@@ -33,4 +33,46 @@ public sealed class ServiceExitTests
     {
         Assert.Equal("engine error 40", ServiceExit.Describe(1066, 40));
     }
+
+    [Theory]
+    [InlineData(1066u, 3u, true)]
+    [InlineData(1066u, 9u, false)]
+    [InlineData(3u, 0u, false)]
+    [InlineData(0u, 0u, false)]
+    public void OnlyTheWintunServiceExitEnablesAQuickRetry(uint win32, uint specific, bool expected)
+    {
+        var wintunFailed = ServiceExit.IsWintunCreationFailure(win32, specific);
+        Assert.Equal(expected, wintunFailed);
+        if (expected)
+        {
+            Assert.Equal(TimeSpan.FromSeconds(1), ConfigRunner.WintunRetryDelay(1, wintunFailed));
+            Assert.Equal(TimeSpan.FromSeconds(2), ConfigRunner.WintunRetryDelay(2, wintunFailed));
+        }
+        else
+        {
+            Assert.Null(ConfigRunner.WintunRetryDelay(1, wintunFailed));
+        }
+
+        Assert.Null(ConfigRunner.WintunRetryDelay(3, wintunFailed));
+    }
+
+    [Fact]
+    public void WintunEventKeepsTheAdapterGuidAndUntranslatedWindowsCodes()
+    {
+        var xml = """
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+                <EventData>
+                    <Data Name="DeviceInstanceId">SWD\Wintun\{C503A4CF-D371-2B43-A810-5428935A85D9}</Data>
+                    <Data Name="Problem">0x1f</Data>
+                    <Data Name="Status">0xc00002f0</Data>
+                </EventData>
+            </Event>
+            """;
+        var record = System.Xml.Linq.XElement.Parse(xml);
+        var failure = WintunStartupEvents.Parse(record);
+        Assert.NotNull(failure);
+        Assert.Equal(Guid.Parse("C503A4CF-D371-2B43-A810-5428935A85D9"), failure.Adapter);
+        Assert.Equal(0x1fu, failure.Problem);
+        Assert.Equal(0xc00002f0u, failure.Status);
+    }
 }

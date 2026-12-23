@@ -97,6 +97,9 @@ func run(name, address, routes, except, dns, proxy string, mtu uint32, parent in
 	defer stop()
 
 	guard := newHotspotGuard(named, options.Inet4Address[0], log)
+	if guard != nil {
+		go guard.reportCounters(ctx, time.After)
+	}
 	stack, err := tun.NewStack("gvisor", tun.StackOptions{
 		Context:         ctx,
 		Tun:             device,

@@ -51,6 +51,12 @@ internal sealed class GatewayLoopGuard
         }
     }
 
+    internal bool IsOwnAddress(IPAddress address)
+    {
+        var target = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        return _adapter.Equals(target) || _hop.Equals(target);
+    }
+
     public bool CanOpen(IPAddress destination, uint pin)
     {
         var address = destination.IsIPv4MappedToIPv6 ? destination.MapToIPv4() : destination;

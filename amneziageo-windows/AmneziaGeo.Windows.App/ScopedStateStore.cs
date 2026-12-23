@@ -15,6 +15,7 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     {
         var keys = new HashSet<string>(SettingsStore.Keys(), StringComparer.Ordinal)
         {
+            GatewayDiagnostics.IncidentKey,
             "geo-last-refresh",
             "geo-resolve-epoch",
             StateKeys.OfferedSourceAddresses,

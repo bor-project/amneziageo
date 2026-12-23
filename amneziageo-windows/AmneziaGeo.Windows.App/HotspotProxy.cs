@@ -51,7 +51,7 @@ internal sealed class HotspotProxy : IDisposable
     private readonly SubstitutedAddresses? _substituted;
     private readonly GatewayLoopGuard? _guard;
     private readonly object _sync = new();
-    private int _udpFlows;
+    private long _nextRelayTrace;
     private long _nextSocketWarning;
     private int _sendDenied;
     private Socket? _listener;
@@ -81,7 +81,9 @@ internal sealed class HotspotProxy : IDisposable
     /// </summary>
     public int Port { get; private set; }
 
-    internal int UdpFlows => Volatile.Read(ref _udpFlows);
+    internal GatewayTraffic Traffic { get; } = new();
+
+    internal int UdpFlows => Traffic.Current;
 
     internal Func<Socket> DatagramFactory { get; init; } = BindDatagram;
 
@@ -89,9 +91,26 @@ internal sealed class HotspotProxy : IDisposable
 
     internal void NoteSendDenial(SocketException error)
     {
-        if (error.SocketErrorCode == SocketError.AccessDenied && Interlocked.Exchange(ref _sendDenied, 1) == 0)
+        if (error.SocketErrorCode != SocketError.AccessDenied)
+        {
+            return;
+        }
+
+        Traffic.SendFailed(denied: true);
+        if (Interlocked.Exchange(ref _sendDenied, 1) == 0)
         {
             _logger.LogDebug(error, "Windows denied a gateway UDP send");
+        }
+    }
+
+    private void TraceFailure(Exception ex)
+    {
+        var now = Environment.TickCount64;
+        var next = Interlocked.Read(ref _nextRelayTrace);
+        var deadline = now + 30_000;
+        if (now >= next && Interlocked.CompareExchange(ref _nextRelayTrace, deadline, next) == next)
+        {
+            _logger.LogTrace(ex, "Gateway UDP relay failed");
         }
     }
 
@@ -391,11 +410,47 @@ internal sealed class HotspotProxy : IDisposable
         }
     }
 
+    private UdpClient? BindRelay()
+    {
+        var socket = default(UdpClient);
+        try
+        {
+            var local = new IPEndPoint(IPAddress.Loopback, 0);
+            socket = new UdpClient(local);
+            var option = new byte[4];
+            socket.Client.IOControl(SioUdpConnReset, option, null);
+            return socket;
+        }
+        catch (SocketException ex)
+        {
+            socket?.Dispose();
+            NoteOpenFailure(ex);
+            return null;
+        }
+    }
+
+    private void NoteOpenFailure(SocketException ex)
+    {
+        Traffic.OpenFailed(ex.SocketErrorCode);
+        var now = Environment.TickCount64;
+        var next = Interlocked.Read(ref _nextSocketWarning);
+        var deadline = now + 30_000;
+        if (now >= next && Interlocked.CompareExchange(ref _nextSocketWarning, deadline, next) == next)
+        {
+            _logger.LogWarning(ex, "Gateway could not open a UDP socket");
+        }
+    }
+
     // Holds a datagram relay for as long as the connection that asked for it stands.
     private async Task AssociateAsync(Socket control, CancellationToken ct)
     {
-        using var relay = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        relay.Client.IOControl(SioUdpConnReset, new byte[4], null);
+        using var relay = BindRelay();
+        if (relay is null)
+        {
+            control.Dispose();
+            return;
+        }
+
         var bound = (IPEndPoint)relay.Client.LocalEndPoint!;
         await ReplyAsync(control, ReplyOk, bound, ct).ConfigureAwait(false);
 
@@ -405,21 +460,29 @@ internal sealed class HotspotProxy : IDisposable
         var sweep = SweepAsync(flows, life.Token);
         var closed = WaitForCloseAsync(control, life.Token);
         await Task.WhenAny(pump, sweep, closed).ConfigureAwait(false);
+        if (pump.IsFaulted && !ct.IsCancellationRequested)
+        {
+            Traffic.RelayFailed();
+        }
+
         life.Cancel();
         control.Dispose();
         try
         {
             await Task.WhenAll(pump, sweep, closed).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (life.IsCancellationRequested)
+        {
+        }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "the gateway datagram relay stopped");
+            TraceFailure(ex);
         }
 
         foreach (var flow in flows.Values)
         {
             flow.Dispose();
-            Interlocked.Decrement(ref _udpFlows);
+            Traffic.Released();
         }
     }
 
@@ -452,7 +515,7 @@ internal sealed class HotspotProxy : IDisposable
                     if (flows.TryRemove(pair))
                     {
                         pair.Value.Dispose();
-                        Interlocked.Decrement(ref _udpFlows);
+                        Traffic.Released();
                     }
                 }
             }
@@ -475,19 +538,33 @@ internal sealed class HotspotProxy : IDisposable
 
             if (!TryUnpack(received.Buffer, out var source, out var request, out var wrapper, out var payload))
             {
+                Traffic.Malformed();
                 continue;
+            }
+
+            if (request.Literal is not null && _guard?.IsOwnAddress(request.Literal) == true)
+            {
+                Traffic.OwnAddress();
             }
 
             // A datagram aimed at an address the system got in place of a real one names nothing to open again by;
             // it is dropped, and the program falls back to a connection.
             if (request.Literal is not null && _substituted?.Contains(request.Literal) == true)
             {
+                Traffic.Substituted();
                 continue;
             }
 
             var target = Target(request);
-            if (target is null || _guard?.IsReturn(ProtocolType.Udp, source, request.Literal, request.Port) == true)
+            if (target is null)
             {
+                Traffic.Unassigned();
+                continue;
+            }
+
+            if (_guard?.IsReturn(ProtocolType.Udp, source, request.Literal, request.Port) == true)
+            {
+                Traffic.Returned();
                 continue;
             }
 
@@ -497,6 +574,7 @@ internal sealed class HotspotProxy : IDisposable
             {
                 if (request.Literal is { } address && !HotspotNames.Covers(address) && _guard?.CanOpen(address, 0) == false)
                 {
+                    Traffic.Blocked();
                     continue;
                 }
 
@@ -506,19 +584,13 @@ internal sealed class HotspotProxy : IDisposable
                 }
                 catch (SocketException ex)
                 {
-                    var now = Environment.TickCount64;
-                    var next = Interlocked.Read(ref _nextSocketWarning);
-                    var deadline = now + 30_000;
-                    if (now >= next && Interlocked.CompareExchange(ref _nextSocketWarning, deadline, next) == next)
-                    {
-                        _logger.LogWarning(ex, "Gateway could not open a UDP socket");
-                    }
-
+                    NoteOpenFailure(ex);
                     continue;
                 }
             }
 
-            flow?.Carry(wrapper, target, request.Port, payload, ct);
+            var named = request.Literal is null || target != request.Host;
+            flow?.Carry(wrapper, target, request.Port, named, payload, ct);
         }
     }
 
@@ -536,7 +608,7 @@ internal sealed class HotspotProxy : IDisposable
             return null;
         }
 
-        Interlocked.Increment(ref _udpFlows);
+        Traffic.Opened();
         opened.Start(ct);
         return opened;
     }
@@ -749,6 +821,7 @@ internal sealed class HotspotProxy : IDisposable
         private readonly ConcurrentDictionary<string, IPEndPoint> _peers = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<IPEndPoint, byte[]> _wrappers = new();
         private long _touched = Environment.TickCount64;
+        private volatile bool _disposed;
 
         /// <summary>
         /// ctor
@@ -778,13 +851,24 @@ internal sealed class HotspotProxy : IDisposable
         /// <summary>
         /// Sends one datagram to the destination it names, opening that destination the first time it is seen.
         /// </summary>
-        public void Carry(byte[] wrapper, string target, int port, byte[] payload, CancellationToken ct)
+        public void Carry(
+            byte[] wrapper,
+            string target,
+            int port,
+            bool named,
+            byte[] payload,
+            CancellationToken ct)
         {
             Interlocked.Exchange(ref _touched, Environment.TickCount64);
             var key = string.Concat(target, ":", port.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (_peers.TryGetValue(key, out var peer))
             {
-                _ = SendAsync(peer, payload, ct);
+                if (named && _owner._guard?.IsOwnAddress(peer.Address) == true)
+                {
+                    _owner.Traffic.OwnAddress();
+                }
+
+                _ = SendAsync(peer, payload, repeat: true, ct);
                 return;
             }
 
@@ -796,6 +880,7 @@ internal sealed class HotspotProxy : IDisposable
         /// <inheritdoc/>
         public void Dispose()
         {
+            _disposed = true;
             _registration?.Dispose();
             _socket.Dispose();
         }
@@ -818,33 +903,48 @@ internal sealed class HotspotProxy : IDisposable
                     : await Dns.GetHostAddressesAsync(target, AddressFamily.InterNetwork, resolving.Token).ConfigureAwait(false);
                 if (addresses.Length == 0)
                 {
+                    _owner.Traffic.ResolveFailed();
                     return;
                 }
 
                 var address = addresses[0];
+                if (literal is null && _owner._guard?.IsOwnAddress(address) == true)
+                {
+                    _owner.Traffic.OwnAddress();
+                }
+
                 if (_owner._guard?.CanOpen(address, 0) == false)
                 {
+                    _owner.Traffic.Blocked();
                     return;
                 }
 
                 var peer = new IPEndPoint(address, port);
                 _wrappers[peer] = wrapper;
                 _peers[key] = peer;
-                _owner._logger.LogDebug("a client of the access point sent to {Target}:{Port}", target, port);
-                await SendAsync(peer, payload, ct).ConfigureAwait(false);
+                await SendAsync(peer, payload, repeat: false, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _owner._logger.LogTrace(ex, "Gateway UDP destination unavailable");
+                if (!_disposed && !ct.IsCancellationRequested)
+                {
+                    _owner.Traffic.ResolveFailed();
+                    _owner.TraceFailure(ex);
+                }
             }
         }
 
-        private async Task SendAsync(IPEndPoint peer, byte[] payload, CancellationToken ct)
+        private async Task SendAsync(
+            IPEndPoint peer,
+            byte[] payload,
+            bool repeat,
+            CancellationToken ct)
         {
             Interlocked.Exchange(ref _touched, Environment.TickCount64);
             try
             {
-                await _socket.SendToAsync(payload, peer, ct).ConfigureAwait(false);
+                var sent = await _socket.SendToAsync(payload, peer, ct).ConfigureAwait(false);
+                _owner.Traffic.Sent(sent, repeat);
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AccessDenied)
             {
@@ -852,7 +952,11 @@ internal sealed class HotspotProxy : IDisposable
             }
             catch (Exception ex)
             {
-                _owner._logger.LogTrace(ex, "Gateway UDP send failed");
+                if (!_disposed && !ct.IsCancellationRequested)
+                {
+                    _owner.Traffic.SendFailed(denied: false);
+                    _owner.TraceFailure(ex);
+                }
             }
         }
 
@@ -864,9 +968,11 @@ internal sealed class HotspotProxy : IDisposable
             var any = new IPEndPoint(IPAddress.Any, 0);
             while (!ct.IsCancellationRequested)
             {
+                var reading = true;
                 try
                 {
                     var received = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, any, ct).ConfigureAwait(false);
+                    reading = false;
                     Interlocked.Exchange(ref _touched, Environment.TickCount64);
                     var from = (IPEndPoint)received.RemoteEndPoint;
                     var wrapper = _wrappers.TryGetValue(from, out var written) ? written : Wrap(from);
@@ -874,9 +980,24 @@ internal sealed class HotspotProxy : IDisposable
                     wrapper.CopyTo(answer, 0);
                     buffer.AsSpan(0, received.ReceivedBytes).CopyTo(answer.AsSpan(wrapper.Length));
                     await _relay.SendAsync(answer, _gateway, ct).ConfigureAwait(false);
+                    _owner.Traffic.Received(received.ReceivedBytes);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    if (!_disposed && !ct.IsCancellationRequested)
+                    {
+                        if (reading)
+                        {
+                            _owner.Traffic.ReadFailed();
+                        }
+                        else
+                        {
+                            _owner.Traffic.ReplyFailed();
+                        }
+
+                        _owner.TraceFailure(ex);
+                    }
+
                     return;
                 }
             }

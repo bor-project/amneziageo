@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Routing;
 using Microsoft.Extensions.Logging;
@@ -45,6 +46,10 @@ internal sealed class HotspotGateway : IDisposable
     private readonly ILogger<HotspotGateway> _logger;
     private readonly SubstitutedAddresses? _substituted;
     private readonly GatewayPressure _pressure;
+    private readonly IStateStore _store;
+    private volatile GatewayTimeline? _timeline;
+    private readonly Lock _capture = new();
+    private Task _pending = Task.CompletedTask;
     private readonly GatewayLoopGuard? _guard;
     private readonly HotspotNames _names = new();
     private HotspotProxy? _relay;
@@ -70,6 +75,7 @@ internal sealed class HotspotGateway : IDisposable
         int mtu,
         Action<IPAddress> note,
         ILogger<HotspotGateway> logger,
+        IStateStore store,
         SubstitutedAddresses? substituted = null,
         Action<ProtectionIssue, int>? report = null,
         GatewayLoopGuard? guard = null)
@@ -82,9 +88,20 @@ internal sealed class HotspotGateway : IDisposable
         _mtu = mtu;
         _note = note;
         _logger = logger;
+        _store = store;
         _substituted = substituted;
         _pressure = new GatewayPressure(logger, report);
         _guard = guard;
+    }
+
+    internal GatewaySnapshot? Snapshot() => _timeline?.Snapshot();
+
+    internal Task PendingCapture()
+    {
+        lock (_capture)
+        {
+            return _pending;
+        }
     }
 
     internal static GatewayLoopGuard CreateGuard(ILogger logger)
@@ -224,10 +241,41 @@ internal sealed class HotspotGateway : IDisposable
             var loop = _guard?.HasRecurringReturns() == true;
             var now = Environment.TickCount64;
             _pressure.Sample(now, processorMs, flows, denied, loop);
+            Observe(now, processorMs);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             _logger.LogDebug(ex, "the gateway process sample was unavailable");
+            Observe(Environment.TickCount64, null);
+        }
+    }
+
+    private void Observe(
+        long now,
+        double? cpuMs,
+        bool ending = false)
+    {
+        lock (_capture)
+        {
+            var timeline = _timeline;
+            if (timeline is null)
+            {
+                return;
+            }
+
+            if (ending)
+            {
+                _timeline = null;
+            }
+
+            var alert = timeline.Observe(now, cpuMs, _pressure.Issue);
+            if (alert != GatewayAlert.None)
+            {
+                var snapshot = timeline.Snapshot();
+                var service = TunnelPaths.AgentServiceName();
+                var agent = (int)ProcessCatalog.PidOf(service);
+                _pending = GatewayDiagnostics.RememberAsync(snapshot, alert, agent, _store, _logger, _pending);
+            }
         }
     }
 
@@ -254,7 +302,7 @@ internal sealed class HotspotGateway : IDisposable
         }
 
         _relay = relay;
-        _process = Launch(exe, relay.Port);
+        _process = Launch(exe, relay);
         if (_process is null)
         {
             Lower();
@@ -388,6 +436,7 @@ internal sealed class HotspotGateway : IDisposable
 
     private void Lower()
     {
+        Observe(Environment.TickCount64, null, ending: true);
         _proxy.StopServingClients();
         Uncarry();
         Release();
@@ -422,7 +471,7 @@ internal sealed class HotspotGateway : IDisposable
         }
     }
 
-    private Process? Launch(string exe, int port)
+    private Process? Launch(string exe, HotspotProxy relay)
     {
         try
         {
@@ -445,7 +494,9 @@ internal sealed class HotspotGateway : IDisposable
             info.ArgumentList.Add("--routes");
             info.ArgumentList.Add(HotspotNames.Prefix);
             info.ArgumentList.Add("--proxy");
-            info.ArgumentList.Add(string.Concat("127.0.0.1:", port.ToString(CultureInfo.InvariantCulture)));
+            var port = relay.Port.ToString(CultureInfo.InvariantCulture);
+            var endpoint = "127.0.0.1:" + port;
+            info.ArgumentList.Add(endpoint);
             info.ArgumentList.Add("--mtu");
             info.ArgumentList.Add(_mtu.ToString(CultureInfo.InvariantCulture));
             info.ArgumentList.Add("--parent");
@@ -457,7 +508,18 @@ internal sealed class HotspotGateway : IDisposable
                 return null;
             }
 
-            process.OutputDataReceived += (_, line) => Note(line.Data, warn: false);
+            var timeline = new GatewayTimeline(process.Id, relay.Traffic, Environment.TickCount64);
+            _timeline = timeline;
+            process.OutputDataReceived += (_, line) =>
+            {
+                if (line.Data is { } data && data.StartsWith(GatewayTimeline.Prefix, StringComparison.Ordinal))
+                {
+                    timeline.ChildCounters(data);
+                    return;
+                }
+
+                Note(line.Data, warn: false);
+            };
             process.ErrorDataReceived += (_, line) => Note(line.Data, warn: true);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();

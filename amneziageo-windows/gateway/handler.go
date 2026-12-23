@@ -47,7 +47,7 @@ func (h *handler) PrepareConnection(
 	timeout time.Duration,
 ) (tun.DirectRouteDestination, error) {
 	if h.guard != nil {
-		if h.guard.isHop(destination) && (network == N.NetworkUDP || network == N.NetworkTCP) {
+		if (network == N.NetworkUDP || network == N.NetworkTCP) && h.guard.dropHop(destination) {
 			return nil, tun.ErrDrop
 		}
 		if network == N.NetworkUDP && !h.guard.admit(source, destination, time.Now()) {

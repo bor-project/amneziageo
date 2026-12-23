@@ -3166,7 +3166,8 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
     {
         try
         {
-            var path = await diagnostics.CollectAsync(ct);
+            var members = RunningMembers();
+            var path = await diagnostics.CollectAsync(members, ct).ConfigureAwait(false);
             return new IpcAck(true, path);
         }
         catch (Exception ex)

@@ -14,7 +14,7 @@ var unspecified = netip.AddrFrom4([4]byte{})
 func (h *handler) packDatagram(source, destination M.Socksaddr, payload []byte) []byte {
 	head := make([]byte, 0, 20+len(payload))
 	if h.guard != nil {
-		if h.guard.isHop(destination) || !source.Addr.Is4() {
+		if h.guard.dropHop(destination) || !source.Addr.Is4() {
 			return nil
 		}
 		head = append(head, sourceMark[:]...)

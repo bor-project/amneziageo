@@ -48,10 +48,7 @@ internal partial class ConfigItemViewModel
 
     public ProxyReference? SelectedProxyReference => _proxyEntry?.TransportProxyPlan is { } plan
         ? plan.Order.FirstOrDefault(reference => !plan.Disabled.Contains(reference)) : _proxyEntry?.TransportProxy;
-    private TransportProxySummary? HomeProxy => TransportProxyPresentation.FindExact(_proxyCatalog, SelectedProxyReference);
-    public string HomeProxyLabel => HomeProxy is { Missing: false } summary
-        ? TransportProxyWords.Address(summary.Host, summary.Port, summary.Path)
-        : Loc.Instance.Get(SelectedProxyReference is null ? "Proxies_None" : "Proxies_Missing");
+    public string HomeProxyLabel => TransportProxyPresentation.HomeLabel(_proxyCatalog, SelectedProxyReference);
     public string ActualProxyText => $"{Loc.Instance.Get("Proxies_ActuallyUsed")}: {TransportProxyPresentation.Running(_proxyCatalog, _proxyEntry?.RunningTransport)}";
 
     public void ApplyTransportProxy(ConfigEntry entry, IReadOnlyList<TransportProxySummary> catalog)

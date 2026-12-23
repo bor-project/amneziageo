@@ -327,10 +327,11 @@ internal sealed class FleetStatusBroker(
             return null;
         }
 
-        var wanted = (await SettingsAsync(ct).ConfigureAwait(false)).MultiServer;
+        mode.Wake();
+        var wanted = await SavedModeAsync(ct).ConfigureAwait(false);
         var state = wanted ? "on" : "off";
         log.LogInformation("set setting {Key} = {Value}", key, state);
-        return await mode.SettleAsync(wanted, ChangeOverWait, ct).ConfigureAwait(false)
+        return await mode.WaitForModeAsync(wanted, ChangeOverWait, ct).ConfigureAwait(false)
             ? new IpcAck(true, $"several servers is {state}")
             : new IpcAck(true, $"set {key} = {state} (the machine is still changing over)");
     }

@@ -1,3 +1,6 @@
+using AmneziaGeo.Dal;
+using AmneziaGeo.Ipc;
+using Microsoft.Extensions.Logging.Abstractions;
 using AmneziaGeo.Windows.App;
 using AmneziaGeo.Windows.App.Fleet;
 using Xunit;
@@ -54,7 +57,8 @@ public sealed class ModeSwitchTests
             mode.Stood();
         });
 
-        var settled = await mode.SettleAsync(true, TimeSpan.FromSeconds(5), CancellationToken.None);
+        mode.Wake();
+        var settled = await mode.WaitForModeAsync(true, TimeSpan.FromSeconds(5), CancellationToken.None);
 
         Assert.True(settled);
         await turn;
@@ -69,7 +73,7 @@ public sealed class ModeSwitchTests
         };
         mode.Leaving();
 
-        Assert.False(await mode.SettleAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None));
+        Assert.False(await mode.WaitForModeAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None));
     }
 
     [Fact]
@@ -86,9 +90,87 @@ public sealed class ModeSwitchTests
         var mode = new AgentMode();
         mode.Stood();
 
-        var settled = await mode.SettleAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None);
+        mode.Wake();
+        var settled = await mode.WaitForModeAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None);
 
         Assert.False(settled);
-        Assert.True(await mode.SettleAsync(false, TimeSpan.FromMilliseconds(300), CancellationToken.None));
+        Assert.True(await mode.WaitForModeAsync(false, TimeSpan.FromMilliseconds(300), CancellationToken.None));
+    }
+
+    [Fact]
+    public Task CliSignalsOnlyCommittedChangesAndMissedWritesAreReconciled() => CliSignalsOnlyCommittedChangesAndMissedWritesAreReconciledAsync();
+
+    private static async Task CliSignalsOnlyCommittedChangesAndMissedWritesAreReconciledAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var directory = Directory.CreateTempSubdirectory();
+        var path = Path.Combine(directory.FullName, "machine.db");
+        var db = new SqliteStateStore(path);
+        var settings = new SettingsStore(db);
+        var mode = new AgentMode();
+        var name = Guid.NewGuid().ToString();
+        var key = SettingKeys.MultiServer;
+        try
+        {
+            await db.InitializeAsync().ConfigureAwait(false);
+            using var listener = mode.Listen(NullLogger.Instance, name);
+            Assert.NotNull(listener);
+            var rejected = await Windows.App.Cli.SetOptionAsync(settings, key, "invalid", name).ConfigureAwait(false);
+            Assert.Equal(1, rejected);
+            var brief = TimeSpan.FromMilliseconds(100);
+            await mode.NapAsync(brief, CancellationToken.None).ConfigureAwait(false);
+            Assert.Equal(0, mode.Revision);
+
+            var saved = await Windows.App.Cli.SetOptionAsync(settings, key, "true", name).ConfigureAwait(false);
+            Assert.Equal(0, saved);
+            var budget = TimeSpan.FromSeconds(5);
+            await mode.NapAsync(budget, CancellationToken.None).ConfigureAwait(false);
+            Assert.Equal(1, mode.Revision);
+            var enabled = await settings.MultiServerAsync(default).ConfigureAwait(false);
+            Assert.True(enabled);
+
+            await db.SetSettingAsync(key, "false").ConfigureAwait(false);
+            await mode.NapAsync(brief, CancellationToken.None).ConfigureAwait(false);
+            var recovered = await settings.MultiServerAsync(default).ConfigureAwait(false);
+            Assert.False(recovered);
+            Assert.Equal(1, mode.Revision);
+            var restarted = new SettingsStore(db);
+            var snapshot = await restarted.LoadAsync().ConfigureAwait(false);
+            Assert.False(snapshot.MultiServer);
+        }
+        finally
+        {
+            db.ClearPool();
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public Task ChangeDuringStartupSurvivesUntilTheNextRead() => ChangeDuringStartupSurvivesUntilTheNextReadAsync();
+
+    private static async Task ChangeDuringStartupSurvivesUntilTheNextReadAsync()
+    {
+        var mode = new AgentMode();
+        mode.Leaving();
+        var budget = TimeSpan.FromSeconds(5);
+        var waiting = mode.WaitForModeAsync(false, budget, CancellationToken.None);
+        mode.Wake();
+        mode.Wake();
+        mode.MultiServer = true;
+        mode.Stood();
+        Assert.False(waiting.IsCompleted);
+        var nap = mode.NapAsync(budget, CancellationToken.None);
+        Assert.True(nap.IsCompletedSuccessfully);
+        await nap.ConfigureAwait(false);
+        Assert.Equal(2, mode.Revision);
+        mode.Leaving();
+        mode.MultiServer = false;
+        mode.Stood();
+        var settled = await waiting.ConfigureAwait(false);
+        Assert.True(settled);
     }
 }

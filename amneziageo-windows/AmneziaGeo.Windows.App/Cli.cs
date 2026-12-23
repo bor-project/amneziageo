@@ -100,7 +100,7 @@ internal sealed class Cli(
             case ["settings"]:
                 return await ShowSettingsAsync();
             case ["set-option", var key, var value]:
-                return await SetOptionAsync(key, value);
+                return await SetOptionAsync(settingsStore, key, value).ConfigureAwait(false);
             case ["seed-domain", var name, var domain, var ip]:
                 return await SeedDomainAsync(name, domain, ip);
             case ["domains", var name]:
@@ -304,12 +304,21 @@ internal sealed class Cli(
         return 0;
     }
 
-    private async Task<int> SetOptionAsync(string key, string value)
+    internal static async Task<int> SetOptionAsync(
+        SettingsStore settingsStore,
+        string key,
+        string value,
+        string signalName = AgentMode.ChangeName)
     {
-        if (!await settingsStore.SetAsync(key, value))
+        if (!await settingsStore.SetAsync(key, value).ConfigureAwait(false))
         {
             Console.WriteLine($"invalid option or value; keys: {string.Join(", ", SettingsStore.Keys())}");
             return 1;
+        }
+
+        if (key == SettingKeys.MultiServer)
+        {
+            AgentMode.Notify(signalName);
         }
 
         Console.WriteLine($"set {key} = {value}");

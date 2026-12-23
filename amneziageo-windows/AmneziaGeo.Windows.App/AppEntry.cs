@@ -74,9 +74,12 @@ public static class AppEntry
             await EnsureStoreAsync(host.Services, runMigration: !isTunnelProcess);
             if (agentTarget is not null)
             {
+                var mode = host.Services.GetRequiredService<AgentMode>();
+                var logger = host.Services.GetRequiredService<ILogger<AgentMode>>();
+                using var listener = mode.Listen(logger);
                 // Read before the host starts: the supervisor it resolves is the one this answer names.
                 var settings = await host.Services.GetRequiredService<SettingsStore>().LoadAsync(cancellationToken);
-                host.Services.GetRequiredService<AgentMode>().MultiServer = settings.MultiServer;
+                mode.MultiServer = settings.MultiServer;
 
                 // Take over the status pipe before binding: a prior owner's DACL otherwise spins creation on ACCESS_DENIED.
                 var serviceManager = host.Services.GetRequiredService<ServiceManager>();

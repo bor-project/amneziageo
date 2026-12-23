@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
@@ -6,10 +8,66 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class AgentMode
 {
-    private static readonly TimeSpan SettleStep = TimeSpan.FromMilliseconds(100);
+    internal const string ChangeName = @"Global\AmneziaGeo.MultiServer.Changed";
+    private TaskCompletionSource _stood = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal IDisposable? Listen(ILogger logger, string name = ChangeName)
+    {
+        try
+        {
+            return new Listener(name, this);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            logger.LogWarning(ex, "Mode notifications unavailable, using periodic reconciliation");
+            return null;
+        }
+    }
+
+    internal static void Notify(string name = ChangeName)
+    {
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(name, out var signal))
+            {
+                using (signal)
+                {
+                    signal.Set();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            System.Diagnostics.Trace.TraceWarning("Mode notification failed: {0}", ex);
+        }
+    }
+
+    private sealed class Listener : IDisposable
+    {
+        private readonly EventWaitHandle _signal;
+        private readonly RegisteredWaitHandle _registration;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        internal Listener(string name, AgentMode mode)
+        {
+            _signal = new EventWaitHandle(false, EventResetMode.AutoReset, name);
+            _registration = ThreadPool.RegisterWaitForSingleObject(
+                _signal, (_, _) => mode.Wake(), null, Timeout.Infinite, false);
+        }
+
+        public void Dispose()
+        {
+            _registration.Unregister(null);
+            _signal.Dispose();
+        }
+    }
 
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _wakeLock = new();
+    private long _revision;
+    internal long Revision => Interlocked.Read(ref _revision);
     private volatile bool _multiServer;
     private volatile bool _standing;
 
@@ -39,7 +97,13 @@ internal sealed class AgentMode
     /// </summary>
     public void Stood()
     {
-        _standing = true;
+        lock (_wakeLock)
+        {
+            _standing = true;
+            var waiting = _stood;
+            _stood = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiting.TrySetResult();
+        }
     }
 
     /// <summary>
@@ -57,6 +121,7 @@ internal sealed class AgentMode
     {
         lock (_wakeLock)
         {
+            Interlocked.Increment(ref _revision);
             if (_wake.CurrentCount == 0)
             {
                 _wake.Release();
@@ -73,23 +138,36 @@ internal sealed class AgentMode
     }
 
     /// <summary>
-    /// Wakes the switch and waits until the supervisor of the wanted mode stands; false when the budget runs out
-    /// first.
+    /// Waits for the requested supervisor to start.
     /// </summary>
-    public async Task<bool> SettleAsync(bool wanted, TimeSpan budget, CancellationToken ct)
+    internal async Task<bool> WaitForModeAsync(bool wanted, TimeSpan budget, CancellationToken ct)
     {
-        Wake();
-        var until = Environment.TickCount64 + (long)budget.TotalMilliseconds;
-        while (_multiServer != wanted || !_standing)
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(budget);
+        try
         {
-            if (Environment.TickCount64 >= until)
+            while (true)
             {
-                return false;
+                var ready = NextStandingAsync(wanted);
+                if (ready is null)
+                {
+                    return true;
+                }
+
+                await ready.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
-
-            await Task.Delay(SettleStep, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
 
-        return true;
+    private Task? NextStandingAsync(bool wanted)
+    {
+        lock (_wakeLock)
+        {
+            return _multiServer == wanted && _standing ? null : _stood.Task;
+        }
     }
 }

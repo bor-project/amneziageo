@@ -16,8 +16,8 @@ internal sealed class ModeSwitchService(
     SettingsStore settingsStore,
     ILogger<ModeSwitchService> logger) : BackgroundService
 {
-    // How often the flag is re-read; the setting is written by the window and by the command line alike.
-    private static readonly TimeSpan _poll = TimeSpan.FromSeconds(5);
+    // Reconciles missed changes and external writes.
+    private static readonly TimeSpan _poll = TimeSpan.FromMinutes(2);
 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -34,8 +34,14 @@ internal sealed class ModeSwitchService(
                 break;
             }
 
-            var wanted = await ReadFlagAsync(stoppingToken);
-            if (wanted == mode.MultiServer)
+            var revision = mode.Revision;
+            var wanted = await ReadFlagAsync(stoppingToken).ConfigureAwait(false);
+            if (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (revision != mode.Revision || wanted == mode.MultiServer)
             {
                 continue;
             }

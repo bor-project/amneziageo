@@ -15,6 +15,14 @@ namespace AmneziaGeo.Ui.ViewModels;
 /// </summary>
 internal partial class ConfigItemViewModel : ViewModelBase
 {
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Tags))]
+    [NotifyPropertyChangedFor(nameof(Profile))]
+    [NotifyPropertyChangedFor(nameof(CardActionText))]
+    private bool _isXray;
+
+    public ProfilePresentation Profile => ProfilePresentation.Select(IsXray);
+
     private readonly ObservableCollection<CardTag> _tags = [];
 
     private AsyncRelayCommand? _toggleWebSocket;
@@ -248,7 +256,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// поднимает.
     /// </summary>
     public string CardActionText =>
-        Loc.Instance.Get(ShowStatusFrame ? "Main_DisconnectNowLink" : "Main_ConnectNowLink");
+        Profile.ConnectRestriction ?? Loc.Instance.Get(ShowStatusFrame ? "Main_DisconnectNowLink" : "Main_ConnectNowLink");
 
     /// <summary>
     /// Адрес, на который встаёт туннель: вход WebSocket, когда туннель идёт через него, иначе объявленный конфигурацией.
@@ -291,6 +299,11 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
     private List<CardTag> Built()
     {
+        if (!Profile.SupportsTransportProxy)
+        {
+            return [];
+        }
+
         var built = new List<CardTag>(2)
         {
             new(Loc.Instance.Get("Proxies_Title"), ProxyEnabled, ToggleProxyCommand),

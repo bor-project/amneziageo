@@ -1,0 +1,135 @@
+using AmneziaGeo.Ipc;
+using AmneziaGeo.Ui.Services;
+using AmneziaGeo.Ui.ViewModels;
+using Xunit;
+
+namespace AmneziaGeo.Tests;
+
+public sealed class XrayPresentationTests
+{
+    private const string Link = "vless://89025c9d-283b-4b79-9c5f-954a9c16e802@node.example:443"
+        + "?type=tcp&security=reality&flow=xtls-rprx-vision&sni=front%2Eexample&fp=chrome&pbk=hidden#Test";
+
+    [Fact]
+    public void DetailsOnlyContainPublicFields()
+    {
+        var details = XrayDetails.Read(Link);
+        var expected = new XrayDetails("VLESS", "node.example", 443, "TCP", "REALITY", "xtls-rprx-vision", "front.example", "chrome");
+        Assert.Equal(expected, details);
+        var plain = Link.Replace("security=reality", "security=none", StringComparison.Ordinal);
+        var other = XrayDetails.Read(plain);
+        Assert.NotNull(other);
+        Assert.Empty(other.Sni);
+        Assert.Empty(other.Fingerprint);
+    }
+
+    [Fact]
+    public void DraftDropsDetailsWhenTheSourceChanges()
+    {
+        using var agent = new Stub();
+        var prefs = new UiPreferences();
+        var host = new MainWindowViewModel(agent, prefs);
+        var config = new ConfigViewModel(host, agent);
+        var entries = Array.Empty<ConfigEntry>();
+        config.Apply(entries);
+        config.BeginImportDraft();
+        var applied = config.ApplyImportText(Link);
+        Assert.True(applied);
+        Assert.NotNull(config.DraftDetails);
+        config.SectionConfigText = "https://sub.example/demo";
+        Assert.Null(config.DraftDetails);
+        Assert.False(config.ShowSectionTransport);
+    }
+
+    [Fact]
+    public void LinkRetainsOriginalPayloadWhenSwitchingQrModes()
+    {
+        using var agent = new Stub();
+        var export = new ExportDialogViewModel(agent, "example");
+        export.Seed(Link);
+        Assert.False(export.CanExportConf);
+        Assert.True(export.IsQrLink);
+        Assert.Equal(Link, export.Payload);
+        export.SubscriptionUrl = "https://sub.example/test";
+        export.ModeIndex = 2;
+        Assert.Equal(export.SubscriptionUrl, export.Payload);
+        export.ModeIndex = 0;
+        Assert.True(export.IsQrLink);
+        Assert.Equal(Link, export.Payload);
+        export.ConfText = "[Interface]\n[Peer]";
+        var invalid = export.CanCommit();
+        Assert.False(invalid);
+        export.Revert();
+        var valid = export.CanCommit();
+        Assert.True(valid);
+    }
+
+    [Fact]
+    public void OnlyTheSupportedEngineCanConnect()
+    {
+        var row = new ConfigItemViewModel { IsXray = true };
+        Assert.False(row.Profile.CanConnect);
+        Assert.Empty(row.Tags);
+        row.IsXray = false;
+        Assert.True(row.Profile.CanConnect);
+        Assert.True(row.Profile.SupportsTransportProxy);
+    }
+
+    [Fact]
+    public async Task ASecondSubscriptionOnTheSameHostGetsAUniqueName()
+    {
+        using var agent = new Stub();
+        var prefs = new UiPreferences();
+        var host = new MainWindowViewModel(agent, prefs);
+        var config = new ConfigViewModel(host, agent);
+        var imported = new ConfigEntry("existing", "node.example:443", false, ConnectionStatus.Disconnected, [],
+            Subscription: "sub.example", IsXray: true);
+        config.Apply([imported]);
+        config.BeginImportDraft();
+        var applied = config.ApplyImportText("https://sub.example/new");
+        Assert.True(applied);
+        Assert.Equal("sub.example (2)", config.SectionConfigName);
+        await config.SaveSectionCommand.ExecuteAsync(null);
+        Assert.Equal(["https://sub.example/new", "sub.example (2)"], agent.Added);
+    }
+
+    private sealed class Stub : IAgentConnection
+    {
+        public IReadOnlyList<string> Added { get; private set; } = [];
+
+        public event Action? Connected
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? Disconnected
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<StatusSnapshot>? SnapshotReceived
+        {
+            add { }
+            remove { }
+        }
+
+        public void Start() { }
+
+        public Task<IpcAck> SendCommandAsync(IpcCommand command)
+        {
+            if (command.Op == IpcContract.OpAddSubscription)
+            {
+                Added = command.Args;
+            }
+
+            var reply = new IpcAck(true, string.Empty);
+            return Task.FromResult(reply);
+        }
+
+        public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => SendCommandAsync(command);
+
+        public void Dispose() { }
+    }
+}

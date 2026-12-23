@@ -20,6 +20,7 @@ public sealed record ConfigTransport(
     bool AllowSignal = true,
     bool HoldTraffic = true)
 {
+    public ProfileChoice Choices { get; init; }
     public int ServicesPort { get; init; }
     public Ipv6Mode? Ipv6Mode { get; init; }
 

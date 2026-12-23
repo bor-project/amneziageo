@@ -30,8 +30,8 @@ public static class SubscriptionBinding
         }
 
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
-        var member = (await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false))
-            .FirstOrDefault(item => string.Equals(item.ConfigName, config, StringComparison.Ordinal));
+        var members = await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false);
+        var member = members.FirstOrDefault(item => string.Equals(item.ConfigName, config, StringComparison.Ordinal));
         if (member is not null)
         {
             var own = subscriptions.FirstOrDefault(item => string.Equals(item.Name, member.Subscription, StringComparison.Ordinal));
@@ -52,6 +52,12 @@ public static class SubscriptionBinding
         }
 
         var found = subscriptions.FirstOrDefault(item => string.Equals(item.Url, offered.Url, StringComparison.Ordinal));
+        if (found is not null && XrayLinkCodec.IsLink(text)
+            && members.Any(item => item.Subscription == found.Name && item.Remark == remark && item.Present))
+        {
+            return false;
+        }
+
         var subscription = found is null
             ? new Subscription(
                 Unique(offered.Url, subscriptions),

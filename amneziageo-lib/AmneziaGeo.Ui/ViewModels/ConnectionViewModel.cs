@@ -409,7 +409,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool CanToggleConnection => AlwaysOnRouting
         ? IsConnected
         : !Reconnecting && !DisconnectFailed && IsConnected
-            && BoundStatus != ConnectionStatus.Disconnecting && (ConnectionRequested || ActiveConfig is not null);
+            && BoundStatus != ConnectionStatus.Disconnecting && (ConnectionRequested || ActiveConfig?.Profile.CanConnect == true);
 
     protected bool ConnectionRequested => IsTunnelActive || BoundStatus == ConnectionStatus.Connecting;
 
@@ -601,6 +601,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         1 => Loc.Instance.Get(ShowRetry ? "MainVm_ConnectHintRetrying" : "MainVm_ConnectHintConnecting"),
         2 => Loc.Instance.Get("MainVm_ConnectHintClickToDisconnect"),
         _ when ActiveConfig is null => Loc.Instance.Get("MainVm_ConnectHintSelectConfig"),
+        _ when ActiveConfig.Profile.ConnectRestriction is { } reason => reason,
         _ => Loc.Instance.Get("MainVm_ConnectHintClickToConnect"),
     };
 
@@ -1087,6 +1088,12 @@ internal partial class ConnectionViewModel : ViewModelBase
             return;
         }
 
+        if (IsTunnelActive && !row.Profile.CanConnect)
+        {
+            SyncActiveConfigChoice();
+            return;
+        }
+
         // Живой туннель едет за выбором: смена сервера на главной переносит его так же, как кнопка карточки.
         if (MovesWithSelection && IsTunnelActive && !string.Equals(BoundTarget, row.Name, StringComparison.Ordinal))
         {
@@ -1102,6 +1109,11 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     internal Task UseConfigAsync(ConfigItemViewModel row)
     {
+        if (IsTunnelActive && !row.Profile.CanConnect)
+        {
+            return Task.CompletedTask;
+        }
+
         if (MovesWithSelection && IsTunnelActive && !string.Equals(BoundTarget, row.Name, StringComparison.Ordinal))
         {
             return MoveTunnelAsync(row);
@@ -1307,7 +1319,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDialConfig), AllowConcurrentExecutions = true)]
     protected virtual async Task ConnectConfig(ConfigItemViewModel? item)
     {
-        if (item is null)
+        if (item is null || !item.Profile.CanConnect)
         {
             return;
         }
@@ -1364,7 +1376,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     // Кнопка карточки: её запирают отсутствие агента, зависший снос и идущий перенос. Свой туннель карточка
     // снимает и посреди подъёма, чужой берёт только с закончившегося перехода.
-    protected virtual bool CanDialConfig(ConfigItemViewModel? item) => item is not null
+    protected virtual bool CanDialConfig(ConfigItemViewModel? item) => item?.Profile.CanConnect == true
         && IsConnected
         && !Reconnecting
         && !DisconnectFailed
@@ -1656,6 +1668,11 @@ internal partial class ConnectionViewModel : ViewModelBase
         if (AlwaysOnRouting)
         {
             await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpOpenVpnSettings, []));
+            return;
+        }
+
+        if (!ConnectionRequested && ActiveConfig?.Profile.CanConnect == false)
+        {
             return;
         }
 

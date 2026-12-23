@@ -18,6 +18,47 @@
     <StreamGeometry x:Key="AgEyeGeometry">M12,9A3,3 0 0,1 15,12A3,3 0 0,1 12,15A3,3 0 0,1 9,12A3,3 0 0,1 12,9M12,4.5C17,4.5 21.27,7.61 23,12C21.27,16.39 17,19.5 12,19.5C7,19.5 2.73,16.39 1,12C2.73,7.61 7,4.5 12,4.5M3.18,12C4.83,15.36 8.24,17.5 12,17.5C15.76,17.5 19.17,15.36 20.82,12C19.17,8.64 15.76,6.5 12,6.5C8.24,6.5 4.83,8.64 3.18,12Z</StreamGeometry>
     <StreamGeometry x:Key="AgTrashGeometry">M9,3V4H4V6H5V19A2,2 0 0,0 7,21H17A2,2 0 0,0 19,19V6H20V4H15V3H9M7,6H17V19H7V6M9,8V17H11V8H9M13,8V17H15V8H13Z</StreamGeometry>
     <StreamGeometry x:Key="AgLockGeometry">M12,17A2,2 0 0,0 14,15C14,13.89 13.1,13 12,13A2,2 0 0,0 10,15A2,2 0 0,0 12,17M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6A2,2 0 0,1 4,20V10C4,8.89 4.9,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z</StreamGeometry>
+    <DataTemplate x:Key="XrayDetailsTemplate" x:DataType="vm:XrayDetails">
+      <StackPanel Spacing="6">
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
+          <TextBlock Classes="muted" Text="{l:Tr Proxies_Protocol}" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Protocol}" Foreground="#15965D" FontWeight="SemiBold" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
+          <TextBlock Classes="muted" Text="{l:Tr Proxies_Host}" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Host}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
+          <TextBlock Classes="muted" Text="{l:Tr Config_XrayPort}" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Port}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12"
+              IsVisible="{Binding Transport, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Classes="muted" Text="{l:Tr Proxies_Transport}" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Transport}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12"
+              IsVisible="{Binding Security, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Classes="muted" Text="{l:Tr Config_XraySecurity}" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Security}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12"
+              IsVisible="{Binding Flow, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Classes="muted" Text="Flow" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Flow}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12"
+              IsVisible="{Binding Sni, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Classes="muted" Text="SNI" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Sni}" TextWrapping="Wrap" />
+        </Grid>
+        <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12"
+              IsVisible="{Binding Fingerprint, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+          <TextBlock Classes="muted" Text="Fingerprint" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Fingerprint}" TextWrapping="Wrap" />
+        </Grid>
+      </StackPanel>
+    </DataTemplate>
   </UserControl.Resources>
   <!-- Last row stars to fill the pane with the card catalogue. Cards stretch the full pane width. -->
   <!-- Брошенный на раздел файл добавляется в каталог: берутся только конфигурации. -->
@@ -189,6 +230,7 @@
                 <TextBlock Text="{l:Tr Main_ConnectNowLink}" />
               </Button>
               <ToggleSwitch Grid.Column="2" MinWidth="0" VerticalAlignment="Center"
+                            IsEnabled="{Binding CanSelectOpenConfig}"
                             IsChecked="{Binding UseOpenConfig, Mode=TwoWay}" />
             </Grid>
 
@@ -253,6 +295,10 @@
             </StackPanel>
             <TextBlock Text="{Binding ConfigurationUpdateError}" Classes="fieldwarn" TextWrapping="Wrap"
                        IsVisible="{Binding ConfigurationUpdateError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+
+            <ContentControl Content="{Binding ConfigExport.Details}" ContentTemplate="{StaticResource XrayDetailsTemplate}"
+                            HorizontalContentAlignment="Stretch"
+                            IsVisible="{Binding ConfigExport.Details, Converter={x:Static ObjectConverters.IsNotNull}}" />
 
             <!-- Editable .conf text: committed on the footer Save through the shared config view model. Kept away
                  until asked for - it carries the private key - and hidden again on every entry into the section. -->
@@ -399,6 +445,9 @@
             <TextBlock Classes="fieldwarn" IsVisible="{Binding SectionConfigNameMissing}"
                        Text="{l:Tr Main_RequiredEmptyWarning}" />
           </StackPanel>
+          <ContentControl DockPanel.Dock="Top" Margin="0,14,0,0" Content="{Binding DraftDetails}"
+                          HorizontalContentAlignment="Stretch" ContentTemplate="{StaticResource XrayDetailsTemplate}"
+                          IsVisible="{Binding DraftDetails, Converter={x:Static ObjectConverters.IsNotNull}}" />
           <!-- Same proxy / MTU / IPv6 an open config carries; the footer Save applies them to the imported
                 configuration. Shown beside the text, where there is something to apply them to. -->
           <Border DockPanel.Dock="Bottom" Margin="0,14,0,0"
@@ -461,7 +510,8 @@
                   <StackPanel />
                 </ItemsPanelTemplate>
               </controls:AdaptiveComboBox.ItemsPanel>
-              <ComboBoxItem Content="{l:Tr Main_QrConfTabShort}" />
+              <ComboBoxItem Content="{l:Tr Main_QrConfTabShort}"
+                            IsVisible="{Binding CanExportConf}" IsEnabled="{Binding CanExportConf}" />
               <ComboBoxItem Content="{l:Tr Main_QrLinkTabShort}" />
               <ComboBoxItem Content="{l:Tr Main_QrSubscriptionTabShort}"
                             IsVisible="{Binding CanExportSubscription}" IsEnabled="{Binding CanExportSubscription}" />
@@ -483,7 +533,10 @@
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" MaxWidth="480" HorizontalAlignment="Center">
               <PathIcon Grid.Column="0" Data="{StaticResource AgLockGeometry}" Width="13" Height="13"
                         Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Top" Margin="0,2,0,0" />
+              <TextBlock Grid.Column="1" Text="{l:Tr Config_XrayQrWarning}" Classes="muted" FontSize="12"
+                         IsVisible="{Binding !CanExportConf}" TextWrapping="Wrap" VerticalAlignment="Center" />
               <TextBlock Grid.Column="1" Text="{l:Tr Main_QrPrivateKeyWarning}" Classes="muted" FontSize="12"
+                         IsVisible="{Binding CanExportConf}"
                          TextWrapping="Wrap" VerticalAlignment="Center" />
             </Grid>
             <TextBlock Text="{Binding StatusMessage}" Classes="muted" FontSize="12" TextWrapping="Wrap"

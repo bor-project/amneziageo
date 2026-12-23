@@ -436,7 +436,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
     {
         try
         {
-            WgConfigValidator.Validate(text);
+            ProfileImport.Validate(text);
             return null;
         }
         catch (WgConfigFormatException ex)
@@ -660,6 +660,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
             case IpcContract.OpSetWebSocket:
                 return await SetWebSocketAsync(args);
+
+            case IpcContract.OpSetProfileChoices:
+                await EnsureInitAsync().ConfigureAwait(false);
+                var choicesAck = await ProfileChoiceCommands.SetAsync(_store, args).ConfigureAwait(false);
+                await RefreshTransportsAsync().ConfigureAwait(false);
+                PushSnapshot();
+                return choicesAck;
 
             case IpcContract.OpSetServicesPort:
                 await EnsureInitAsync().ConfigureAwait(false);
@@ -2095,9 +2102,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var member = _members.GetValueOrDefault(name);
         var shown = bound ? _linkNow : LinkNow.Unknown;
         var offer = _offered.GetValueOrDefault(name);
-        var vpnDns = VpnDns.Showing(_dns.GetValueOrDefault(name), offer?.Dns(), WgConfigEditor.GetDns(config), Beside());
+        var dns = _dns.GetValueOrDefault(name);
+        var settings = ClientProfileSettings.Resolve(name, config, transport, dns, offer);
+        transport = settings.Transport;
+        dns = settings.Dns;
+        var vpnDns = VpnDns.Showing(dns, offer?.Dns(), WgConfigEditor.GetDns(config), Beside());
         var offered = member is null ? null : offer?.Subscription();
-        return new ConfigEntry(name, WgConfigEditor.GetEndpoint(config) ?? string.Empty, false, StatusFor(name), [],
+        return new ConfigEntry(name, ProfileImport.Address(config), false, StatusFor(name), [],
             WebSocket: transport?.UseWebSocket ?? false,
             Mtu: transport?.Mtu ?? 0,
             UseIpv6: Ipv6Plan.Enabled(transport, config),
@@ -2127,8 +2138,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             AllowSignal: transport?.AllowSignal ?? true,
             SignalOffered: offer?.SignalAllowed == true,
             HoldTraffic: transport?.HoldTraffic ?? true,
-            VpnDnsMode: _dns.GetValueOrDefault(name)?.VpnMode ?? VpnDnsMode.Default,
-            VpnDns: _dns.GetValueOrDefault(name)?.VpnServers ?? string.Empty,
+            VpnDnsMode: dns?.VpnMode ?? VpnDnsMode.Default,
+            VpnDns: dns?.VpnServers ?? string.Empty,
             VpnDnsShown: vpnDns.Shown,
             VpnDnsNetwork: vpnDns.Network,
             ServerDns: vpnDns.Server,
@@ -2143,6 +2154,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             RunningTransport: bound ? VpnBridge.ReadRunningTransport(name) : null,
             TransportProxyEnabled: proxySelection?.Enabled ?? true,
             TransportProxyAutomatic: proxySelection?.Automatic ?? false,
+            IsXray: XrayLinkCodec.IsLink(config), LockedSettings: settings.Locked,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }

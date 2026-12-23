@@ -184,7 +184,7 @@ public sealed class ServerOffers
         var unasked = new List<(string Config, string? Text)>();
         foreach (var (config, text) in targets)
         {
-            if (ConfigServices.Target(text) is not null
+            if (ConfigServices.HelloTarget(text) is not null
                 && await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false) is not { Heard: true })
             {
                 unasked.Add((config, text));
@@ -214,7 +214,10 @@ public sealed class ServerOffers
         IEnumerable<(string Config, string? Text)> targets, Func<string, Task>? changed, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(targets);
-        var configurations = targets.DistinctBy(target => target.Config, StringComparer.Ordinal).ToArray();
+        var configurations = targets
+            .Where(target => !XrayLinkCodec.IsLink(target.Text))
+            .DistinctBy(target => target.Config, StringComparer.Ordinal)
+            .ToArray();
         if (!configurations.Any(target => target.Config == owner)
             || !await _transportProxies.HasConfigurationAsync(owner, ct).ConfigureAwait(false))
         {
@@ -330,7 +333,7 @@ public sealed class ServerOffers
         ServerOffer? connectedOffer = null,
         Action<string>? received = null)
     {
-        if (ConfigServices.Target(text) is not { } point)
+        if (ConfigServices.HelloTarget(text) is not { } point)
         {
             if (manual)
             {
@@ -342,26 +345,14 @@ public sealed class ServerOffers
 
         var generation = ServerOfferStore.CacheGeneration(_store, config);
         var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
-        var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-        var asked = point with { TakesSignal = transport?.AllowSignal ?? true };
-        var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
-        var selected = state.Selections.FirstOrDefault(one => one.Config == config);
-        var proxied = selected is not null ? (selected.Reference is not null || selected.Automatic) && selected.Enabled : transport?.UseWebSocket == true;
-        var previous = kept?.Offer ?? connectedOffer;
-        var inside = manual ? null : await InsideAsync(config, asked, previous, text, proxied, ct).ConfigureAwait(false);
-        if (!manual && proxied && inside is null && _carried?.Invoke(config) == true && _askConfined is { } confined)
+        var reply = point switch
         {
-            var carried = await confined(config, asked with { InsideTunnel = true }, ct).ConfigureAwait(false);
-            inside = carried.Offer is { Ours: true } ? carried
-                : await AtRunningProxyAsync(config, asked, transport?.ServicesPort ?? 0, ct).ConfigureAwait(false);
-        }
-
-        if (!manual && proxied && inside is null && (selected?.Automatic == true || selected?.UserChosen != false))
-        {
-            throw new TransportProxyFault("proxy-service-unavailable");
-        }
-
-        var reply = inside ?? await OutsideAsync(config, asked, kept, text, ct, manual).ConfigureAwait(false);
+            ServiceTarget service => await AskTunnelAsync(config, text, service, kept, connectedOffer, manual, ct).ConfigureAwait(false),
+#if DEBUG
+            XrayHelloTarget xray => await XrayHello.AskAsync(xray, _note, ct).ConfigureAwait(false),
+#endif
+            _ => throw new InvalidOperationException()
+        };
         ct.ThrowIfCancellationRequested();
         if (!reply.Heard || reply.Offer is not { Ours: true })
         {
@@ -418,14 +409,15 @@ public sealed class ServerOffers
             return (kept.Offer, false);
         }
 
-        if (offer.Ours && (offer.Features.ContainsKey(LinkedNodes.Feature) || kept?.Offer.Features.ContainsKey(LinkedNodes.Feature) == true))
+        if (offer.Ours && point is ServiceTarget linked && (offer.Features.ContainsKey(LinkedNodes.Feature) || kept?.Offer.Features.ContainsKey(LinkedNodes.Feature) == true))
         {
             var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
-            var key = Curve25519.IsKey(point.PrivateKey) ? Curve25519.PublicOf(point.PrivateKey) : string.Empty;
-            offer = LinkedNodes.Reconcile(offer, latest?.Offer, point, now, key);
+            var key = Curve25519.IsKey(linked.PrivateKey) ? Curve25519.PublicOf(linked.PrivateKey) : string.Empty;
+            offer = LinkedNodes.Reconcile(offer, latest?.Offer, linked, now, key);
         }
 
-        var proxies = offer.Ours && await KeepProxiesAsync(config, text, point, offer, ct).ConfigureAwait(false);
+        var proxies = offer.Ours && point is ServiceTarget publisher
+            && await KeepProxiesAsync(config, text, publisher, offer, ct).ConfigureAwait(false);
         if (manual && (await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false)).Publications
             .FirstOrDefault(one => one.Publisher == config && one.Slot == "catalog") is { Error.Length: > 0 } rejected)
         {
@@ -455,7 +447,57 @@ public sealed class ServerOffers
                 : $"{config}: the server allows any routing list again", null);
         }
 
-        return (offer, bound || listed || limited || proxies);
+        var settings = point is not ServiceTarget && kept is not null && !SameFeatures(kept.Offer, offer);
+        return (offer, bound || listed || limited || proxies || settings);
+    }
+
+    private static bool SameFeatures(ServerOffer before, ServerOffer after)
+    {
+        if (before.Features.Count != after.Features.Count)
+        {
+            return false;
+        }
+
+        foreach (var (name, value) in before.Features)
+        {
+            if (!after.Features.TryGetValue(name, out var other) || !System.Text.Json.JsonElement.DeepEquals(value, other))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<HelloReply> AskTunnelAsync(
+        string config,
+        string? text,
+        ServiceTarget point,
+        KeptOffer? kept,
+        ServerOffer? connectedOffer,
+        bool manual,
+        CancellationToken ct)
+    {
+        var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+        var asked = point with { TakesSignal = transport?.AllowSignal ?? true };
+        var state = await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
+        var selected = state.Selections.FirstOrDefault(one => one.Config == config);
+        var proxied = selected is not null ? (selected.Reference is not null || selected.Automatic) && selected.Enabled : transport?.UseWebSocket == true;
+        var previous = kept?.Offer ?? connectedOffer;
+        var inside = manual ? null : await InsideAsync(config, asked, previous, text, proxied, ct).ConfigureAwait(false);
+        if (!manual && proxied && inside is null && _carried?.Invoke(config) == true && _askConfined is { } confined)
+        {
+            var carried = await confined(config, asked with { InsideTunnel = true }, ct).ConfigureAwait(false);
+            inside = carried.Offer is { Ours: true } ? carried
+                : await AtRunningProxyAsync(config, asked, transport?.ServicesPort ?? 0, ct).ConfigureAwait(false);
+        }
+
+        if (!manual && proxied && inside is null && (selected?.Automatic == true || selected?.UserChosen != false))
+        {
+            throw new TransportProxyFault("proxy-service-unavailable");
+        }
+
+        return inside ?? await OutsideAsync(config, asked, kept, text, ct, manual).ConfigureAwait(false);
     }
 
     // Updates the verified proxy catalog.
@@ -796,7 +838,7 @@ public sealed class ServerOffers
                 await refreshed().ConfigureAwait(false);
             }
 
-            if (routingChanged && ConfigServices.Target(text) is { } point)
+            if (routingChanged && ConfigServices.HelloTarget(text) is { } point)
             {
                 var now = _time.GetUtcNow();
                 var keptFresh = await ServerOfferStore.ResetIfCurrentAsync(_store, config, generation, ct,

@@ -42,7 +42,7 @@ public static class SubscriptionCodec
             {
                 result.Add(imported);
             }
-            else if (line.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)
+            else if (XrayLinkCodec.IsLink(line) || line.StartsWith("vpn://", StringComparison.OrdinalIgnoreCase)
                 || line.StartsWith("wireguard://", StringComparison.OrdinalIgnoreCase))
             {
                 return [];

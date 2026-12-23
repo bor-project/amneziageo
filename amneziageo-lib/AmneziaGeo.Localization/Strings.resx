@@ -1070,7 +1070,7 @@
     <value>Download QR</value>
   </data>
   <data name="Main_QrUnavailableHint" xml:space="preserve">
-    <value>The configuration does not fit in a QR code. Use the «Config» tab or the vpn:// link.</value>
+    <value>The configuration is too large for a QR code. Copy the text or link instead.</value>
   </data>
   <data name="Main_RailConfigSubtitle" xml:space="preserve">
     <value>Server catalogue</value>
@@ -1343,7 +1343,7 @@
     <value>A configuration named «{0}» already exists. Enter another name.</value>
   </data>
   <data name="MainVm_ConfigNotRecognized" xml:space="preserve">
-    <value>Not a configuration: expected a .conf file or a vpn:// link</value>
+    <value>Cannot recognize the configuration. Choose a .conf file or paste a vpn:// link, a vless:// link or a subscription URL.</value>
   </data>
   <data name="MainVm_Connect" xml:space="preserve">
     <value>Connect</value>
@@ -1690,7 +1690,7 @@ Renamed on import: several names clashed with existing ones.</value>
     <value>could not load subscription {0}: {1}</value>
   </data>
   <data name="Agent_SubscriptionForeign" xml:space="preserve">
-    <value>subscription {0} is not from an AmneziaGeo panel: only AmneziaGeo subscriptions are added</value>
+    <value>Cannot add subscription “{0}”. Use an AmneziaGeo subscription URL or a URL that returns a list of VLESS links.</value>
   </data>
   <data name="Agent_SubscriptionAdded" xml:space="preserve">
     <value>subscription {0}: {1} configs</value>
@@ -3358,4 +3358,10 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
     <value>Get the full configuration from your own server first. The public copy cannot restore local keys.</value>
   </data>
+  <data name="Transport_ManagedByServer" xml:space="preserve"><value>Managed by the server</value></data>
+  <data name="Config_XraySecurity" xml:space="preserve"><value>Security</value></data>
+  <data name="Config_XrayPort" xml:space="preserve"><value>Port</value></data>
+  <data name="Config_XrayInvalid" xml:space="preserve"><value>Cannot read the configuration. Paste the complete VLESS link.</value></data>
+  <data name="Config_XrayQrWarning" xml:space="preserve"><value>This QR code contains access credentials. Do not share it with others.</value></data>
+  <data name="Config_XrayUnavailable" xml:space="preserve"><value>Xray connections are not available in this version.</value></data>
 </root>

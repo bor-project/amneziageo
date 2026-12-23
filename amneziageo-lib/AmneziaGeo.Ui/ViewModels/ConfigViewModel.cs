@@ -197,7 +197,7 @@ internal partial class ConfigViewModel : ViewModelBase
             SeedProxyChoice(proxyTransport);
         }
 
-        if (SectionTransport is { } draftTransport)
+        if (SectionTransport is { } draftTransport && DraftDetails is null)
         {
             draftTransport.ApplyProxyCatalog(_transportProxies, null, false);
         }
@@ -474,6 +474,7 @@ internal partial class ConfigViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsOpenConfigActive));
         OnPropertyChanged(nameof(UseOpenConfig));
         OnPropertyChanged(nameof(ShowConnectOpenConfig));
+        OnPropertyChanged(nameof(CanSelectOpenConfig));
     }
 
     /// <summary>
@@ -526,7 +527,7 @@ internal partial class ConfigViewModel : ViewModelBase
     /// a config becomes the target, so the offer stands on every config, not only the one already picked.
     /// </summary>
     public bool ShowConnectOpenConfig =>
-        OpenConfig is { Length: > 0 } && _host.Home.IsConnected && !_host.Home.IsTunnelActive;
+        OpenConfig is { Length: > 0 } && OpenProfile.CanConnect && _host.Home.IsConnected && !_host.Home.IsTunnelActive;
 
     /// <summary>
     /// Поднимает туннель на открытой конфигурации.
@@ -534,7 +535,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [RelayCommand]
     private async Task ConnectOpenConfig()
     {
-        if (OpenConfig is not { Length: > 0 } name)
+        if (!ShowConnectOpenConfig || OpenConfig is not { Length: > 0 } name)
         {
             return;
         }
@@ -745,14 +746,27 @@ internal partial class ConfigViewModel : ViewModelBase
     /// Разбирает снимок. Машине с одним туннелем в нём нужны только конфигурации.
     /// </summary>
     private IReadOnlyList<TransportProxySummary> _transportProxies = [];
+
+    public ProfilePresentation OpenProfile => OpenConfig is { } name && _transportEntries.TryGetValue(name, out var entry)
+        ? ProfilePresentation.Select(entry.IsXray)
+        : ProfilePresentation.Select(false);
+
+    [ObservableProperty]
+    private XrayDetails? _draftDetails;
+
     private IReadOnlyDictionary<string, ConfigEntry> _transportEntries = new Dictionary<string, ConfigEntry>();
+
+    public bool CanSelectOpenConfig => OpenProfile.CanConnect || (!_multiServer && !_host.Home.IsTunnelActive);
 
     public virtual void Apply(StatusSnapshot snapshot)
     {
         _multiServer = snapshot.MultiServer;
         _transportProxies = snapshot.TransportProxies ?? _transportProxies;
         Apply(snapshot.Configs);
-        SectionTransport?.ApplyProxyCatalog(_transportProxies, null, false);
+        if (DraftDetails is null)
+        {
+            SectionTransport?.ApplyProxyCatalog(_transportProxies, null, false);
+        }
     }
 
     // Строка каталога. Режим ставит свою.
@@ -766,7 +780,14 @@ internal partial class ConfigViewModel : ViewModelBase
     /// </summary>
     public void Apply(IReadOnlyList<ConfigEntry> entries)
     {
+        var previousProfile = OpenProfile;
         _transportEntries = entries.ToDictionary(one => one.Name, StringComparer.Ordinal);
+        if (previousProfile != OpenProfile)
+        {
+            OnPropertyChanged(nameof(OpenProfile));
+            OnPropertyChanged(nameof(CanSelectOpenConfig));
+            OnPropertyChanged(nameof(ShowConnectOpenConfig));
+        }
         // Reconcile in place (match by name) rather than Clear()+Add(): rebuilding the collection on
         // every snapshot push would regenerate every row's controls, flickering the list each tick even
         // though usually only the status field moves during a connect. Update the existing rows instead.
@@ -811,6 +832,7 @@ internal partial class ConfigViewModel : ViewModelBase
             }
 
             // Состояние подключения ставит ConnectionViewModel: круг карточки идёт за кнопкой в шапке.
+            existing.IsXray = entry.IsXray;
             existing.Endpoint = entry.Endpoint;
             existing.GeoSplit = entry.GeoSplit;
             existing.Rules = entry.Rules;
@@ -1190,6 +1212,10 @@ internal partial class ConfigViewModel : ViewModelBase
             if (OpenConfigSubscription?.Name == item.Name)
             {
                 RefreshVpnPriorities(force: true);
+                if (ack is { Ok: true } && ConfigExport is { CanExportConf: false, IsDirty: false } export)
+                {
+                    await export.LoadAsync();
+                }
             }
             await LoadSubscriptionsAsync();
         }
@@ -1271,6 +1297,8 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnOpenConfigChanged(string? value)
     {
+        OnPropertyChanged(nameof(OpenProfile));
+        OnPropertyChanged(nameof(CanSelectOpenConfig));
         RefreshVpnPriorities();
         NotifyConfigurationUpdate();
         ConfigurationUpdateError = string.Empty;
@@ -1305,7 +1333,10 @@ internal partial class ConfigViewModel : ViewModelBase
         ConfigTransport.ServerListsOnly = item?.ServerListsOnly ?? false;
         ConfigTransport.ServerOurs = item?.ServerOurs ?? false;
         SeedProxyChoice(ConfigTransport);
-        ConfigTransport.StartSelectedProxyChecks();
+        if (OpenProfile.SupportsTransportProxy)
+        {
+            ConfigTransport.StartSelectedProxyChecks();
+        }
         RefreshEditBar();
     }
 
@@ -1337,6 +1368,15 @@ internal partial class ConfigViewModel : ViewModelBase
     private void SeedProxyChoice(ConfigTransportViewModel transport)
     {
         _transportEntries.TryGetValue(transport.ConfigName, out var entry);
+        if (entry is not null)
+        {
+            transport.ApplyProfile(entry);
+            if (entry.IsXray)
+            {
+                return;
+            }
+        }
+
         transport.ApplyServicesPort(entry?.ServicesPort ?? 0, entry?.DefaultServicesPort ?? 0);
         transport.ApplyProxyCatalog(_transportProxies, entry?.TransportProxy, entry?.TransportProxyChosen ?? false, entry?.TransportProxyEnabled ?? true, entry?.TransportProxyAutomatic ?? false);
         transport.ApplyProxyPlan(entry?.TransportProxyPlan);
@@ -1448,9 +1488,19 @@ internal partial class ConfigViewModel : ViewModelBase
         OnPropertyChanged(nameof(SectionIsSubscription));
         OnPropertyChanged(nameof(SectionSubscriptionInsecure));
         OnPropertyChanged(nameof(ShowSectionTransport));
+        value ??= string.Empty;
+        DraftDetails = XrayDetails.Read(value);
+        var trimmed = value.Trim();
+        var isXray = XrayLinkCodec.IsLink(trimmed);
+        SectionTransport?.SetXray(isXray);
         if (VpnLinkCodec.TryDecode(value) is { } imported)
         {
             SeedSectionNameFromConfig(imported);
+            if (isXray)
+            {
+                return;
+            }
+
             SectionTransport?.SeedEndpoint(VpnLinkCodec.HostName(imported.ConfText) ?? string.Empty, WsEndpoint.FrontOf(imported.ConfText));
             SectionTransport?.SeedProxyTarget(imported.ConfText);
             return;
@@ -1487,7 +1537,10 @@ internal partial class ConfigViewModel : ViewModelBase
             var existing = options.Skip(head).FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.Ordinal));
             if (existing is null)
             {
-                options.Insert(Math.Min(slot, options.Count), new ConfigChoice(name));
+                var isXray = _transportEntries.TryGetValue(name, out var entry) && entry.IsXray;
+                var choice = new ConfigChoice(name) { IsXray = isXray };
+                var insertAt = Math.Min(slot, options.Count);
+                options.Insert(insertAt, choice);
                 continue;
             }
 
@@ -2059,10 +2112,11 @@ internal partial class ConfigViewModel : ViewModelBase
         }
 
         var url = SectionConfigText.Trim();
-        var name = !SectionConfigNameIsDefault ? SectionConfigName.Trim() : SubscriptionCodec.AddressName(url);
+        var entered = SectionConfigName.Trim();
 
         // Имя, введённое поверх взятого из адреса, получает и конфигурация, если подписка принесёт одну.
-        var typed = !SectionConfigNameIsDefault && !string.Equals(name, _sectionAddressName, StringComparison.Ordinal);
+        var typed = !SectionConfigNameIsDefault && !string.Equals(entered, _sectionAddressName, StringComparison.Ordinal);
+        var name = typed ? entered : SuggestedSubscriptionName(url);
         _sectionConfigSaving = true;
         IsLoadingSubscription = true;
         SectionConfigStatus = string.Empty;
@@ -2093,17 +2147,25 @@ internal partial class ConfigViewModel : ViewModelBase
     // Имя подписки, пока в поле стоит дефолт: хост её адреса.
     private void SeedSectionNameFromAddress(string url)
     {
-        if (!SectionConfigNameIsDefault)
+        if (!SectionConfigNameIsDefault && !string.Equals(SectionConfigName, _sectionAddressName, StringComparison.Ordinal))
         {
             return;
         }
 
-        var host = SubscriptionCodec.AddressName(url);
-        if (host.Length > 0)
+        var suggested = SuggestedSubscriptionName(url);
+        if (suggested.Length > 0)
         {
-            _sectionAddressName = UniqueName.ResolveParen(host, _subscriptionNames);
-            SectionConfigName = _sectionAddressName;
+            _sectionAddressName = suggested;
+            SectionConfigName = suggested;
         }
+    }
+
+    private string SuggestedSubscriptionName(string url)
+    {
+        var host = SubscriptionCodec.AddressName(url);
+        var bound = _transportEntries.Values.Select(entry => entry.Subscription);
+        var taken = _subscriptionNames.Concat(bound);
+        return UniqueName.ResolveParen(host, taken);
     }
 
     private string UniqueConfigName()

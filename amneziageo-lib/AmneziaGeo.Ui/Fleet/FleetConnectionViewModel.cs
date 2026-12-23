@@ -90,7 +90,7 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     protected override bool CanDialConfig(ConfigItemViewModel? item)
     {
         // Кнопка карточки в режиме ждёт только агента: серверы поднимаются и падают порознь.
-        return MultiServer ? item is not null && IsConnected : base.CanDialConfig(item);
+        return MultiServer ? item?.Profile.CanConnect == true && IsConnected : base.CanDialConfig(item);
     }
 
     /// <inheritdoc/>
@@ -164,6 +164,11 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     /// </summary>
     internal async Task DialAsync(ConfigItemViewModel item, bool raise)
     {
+        if (raise && !item.Profile.CanConnect)
+        {
+            return;
+        }
+
         var going = raise ? ConnectionStatus.Connecting : ConnectionStatus.Disconnecting;
         var back = raise ? ConnectionStatus.Disconnected : ConnectionStatus.Connected;
         var card = item as FleetConfigItemViewModel;
@@ -210,6 +215,11 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     /// <inheritdoc/>
     protected override async Task MoveTunnelAsync(ConfigItemViewModel row)
     {
+        if (!row.Profile.CanConnect)
+        {
+            return;
+        }
+
         if (!MultiServer)
         {
             await base.MoveTunnelAsync(row);

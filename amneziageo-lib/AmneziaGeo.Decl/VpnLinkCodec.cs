@@ -246,6 +246,11 @@ public static class VpnLinkCodec
         }
 
         var text = input.Trim();
+        if (XrayLinkCodec.IsLink(text))
+        {
+            return XrayLinkCodec.Decode(text);
+        }
+
         if (LooksLikeConf(text))
         {
             return new Imported(text, Remark(text));
@@ -520,6 +525,11 @@ public static class VpnLinkCodec
 
     private static (string Host, int Port) ParseEndpoint(string conf)
     {
+        if (XrayLinkCodec.TryRead(conf, out var uri))
+        {
+            return (uri.Host, uri.Port);
+        }
+
         foreach (var raw in conf.Split('\n'))
         {
             var line = raw.Trim();

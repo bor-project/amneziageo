@@ -86,7 +86,7 @@ internal sealed partial class ConfigRunner
         var evidence = default(WindowsProtectionEvents.Block);
         if (signal is not null)
         {
-            if (signal.Issue != ProtectionIssue.GatewayOverload)
+            if (signal.Issue is not (ProtectionIssue.GatewayOverload or ProtectionIssue.GatewayLoop))
             {
                 var path = WindowsProtection.Executable(signal.Component);
                 var operation = WindowsProtection.Operation(signal);
@@ -104,6 +104,12 @@ internal sealed partial class ConfigRunner
 
         if (warning is not null && signal is not null)
         {
+            if (warning.Issue == ProtectionIssue.GatewayLoop)
+            {
+                logger.LogWarning("Traffic from live gateway sockets repeatedly returned to the gateway");
+                return;
+            }
+
             var source = warning.Product ?? "unknown";
             var operation = WindowsProtection.Operation(signal);
             var reason = evidence is not null ? "block event" : signal.Issue switch

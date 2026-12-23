@@ -11,24 +11,48 @@ namespace AmneziaGeo.Windows.App;
 /// reached on the physical adapter, so a session never comes back into the gateway; anything else is opened as any
 /// other socket of this machine and the routing table carries it.
 /// </summary>
-internal sealed class NamedProxyOutbound(
-    DnsProxy names,
-    SubstitutedAddresses substituted,
-    Func<uint?> tunnelInterface,
-    Func<uint> physicalInterface,
-    ILogger logger) : IProxyOutbound
+internal sealed class NamedProxyOutbound : IProxyOutbound
 {
     private const int ConnectTimeoutMs = 8000;
+    private readonly DnsProxy _names;
+    private readonly SubstitutedAddresses _substituted;
+    private readonly Func<uint?> _tunnelInterface;
+    private readonly Func<uint> _physicalInterface;
+    private readonly ILogger _logger;
+    private readonly GatewayLoopGuard? _guard;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public NamedProxyOutbound(
+        DnsProxy names,
+        SubstitutedAddresses substituted,
+        Func<uint?> tunnelInterface,
+        Func<uint> physicalInterface,
+        ILogger logger,
+        GatewayLoopGuard? guard = null)
+    {
+        _names = names;
+        _substituted = substituted;
+        _tunnelInterface = tunnelInterface;
+        _physicalInterface = physicalInterface;
+        _logger = logger;
+        _guard = guard;
+    }
 
     /// <inheritdoc/>
-    public async Task<(IProxyLink? Link, ProxyOutcome Outcome)> ConnectAsync(string host, int port, CancellationToken ct)
+    public async Task<(IProxyLink? Link, ProxyOutcome Outcome)> ConnectAsync(
+        string host,
+        int port,
+        CancellationToken ct)
     {
         if (IPAddress.TryParse(host, out var literal))
         {
-            return await OpenAsync([literal], port, null, ct).ConfigureAwait(false);
+            var single = new[] { literal };
+            return await OpenAsync(single, port, null, ct).ConfigureAwait(false);
         }
 
-        var verdict = names.NameVerdict(host);
+        var verdict = _names.NameVerdict(host);
         if (verdict == RouteVerdict.Block)
         {
             return (null, ProxyOutcome.Blocked);
@@ -36,40 +60,64 @@ internal sealed class NamedProxyOutbound(
 
         if (verdict == RouteVerdict.Proxy)
         {
-            var carried = await names.TunnelAddressesAsync(host).ConfigureAwait(false);
-            return await OpenAsync(carried, port, tunnelInterface(), ct).ConfigureAwait(false);
+            var carried = await _names.TunnelAddressesAsync(host).ConfigureAwait(false);
+            var tunnel = _tunnelInterface();
+            return await OpenAsync(carried, port, tunnel, ct).ConfigureAwait(false);
         }
 
-        return await OpenAsync(await ResolveAsync(host, ct).ConfigureAwait(false), port, null, ct).ConfigureAwait(false);
+        var resolved = await ResolveAsync(host, ct).ConfigureAwait(false);
+        return await OpenAsync(resolved, port, null, ct).ConfigureAwait(false);
     }
 
-    // Opens the first address that answers, on the interface given or, without one, where the routing table sends it.
-    private async Task<(IProxyLink? Link, ProxyOutcome Outcome)> OpenAsync(IReadOnlyList<IPAddress> addresses, int port, uint? pinned, CancellationToken ct)
+    private async Task<(IProxyLink? Link, ProxyOutcome Outcome)> OpenAsync(
+        IReadOnlyList<IPAddress> addresses,
+        int port,
+        uint? pinned,
+        CancellationToken ct)
     {
+        var failure = ProxyOutcome.Failed;
         foreach (var address in addresses)
         {
-            var index = pinned ?? (substituted.Contains(address) ? physicalInterface() : 0);
+            var ipv4 = address.AddressFamily == AddressFamily.InterNetwork;
+            var index = ipv4 ? pinned ?? (_substituted.Contains(address) ? _physicalInterface() : 0u) : 0u;
+            if (_guard?.CanOpen(address, index) == false)
+            {
+                failure = ProxyOutcome.Blocked;
+                continue;
+            }
+
+            var target = new IPEndPoint(address, port);
             var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            var registration = default(IDisposable);
             try
             {
-                if (index > 0 && address.AddressFamily == AddressFamily.InterNetwork)
+                if (index > 0)
                 {
                     UnicastInterface.Pin(socket, index);
                 }
 
+                if (_guard is not null && ipv4)
+                {
+                    var local = new IPEndPoint(IPAddress.Any, 0);
+                    socket.Bind(local);
+                    registration = _guard.Track(socket, target.Equals);
+                }
+
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(ConnectTimeoutMs);
-                await socket.ConnectAsync(new IPEndPoint(address, port), timeout.Token).ConfigureAwait(false);
-                return (new NamedProxyLink(socket), ProxyOutcome.Ok);
+                await socket.ConnectAsync(target, timeout.Token).ConfigureAwait(false);
+                var link = new NamedProxyLink(socket, registration);
+                return (link, ProxyOutcome.Ok);
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "the session to {Address}:{Port} did not open on interface {Index}", address, port, index);
+                registration?.Dispose();
                 socket.Dispose();
+                _logger.LogDebug(ex, "the session to {Address}:{Port} did not open on interface {Index}", address, port, index);
             }
         }
 
-        return (null, ProxyOutcome.Failed);
+        return (null, failure);
     }
 
     private async Task<IReadOnlyList<IPAddress>> ResolveAsync(string host, CancellationToken ct)
@@ -80,7 +128,7 @@ internal sealed class NamedProxyOutbound(
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "{Host} was not looked up, so the session to it did not open", host);
+            _logger.LogDebug(ex, "{Host} was not looked up, so the session to it did not open", host);
             return [];
         }
     }
@@ -88,10 +136,21 @@ internal sealed class NamedProxyOutbound(
     /// <summary>
     /// Socket the session runs on; the proxy counts what it carries on its own.
     /// </summary>
-    private sealed class NamedProxyLink(Socket socket) : IProxyLink
+    private sealed class NamedProxyLink : IProxyLink
     {
+        private readonly IDisposable? _registration;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public NamedProxyLink(Socket socket, IDisposable? registration)
+        {
+            Socket = socket;
+            _registration = registration;
+        }
+
         /// <inheritdoc/>
-        public Socket Socket { get; } = socket;
+        public Socket Socket { get; }
 
         /// <inheritdoc/>
         public void Count(int bytes)
@@ -101,6 +160,7 @@ internal sealed class NamedProxyOutbound(
         /// <inheritdoc/>
         public void Dispose()
         {
+            _registration?.Dispose();
             Socket.Dispose();
         }
     }

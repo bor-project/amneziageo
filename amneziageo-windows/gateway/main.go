@@ -96,13 +96,14 @@ func run(name, address, routes, except, dns, proxy string, mtu uint32, parent in
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 
+	guard := newHotspotGuard(named, options.Inet4Address[0], log)
 	stack, err := tun.NewStack("gvisor", tun.StackOptions{
 		Context:         ctx,
 		Tun:             device,
 		TunOptions:      options,
 		UDPTimeout:      udpTimeout,
 		ICMPTimeout:     icmpTimeout,
-		Handler:         &handler{proxy: proxy, named: named, log: log},
+		Handler:         &handler{proxy: proxy, named: named, log: log, guard: guard},
 		Logger:          log,
 		InterfaceFinder: finder,
 	})

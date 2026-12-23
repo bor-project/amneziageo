@@ -22,8 +22,11 @@ const (
 	addressName      = 0x03
 	addressIpV6      = 0x04
 	replyOk          = 0x00
+	replyDenied      = 0x02
 	greetTimeout     = 10 * time.Second
 )
+
+var errProxyDenied = fmt.Errorf("the local proxy refused with %d", replyDenied)
 
 // Opens the command given at the local proxy and answers with the connection and the address it bound. A source
 // is named ahead of the greeting where the proxy asked for it: the pair tells it which program the session
@@ -100,6 +103,9 @@ func greet(conn net.Conn, command byte, destination M.Socksaddr) (M.Socksaddr, e
 		return M.Socksaddr{}, err
 	}
 
+	if head[1] == replyDenied {
+		return M.Socksaddr{}, errProxyDenied
+	}
 	if head[1] != replyOk {
 		return M.Socksaddr{}, fmt.Errorf("the local proxy refused with %d", head[1])
 	}

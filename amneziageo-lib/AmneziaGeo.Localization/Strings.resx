@@ -2414,6 +2414,9 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Main_ProtectionGatewayOverload" xml:space="preserve">
     <value>The VPN gateway is overloaded. Your computer may slow down. Disconnect the VPN and contact support.</value>
   </data>
+  <data name="Main_ProtectionGatewayLoop" xml:space="preserve">
+    <value>A routing problem may prevent some sites from loading. Try repairing the network.</value>
+  </data>
   <data name="Main_ProtectionInterferenceSuspected" xml:space="preserve">
     <value>Another app may be disrupting the VPN. Some sites may be unavailable. Check your security software’s log.</value>
   </data>

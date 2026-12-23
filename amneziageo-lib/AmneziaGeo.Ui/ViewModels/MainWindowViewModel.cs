@@ -482,6 +482,21 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Nav = "settings";
     }
 
+    public void ShowNetworkRepair()
+    {
+        if (!Home.ShowNetworkRepairLink)
+        {
+            return;
+        }
+
+        if (!General.IsGeneralMain)
+        {
+            General.CloseBundleCommand.Execute(null);
+        }
+
+        RestoreView("settings/general");
+    }
+
     /// <summary>
     /// Opens the update source settings.
     /// </summary>

@@ -226,8 +226,8 @@
            <!-- Network repair: elevated one-shot that clears a leftover DNS redirect so the internet works
                 again after a failed connect or a removal stranded the resolver. Windows only. -->
            <!-- The button stands under the hint. -->
-           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="10"
-                 IsVisible="{Binding CanRepairNetwork}">
+           <Grid x:Name="NetworkRepairCard" ColumnDefinitions="*,Auto" ColumnSpacing="12"
+                 RowDefinitions="Auto,Auto" RowSpacing="10" IsVisible="{Binding CanRepairNetwork}">
              <StackPanel Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="2" Spacing="6" VerticalAlignment="Center">
                <TextBlock Text="{l:Tr General_NetworkRepairSection}" FontWeight="SemiBold" FontSize="15" />
                <TextBlock Classes="muted" FontSize="12.5" TextWrapping="Wrap" Text="{l:Tr General_NetworkRepairHint}" />

@@ -21,7 +21,8 @@ internal sealed class HotspotGateway : IDisposable
 {
     private const string AdapterName = "AmneziaGeo Gateway";
     // Address the adapter answers on.
-    private const string AdapterAddress = "172.31.72.1/24";
+    private const string AdapterHost = "172.31.72.1";
+    private const string AdapterAddress = AdapterHost + "/24";
     // Hop the adapter answers for, and the one its routes go through.
     private const string AdapterHop = "172.31.72.2";
     // Metric of the default route on the gateway. Every other way out of this machine is a better one, so nothing
@@ -44,6 +45,7 @@ internal sealed class HotspotGateway : IDisposable
     private readonly ILogger<HotspotGateway> _logger;
     private readonly SubstitutedAddresses? _substituted;
     private readonly GatewayPressure _pressure;
+    private readonly GatewayLoopGuard? _guard;
     private readonly HotspotNames _names = new();
     private HotspotProxy? _relay;
     private Process? _process;
@@ -69,7 +71,8 @@ internal sealed class HotspotGateway : IDisposable
         Action<IPAddress> note,
         ILogger<HotspotGateway> logger,
         SubstitutedAddresses? substituted = null,
-        Action<ProtectionIssue, int>? report = null)
+        Action<ProtectionIssue, int>? report = null,
+        GatewayLoopGuard? guard = null)
     {
         _tunnel = tunnel;
         _proxy = proxy;
@@ -81,6 +84,14 @@ internal sealed class HotspotGateway : IDisposable
         _logger = logger;
         _substituted = substituted;
         _pressure = new GatewayPressure(logger, report);
+        _guard = guard;
+    }
+
+    internal static GatewayLoopGuard CreateGuard(ILogger logger)
+    {
+        var adapter = IPAddress.Parse(AdapterHost);
+        var hop = IPAddress.Parse(AdapterHop);
+        return new GatewayLoopGuard(adapter, hop, logger);
     }
 
     /// <summary>
@@ -143,7 +154,10 @@ internal sealed class HotspotGateway : IDisposable
 
             // The leak protection lets the gateway's adapter through by index, and the index moves with every
             // raise of the gateway, so the permit follows every pass.
-            _firewall.PermitGateway(_process is null ? null : _routes.FindInterfaceIndex(AdapterName));
+            var index = _process is null ? null : _routes.FindInterfaceIndex(AdapterName);
+            var active = index ?? 0u;
+            _guard?.SetInterface(active);
+            _firewall.PermitGateway(index);
 
             if (_process is null)
             {
@@ -207,7 +221,9 @@ internal sealed class HotspotGateway : IDisposable
             var processorMs = process.TotalProcessorTime.TotalMilliseconds;
             var flows = _relay?.UdpFlows ?? 0;
             var denied = _relay?.TakeSendDenial() ?? false;
-            _pressure.Sample(Environment.TickCount64, processorMs, flows, denied);
+            var loop = _guard?.HasRecurringReturns() == true;
+            var now = Environment.TickCount64;
+            _pressure.Sample(now, processorMs, flows, denied, loop);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -230,7 +246,7 @@ internal sealed class HotspotGateway : IDisposable
             return;
         }
 
-        var relay = new HotspotProxy(_names, _outbound, _logger, _note, _substituted);
+        var relay = new HotspotProxy(_names, _outbound, _logger, _note, _substituted, _guard);
         if (!relay.Start())
         {
             relay.Dispose();
@@ -397,6 +413,7 @@ internal sealed class HotspotGateway : IDisposable
 
         _relay?.Dispose();
         _relay = null;
+        _guard?.Reset();
         _names.Clear();
         if (_served is not null)
         {
@@ -416,6 +433,11 @@ internal sealed class HotspotGateway : IDisposable
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
+            if (_guard is not null)
+            {
+                info.Environment["AMNEZIAGEO_HOTSPOT_GUARD"] = "1";
+            }
+
             info.ArgumentList.Add("--name");
             info.ArgumentList.Add(AdapterName);
             info.ArgumentList.Add("--address");
@@ -456,7 +478,7 @@ internal sealed class HotspotGateway : IDisposable
             return;
         }
 
-        if (warn)
+        if (warn || line.StartsWith("warn gateway udp growth limited ", StringComparison.Ordinal))
         {
             _logger.LogWarning("gateway: {Line}", line);
             return;

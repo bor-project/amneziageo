@@ -72,7 +72,8 @@ internal sealed class GatewayPressure
         long now,
         double processorMs,
         int udpFlows,
-        bool sendDenied = false)
+        bool sendDenied = false,
+        bool recurringReturns = false)
     {
         _earlyExits = 0;
         _sampled = true;
@@ -91,7 +92,11 @@ internal sealed class GatewayPressure
         var busy = corePercent >= MinimumCorePercent && udpFlows >= MinimumFlows;
         _hot = busy ? _hot + 1 : 0;
         _cool = busy ? 0 : _cool + 1;
-        if (_hot >= HotIntervals && _issue != ProtectionIssue.GatewayOverload)
+        if (recurringReturns)
+        {
+            Change(ProtectionIssue.GatewayLoop);
+        }
+        else if (_hot >= HotIntervals && _issue != ProtectionIssue.GatewayOverload)
         {
             _logger.LogError("Gateway load reached {CorePercent:F0}% of one logical CPU with {UdpFlows} UDP flows across all associations", corePercent, udpFlows);
             Change(ProtectionIssue.GatewayOverload);

@@ -991,13 +991,16 @@ internal sealed partial class TunnelRunner(
         var substituted = new SubstitutedAddresses();
         if (proxy is not null && duties.CarriesDefault)
         {
+            var gatewayLogger = loggerFactory.CreateLogger<HotspotGateway>();
+            var guard = HotspotGateway.CreateGuard(gatewayLogger);
+            var outboundLogger = loggerFactory.CreateLogger<NamedProxyOutbound>();
             var outbound = new NamedProxyOutbound(proxy, substituted, TunnelInterface,
                 () => routingProbe is null ? 0u : routes.EndpointHop(routingProbe).InterfaceIndex,
-                loggerFactory.CreateLogger<NamedProxyOutbound>());
+                outboundLogger, guard);
             substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
-            var gatewayLogger = loggerFactory.CreateLogger<HotspotGateway>();
-            var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note, gatewayLogger, substituted, _protection.Gateway);
+            var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note,
+                gatewayLogger, substituted, _protection.Gateway, guard);
             sessionCts.Token.Register(gateway.Dispose);
             _ = Task.Run(() => gateway.RunAsync(sessionCts.Token));
         }

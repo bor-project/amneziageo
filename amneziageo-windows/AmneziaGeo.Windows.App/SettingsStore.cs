@@ -7,13 +7,27 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class SettingsStore(IStateStore store)
 {
-    /// <summary>
-    /// Reads the current automatic subscription refresh setting.
-    /// </summary>
-    public async Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct)
+    private static readonly AppSettings Defaults = new();
+
+    public Task<bool> MultiServerAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.MultiServer, Defaults.MultiServer, ct);
+
+    public Task<bool> ProxyEnabledAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.ProxyEnabled, Defaults.ProxyEnabled, ct);
+
+    public async Task<bool> HotspotEnabledAsync(CancellationToken ct)
     {
-        var value = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, ct).ConfigureAwait(false);
-        return value is not null && TryParseBool(value, out var enabled) ? enabled : new AppSettings().SubscriptionAutoRefresh;
+        var mode = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.ShareMode, ct).ConfigureAwait(false);
+        return AmneziaGeo.Ipc.ShareModes.CarriesWifi(mode);
+    }
+
+    public Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, Defaults.SubscriptionAutoRefresh, ct);
+
+    private async Task<bool> ReadFlagAsync(string key, bool fallback, CancellationToken ct)
+    {
+        var value = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
+        return value is not null && TryParseBool(value, out var enabled) ? enabled : fallback;
     }
 
     /// <summary>
@@ -21,7 +35,7 @@ internal sealed class SettingsStore(IStateStore store)
     /// </summary>
     public async Task<AppSettings> LoadAsync(CancellationToken ct = default)
     {
-        var defaults = new AppSettings();
+        var defaults = Defaults;
         var values = await store.GetSettingsAsync(ct).ConfigureAwait(false);
         var channel = ReadChannel(values, defaults.UpdateChannel);
         var keptTest = ReadBool(values, TestUpdateFeed.AvailableSetting, false);

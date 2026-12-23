@@ -101,8 +101,7 @@ internal sealed class ModeSwitchService(
     {
         try
         {
-            var settings = await settingsStore.LoadAsync(ct);
-            return settings.MultiServer;
+            return await settingsStore.MultiServerAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

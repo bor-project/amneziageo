@@ -1261,22 +1261,15 @@ internal sealed partial class ConfigRunner(
 
         _unreadable = 0;
 
-        // Hand the keepalive view to the snapshot: the UI colours the connect control from it. Only a moved
-        // step is worth a push; the seconds in between change nothing on screen.
+        // The window samples current link metrics on its own cadence.
         var handshakeAge = status.HandshakeSec > 0
             ? HandshakeAge.Step(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - status.HandshakeSec)
             : -1;
-        if (control.SetHandshakeAge(handshakeAge))
-        {
-            control.SignalStatus();
-        }
+        control.SetHandshakeAge(handshakeAge);
 
         var reading = _meter.Sample(status.RxBytes, status.TxBytes, status.HandshakeSec, _loss?.Percent ?? LinkHealth.LossUnknown, _loss?.RttMs ?? -1, _loss?.Streak ?? 0, _loss?.Now);
         LogLink(member, reading);
-        if (control.SetLink(reading))
-        {
-            control.SignalStatus();
-        }
+        control.SetLink(reading);
 
         var moved = new LinkSample(
             status.TxBytes > _lastTxBytes,

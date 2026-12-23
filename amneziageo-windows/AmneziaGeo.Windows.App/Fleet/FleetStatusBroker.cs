@@ -63,8 +63,53 @@ internal sealed class FleetStatusBroker(
         sole,
         logger)
 {
+    protected override async Task<TrayStatus> DescribeTrayAsync(
+        TrayStatus tray,
+        BrokerScope scope,
+        IReadOnlyList<TunnelState> states,
+        CancellationToken ct)
+    {
+        if (!mode.MultiServer || !owner.IsOwnedBy(scope.UserRoot, scope.Sid))
+        {
+            return tray;
+        }
+
+        var names = await scope.ConfigRepo.ListAsync(ct).ConfigureAwait(false);
+        var described = fleet.Describe(names);
+        var selected = SelectedServer(tray.SelectedTarget, names, described);
+        var standing = selected.Length > 0 ? live.Of(selected) : null;
+        return tray with
+        {
+            SelectedTarget = selected,
+            BoundTarget = selected,
+            BoundStatus = SetStatus(states),
+            Active = fleet.Wanted.Count > 0,
+            ConnectFailed = standing?.ConnectFailed ?? false,
+            DisconnectFailed = standing?.DisconnectFailed ?? false,
+        };
+    }
+
+    internal static string SelectedServer(
+        string? selected,
+        IReadOnlyList<string> names,
+        FleetSnapshot described)
+    {
+        if (!string.IsNullOrEmpty(selected) && names.Contains(selected, StringComparer.Ordinal))
+        {
+            return selected;
+        }
+
+        return described.Primary.Length > 0
+            ? described.Primary
+            : described.Servers.Count > 0 ? described.Servers[0].Name : string.Empty;
+    }
+
     /// <inheritdoc/>
-    protected override StatusSnapshot Describe(StatusSnapshot snapshot, BrokerScope scope, IReadOnlyList<TunnelState> states)
+    protected override StatusSnapshot Describe(
+        StatusSnapshot snapshot,
+        BrokerScope scope,
+        IReadOnlyList<TunnelState> states,
+        AppSettings settings)
     {
         if (!mode.MultiServer)
         {
@@ -79,19 +124,11 @@ internal sealed class FleetStatusBroker(
 
         // The cards keep the order of the library: the priority the fallback walks is the place each server
         // holds in the set, and it rides the card rather than the arrangement.
-        var library = snapshot.Configs.ToDictionary(entry => entry.Name, StringComparer.Ordinal);
-        var described = DescribeRetries(fleet.Describe([.. snapshot.Configs.Select(entry => entry.Name)]), live);
+        var names = snapshot.Configs.Select(entry => entry.Name).ToList();
+        var current = fleet.Describe(names);
+        var described = DescribeRetries(current, live);
         var configs = snapshot.Configs.Select(entry => Card(entry, states)).ToList();
-        var selected = snapshot.SelectedTarget ?? string.Empty;
-
-        // Без выбора шапка не отвечала бы ни за один из поднятых туннелей: её ведёт основной, а до него -
-        // первый сервер набора.
-        if (selected.Length == 0 || !library.ContainsKey(selected))
-        {
-            selected = described.Primary.Length > 0
-                ? described.Primary
-                : described.Servers.Count > 0 ? described.Servers[0].Name : string.Empty;
-        }
+        var selected = SelectedServer(snapshot.SelectedTarget, names, described);
 
         var standing = selected.Length > 0 ? live.Of(selected) : null;
         var protection = standing?.ProtectionFor(selected);
@@ -122,7 +159,7 @@ internal sealed class FleetStatusBroker(
             RetryAttempt = retry?.RetryAttempt ?? 0,
             RetryPathIssue = retry?.RetryPathIssue ?? DialPathIssue.None,
             RetryPathTarget = retry is { RetryAttempt: > 0 } ? retry.Name : null,
-            Fleet = described,
+            Fleet = described with { Balance = settings.Balance() },
         };
     }
 

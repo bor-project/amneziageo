@@ -142,7 +142,7 @@ internal sealed class FleetHostedService(
 
         // Stand the boot cleanup down the moment a tunnel is asked for: its own reconcile then owns adapter state.
         reconciler.Reconcile(WantsATunnel);
-        _ = RetryBootReconcileAsync(stoppingToken);
+        _ = reconciler.RetryBootAsync(WantsATunnel, stoppingToken);
         _ = BalanceAsync(stoppingToken);
 
         await SeedSelectionAsync(stoppingToken);
@@ -641,18 +641,12 @@ internal sealed class FleetHostedService(
     {
         var stood = member.Control.Connected;
         var gaveUp = member.Control.ConnectFailed;
-        var protection = member.Control.ProtectionFor(member.Name);
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 await member.Control.WaitForStatusAsync(ct).ConfigureAwait(false);
-                var current = member.Control.ProtectionFor(member.Name);
-                if (protection != current)
-                {
-                    protection = current;
-                    selected.SignalStatus();
-                }
+                selected.SignalStatus();
 
                 if (member.Control.Connected == stood && member.Control.ConnectFailed == gaveUp)
                 {
@@ -727,10 +721,12 @@ internal sealed class FleetHostedService(
         {
             try
             {
-                // Read every look, so a number changed on the settings screen lands on the one that follows.
-                var settings = await settingsStore.LoadAsync(ct);
-                fleet.SetPolicy(new BalancePolicy(settings.BalanceIntervalSeconds, settings.BalanceStrikes, settings.BalanceMarginPercent));
-                await Task.Delay(TimeSpan.FromSeconds(settings.BalanceIntervalSeconds), ct);
+                await selected.WaitUntilRunningAsync(ct).ConfigureAwait(false);
+                var settings = await settingsStore.LoadAsync(ct).ConfigureAwait(false);
+                var policy = settings.Balance();
+                fleet.SetPolicy(policy);
+                var interval = TimeSpan.FromSeconds(policy.IntervalSeconds);
+                await Task.Delay(interval, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -739,6 +735,7 @@ internal sealed class FleetHostedService(
 
             if (fleet.Rebalance(live.RoundTrips()))
             {
+                selected.SignalStatus();
                 logger.LogInformation("the balancer holds '{Name}' from now on; the tunnels take the rules riding it over again", fleet.Best);
             }
 
@@ -749,29 +746,6 @@ internal sealed class FleetHostedService(
                 _fallen = fallen;
                 live.Stirred();
             }
-        }
-    }
-
-    // Retries the boot reconcile while nothing is asked for: each bring-up reconciles on its own.
-    private async Task RetryBootReconcileAsync(CancellationToken ct)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(6), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            if (WantsATunnel())
-            {
-                return;
-            }
-
-            reconciler.Reconcile(WantsATunnel);
         }
     }
 

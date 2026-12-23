@@ -9,18 +9,13 @@ using AmneziaGeo.Dal;
 namespace AmneziaGeo.Windows.Tray;
 
 /// <summary>
-/// The agent presence link: a background thread that keeps the status pipe attached (announcing UI presence so
-/// the tunnel stays up while the GUI is closed), maps each snapshot to a tray state, and can send a disconnect.
-/// Kept deliberately free of reflection JSON so the native image stays small: commands are literal strings and
-/// snapshots are read field-by-field with Utf8JsonReader. Protocol mirrors AmneziaGeo.Ipc (IpcContract / IpcJson).
+/// Receives connection and update status and sends tray commands.
 /// </summary>
 internal static class AgentLink
 {
     // IpcContract.PipeName.
     private const string PipeName = "AmneziaGeo.Agent";
 
-    // IpcContract.OpAttachUi / OpSetConnection / OpCheckUpdate, camelCase per IpcJson naming policy.
-    private const string AttachCommand = "{\"type\":\"command\",\"command\":{\"op\":\"attach-ui\",\"args\":[]}}";
     private const string ConnectCommand = "{\"type\":\"command\",\"command\":{\"op\":\"set-connection\",\"args\":[\"connect\"]}}";
     private const string DisconnectCommand = "{\"type\":\"command\",\"command\":{\"op\":\"set-connection\",\"args\":[\"disconnect\"]}}";
     private const string CheckUpdateCommand = "{\"type\":\"command\",\"command\":{\"op\":\"check-update\",\"args\":[]}}";
@@ -243,20 +238,44 @@ internal static class AgentLink
         return _utf8.GetString(buffer.WrittenSpan);
     }
 
+    private static NamedPipeClientStream Connect()
+    {
+        try
+        {
+            return Open(PipeName + ".Tray", 300);
+        }
+        catch (TimeoutException)
+        {
+            return Open(PipeName, 3000);
+        }
+
+        static NamedPipeClientStream Open(string name, int timeout)
+        {
+            var stream = new NamedPipeClientStream(
+                ".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
+            try
+            {
+                stream.Connect(timeout);
+                return stream;
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
+        }
+    }
+
     private static void Loop()
     {
         while (true)
         {
             try
             {
-                // Impersonation level: the agent resolves which user's library the connection speaks for from the client token.
-                using var pipe = new NamedPipeClientStream(
-                    ".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
-                pipe.Connect(3000);
+                using var pipe = Connect();
                 using var writer = new StreamWriter(pipe, _utf8) { AutoFlush = true };
                 using var reader = new StreamReader(pipe, _utf8);
                 _writer = writer;
-                Write(AttachCommand);
                 ClientLog.Attach(SendLog);
 
                 var prevUpdateAvail = false;
@@ -378,10 +397,17 @@ internal static class AgentLink
         var dnsFailureReason = default(string);
         var dnsConflictProcess = default(string);
 
-        var reader = new Utf8JsonReader(_utf8.GetBytes(json));
+        var bytes = _utf8.GetBytes(json);
+        var reader = new Utf8JsonReader(bytes);
         var prop = default(string);
         while (reader.Read())
         {
+            if (reader.CurrentDepth >= 2 && reader.TokenType is JsonTokenType.StartArray or JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+
             if (reader.TokenType == JsonTokenType.PropertyName)
             {
                 prop = reader.GetString();

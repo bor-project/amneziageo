@@ -7,12 +7,7 @@ using AmneziaGeo.Dal;
 namespace AmneziaGeo.Windows.Tray;
 
 /// <summary>
-/// The tray anchor entry point: a hidden owner window drives a Shell notify icon, a background link keeps the
-/// agent tunnel alive and feeds the icon its colour and tooltip, balloons announce the connect start,
-/// completion, and failure while the GUI is not in front. A left click (or the menu's Open) surfaces the
-/// main window on its home connect screen; the menu also connects, disconnects, or exits. A cold launch
-/// opens the window; the right-click menu is never auto-shown (#187). Launched with --connect (post-install
-/// auto-connect), it dials the selected configuration straight away and stays resident, no window (#188).
+/// Manages the tray icon, notifications and window activation.
 /// </summary>
 internal static unsafe class Program
 {
@@ -470,6 +465,7 @@ internal static unsafe class Program
         // reconnect. A 1->0 edge is a failed dial when it opened at disconnected, and when it opened at connected
         // it is a clean user disconnect (#13, "disconnecting" seen) or a dropped tunnel (#192, connect failure
         // latched).
+        var iconChanged = !_stateInitialized || state != _current || (state == 1 && disconnecting && !_transitionIsDisconnect);
         var justConnecting = _stateInitialized && state == 1 && _current == 0;
         var justConnected = _stateInitialized && state == 2 && _current != 2;
         var justDisconnecting = _stateInitialized && state == 1 && _current == 2 && disconnecting;
@@ -515,7 +511,10 @@ internal static unsafe class Program
             _disconnectFailedActive = false;
         }
 
-        AddOrModifyIcon(Native.NIM_MODIFY);
+        if (iconChanged)
+        {
+            AddOrModifyIcon(Native.NIM_MODIFY);
+        }
 
         // The post-update install balloon waited to learn the notifications flag; a synthetic disconnected state
         // carries no snapshot, so keep holding until a real one lands.
@@ -528,7 +527,9 @@ internal static unsafe class Program
         // A visible window already reflects the change, so surface a connection balloon only when no GUI window
         // is on screen (auto-connect with no window, tray menu, after the window has closed, or while it sits
         // minimized). Per the shared notification rules (#5), visibility, not foreground.
-        if (!linkDown && !NotificationGate.IsUiVisible())
+        var announce = justDisconnectFailed || justConnected || bootConnected || justConnecting
+            || justDisconnecting || justDisconnected || justFailed || justDropped;
+        if (!linkDown && announce && !NotificationGate.IsUiVisible())
         {
             // A stalled teardown warns first: its flag can coincide with a re-latch right after an agent-link
             // drop (state 1 from _current 0), so it must win over the connect edges (#14). Marked shown here so

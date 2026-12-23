@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"os"
@@ -26,6 +27,12 @@ type hotspotGuard struct {
 	pairs    map[udpPair]*udpGrowth
 	dropped  uint64
 	reported time.Time
+	counters guardCounters
+	changed  chan struct{}
+}
+
+type guardCounters struct {
+	hop, limit uint64
 }
 
 type udpPair struct {
@@ -61,15 +68,58 @@ func newHotspotGuard(named bool, adapter netip.Prefix, log *lines) *hotspotGuard
 	if named || os.Getenv("AMNEZIAGEO_HOTSPOT_GUARD") != "1" || !adapter.Addr().Is4() {
 		return nil
 	}
-	guard := &hotspotGuard{log: log, pairs: make(map[udpPair]*udpGrowth)}
+	guard := &hotspotGuard{
+		log:     log,
+		pairs:   make(map[udpPair]*udpGrowth),
+		changed: make(chan struct{}, 1),
+	}
 	if adapter.Bits() == 24 && adapter.Addr() == adapter.Masked().Addr().Next() {
 		guard.hop = adapter.Addr().Next()
 	}
 	return guard
 }
 
-func (g *hotspotGuard) isHop(destination M.Socksaddr) bool {
-	return g.hop.IsValid() && destination.Addr == g.hop
+func (g *hotspotGuard) dropHop(destination M.Socksaddr) bool {
+	if !g.hop.IsValid() || destination.Addr != g.hop {
+		return false
+	}
+	g.mu.Lock()
+	g.counters.hop++
+	g.notify()
+	g.mu.Unlock()
+	return true
+}
+
+func (g *hotspotGuard) notify() {
+	select {
+	case g.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (g *hotspotGuard) reportCounters(ctx context.Context, after func(time.Duration) <-chan time.Time) {
+	var previous guardCounters
+	g.log.Info("gateway counters hop=0 limit=0")
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-g.changed:
+		}
+		g.mu.Lock()
+		current := g.counters
+		g.mu.Unlock()
+		if current == previous {
+			continue
+		}
+		previous = current
+		g.log.Info(fmt.Sprintf("gateway counters hop=%d limit=%d", current.hop, current.limit))
+		select {
+		case <-ctx.Done():
+			return
+		case <-after(5 * time.Second):
+		}
+	}
 }
 
 // Counts unanswered UDP flows for one client and its first destination.
@@ -92,6 +142,8 @@ func (g *hotspotGuard) admit(source, destination M.Socksaddr, now time.Time) boo
 		g.mu.Unlock()
 		return true
 	}
+	g.counters.limit++
+	g.notify()
 	g.dropped++
 	if !g.reported.IsZero() && now.Sub(g.reported) < udpReportInterval {
 		g.mu.Unlock()

@@ -27,6 +27,8 @@ internal sealed class GatewayPressure
     private int _earlyExits;
     private bool _sampled;
 
+    internal ProtectionIssue Issue => _issue;
+
     /// <summary>
     /// ctor
     /// </summary>

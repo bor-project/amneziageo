@@ -28,6 +28,8 @@ internal sealed class AppGateway : IDisposable
     private readonly ILogger _logger;
     private bool _disposed;
 
+    internal int Pid => _process.Id;
+
     private AppGateway(Process process, LocalProxyServer server, ILogger logger)
     {
         _process = process;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net"
 	"net/netip"
@@ -343,5 +344,74 @@ func TestHotspotSuppressesOnlyGuardedTCPDenials(t *testing.T) {
 		if (out.Len() > 0) != test.logged {
 			t.Fatalf("unexpected log for %v: %q", test, out.String())
 		}
+	}
+}
+
+func TestHotspotReportsCumulativeGuardDrops(t *testing.T) {
+	var out bytes.Buffer
+	h := testGateway(t, "1", false, &out)
+	src := M.ParseSocksaddr("192.0.2.1:1234")
+	hop := M.ParseSocksaddr("172.31.72.2:53")
+	dst := M.ParseSocksaddr("203.0.113.1:53")
+	now := time.Unix(1, 0)
+	for range udpPendingThreshold {
+		if !h.guard.admit(src, dst, now) || h.packDatagram(src, dst, nil) == nil {
+			t.Fatal("ordinary UDP traffic rejected")
+		}
+	}
+	if len(h.guard.changed) != 0 {
+		t.Fatal("ordinary traffic triggered a drop report")
+	}
+
+	wait := make(chan time.Time, 1)
+	emitted := make(chan time.Duration, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.guard.reportCounters(ctx, func(delay time.Duration) <-chan time.Time {
+			emitted <- delay
+			return wait
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	checkReport := func(want string) {
+		t.Helper()
+		select {
+		case delay := <-emitted:
+			if delay != 5*time.Second {
+				t.Fatalf("unexpected report interval %v", delay)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no counter report")
+		}
+		if got := out.String(); got != want {
+			t.Fatalf("unexpected guard report %q", got)
+		}
+		out.Reset()
+	}
+	if _, err := h.PrepareConnection(N.NetworkTCP, src, hop, nil, 0); err != tun.ErrDrop {
+		t.Fatal("TCP hop request accepted")
+	}
+	checkReport("info gateway counters hop=0 limit=0\ninfo gateway counters hop=1 limit=0\n")
+	for range 500 {
+		if _, err := h.PrepareConnection(N.NetworkUDP, src, hop, nil, 0); err != tun.ErrDrop {
+			t.Fatal("UDP hop request accepted")
+		}
+		if h.packDatagram(src, hop, nil) != nil || h.guard.admit(src, dst, now) {
+			t.Fatal("guard drop was skipped")
+		}
+	}
+	if got := out.String(); got != "warn gateway udp growth limited pending=128 burst=64 window=1s dropped=1\n" {
+		t.Fatalf("unexpected output during cooldown %q", got)
+	}
+	out.Reset()
+	wait <- now
+	checkReport("info gateway counters hop=1001 limit=500\n")
+	if len(h.guard.changed) != 0 {
+		t.Fatal("duplicate counter report queued")
 	}
 }

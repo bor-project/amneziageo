@@ -13,6 +13,7 @@ namespace AmneziaGeo.Windows.App;
 internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
+    public const string OpGateway = "gateway";
     public const string OpProtection = "protection";
     public const string OpDnsListener = "dns-listener";
     public const string OpVpnPeer = "vpn-peer";
@@ -146,7 +147,7 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                if (op == OpKnownNames)
+                if (op is OpKnownNames or OpGateway)
                 {
                     using var service = WindowsIdentity.GetCurrent();
                     var allowed = false;
@@ -244,6 +245,14 @@ internal static class RuntimeSnapshotPipe
         return ReadAsync<Fleet.KnownNames>(tunnel, OpKnownNames, logger, ct);
     }
 
+    internal static Task<GatewaySession?> ReadGatewayAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        return ReadAsync<GatewaySession>(tunnel, OpGateway, logger, ct);
+    }
+
     private static async Task<T?> ReadAsync<T>(string tunnel, string operation, ILogger logger, CancellationToken ct) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -252,7 +261,7 @@ internal static class RuntimeSnapshotPipe
         {
             var path = Name(tunnel);
             var options = PipeOptions.Asynchronous;
-            if (operation == OpKnownNames)
+            if (operation is OpKnownNames or OpGateway)
             {
                 options |= PipeOptions.CurrentUserOnly;
             }

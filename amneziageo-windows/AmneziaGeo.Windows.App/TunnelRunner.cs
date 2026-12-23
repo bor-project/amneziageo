@@ -763,8 +763,18 @@ internal sealed partial class TunnelRunner(
             }
         }
 
+        var hotspot = default(HotspotGateway);
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
+            if (op == RuntimeSnapshotPipe.OpGateway)
+            {
+                var snapshot = Volatile.Read(ref hotspot)?.Snapshot();
+                var appPid = _appGateway?.Pid;
+                var status = new GatewaySession(Environment.ProcessId, appPid, snapshot);
+                var reply = System.Text.Json.JsonSerializer.Serialize(status);
+                return Task.FromResult(reply);
+            }
+
             if (op == RuntimeSnapshotPipe.OpKnownNames)
             {
                 var source = session.Tracker;
@@ -1000,7 +1010,8 @@ internal sealed partial class TunnelRunner(
             substituted.Added += Admit;
             proxy.SetSubstituted(substituted);
             var gateway = new HotspotGateway(name, proxy, routes, firewall, outbound, effectiveMtu, routing.Note,
-                gatewayLogger, substituted, _protection.Gateway, guard);
+                gatewayLogger, store, substituted, _protection.Gateway, guard);
+            Volatile.Write(ref hotspot, gateway);
             sessionCts.Token.Register(gateway.Dispose);
             _ = Task.Run(() => gateway.RunAsync(sessionCts.Token));
         }
@@ -1250,6 +1261,11 @@ internal sealed partial class TunnelRunner(
                 _blockAppMatcher = null;
                 _processImages = null;
             }).ConfigureAwait(false);
+            if (hotspot is not null)
+            {
+                await cleanup.RunAsync("the gateway diagnostics", hotspot.PendingCapture).ConfigureAwait(false);
+            }
+
             if (tracker is not null)
             {
                 await cleanup.RunAsync("the saved domain addresses", tracker.PendingWrites).ConfigureAwait(false);

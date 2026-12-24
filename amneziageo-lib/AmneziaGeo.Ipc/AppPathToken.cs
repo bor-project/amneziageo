@@ -82,6 +82,15 @@ public static class AppPathToken
         return [Environment.ExpandEnvironmentVariables(path)];
     }
 
+    /// <summary>
+    /// Whether a path expands once per user profile.
+    /// </summary>
+    public static bool UsesUserProfiles(string token)
+    {
+        var path = token.Trim().Trim('"');
+        return _userFolders.Any(folder => path.StartsWith(folder.Variable, StringComparison.OrdinalIgnoreCase));
+    }
+
     // Tokens standing for a folder of one user, and where that folder sits inside a profile.
     private static readonly (string Variable, string Tail)[] _userFolders =
     [

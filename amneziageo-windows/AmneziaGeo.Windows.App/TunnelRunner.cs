@@ -878,7 +878,11 @@ internal sealed partial class TunnelRunner(
             passDns = new AppDnsTracker(directMatcher, loggerFactory.CreateLogger<AppDnsTracker>(), WatchSession.Name(WatchSession.Names + "-direct", duties.CarriesDefault, TunnelDevice.NameOf(name)), past: true);
         }
 
-        _blockAppMatcher = new AppMatcher(ApplicationRules(activeList, RouteRole.Block), loggerFactory.CreateLogger<AppMatcher>(), _processImages);
+        var blockRules = ApplicationRules(activeList, RouteRole.Block);
+        var blockLogger = loggerFactory.CreateLogger<AppMatcher>();
+        var blockMatcher = new AppMatcher(blockRules, blockLogger, _processImages);
+        using var applicationBlocks = new ApplicationBlockRefresh(blockMatcher, firewall.BlockApplications, logger);
+        _applicationBlocks = applicationBlocks;
 
         // Sessions of the named applications are taken onto an adapter of their own, where each is decided knowing
         // which program opened it. A routing table names no program, so this is the only place the rule can hold
@@ -1210,12 +1214,8 @@ internal sealed partial class TunnelRunner(
                 throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The IPv6 endpoint has no route beside the tunnel.");
             }
 
-            if (!firewall.BlockApplications(_blockAppMatcher.FilterTargets()))
-            {
-                throw new InvalidOperationException("Application blocking rules could not be applied");
-            }
-
-            blockRefresh = RefreshApplicationBlocksAsync(_blockAppMatcher, sessionCts.Token);
+            applicationBlocks.Install();
+            blockRefresh = applicationBlocks.RunAsync(sessionCts.Token);
             carrier = await StartCarrierAsync(name, selectedProxy, front, wsServerIp, legacyCarrier, config, original, sessionCts.Token).ConfigureAwait(false);
             _protection.StartingCarrier = false;
             var wsTransport = carrier?.Legacy;
@@ -1287,7 +1287,7 @@ internal sealed partial class TunnelRunner(
                 _appGateway = null;
                 _appMatcher = null;
                 _directAppMatcher = null;
-                _blockAppMatcher = null;
+                _applicationBlocks = null;
                 _processImages = null;
             }).ConfigureAwait(false);
             if (hotspot is not null)
@@ -2261,7 +2261,7 @@ internal sealed partial class TunnelRunner(
     // The matcher the running session routes applications by, so an edited rule reaches it without a reconnect.
     private AppMatcher? _appMatcher;
     private AppMatcher? _directAppMatcher;
-    private AppMatcher? _blockAppMatcher;
+    private ApplicationBlockRefresh? _applicationBlocks;
 
     // The ranges that stay open on the tunnel adapter to the programs the list keeps direct: the ones the
     // connection itself holds there, and those with what the rules send through the tunnel.
@@ -2501,42 +2501,21 @@ internal sealed partial class TunnelRunner(
         var blockRules = ApplicationRules(list, RouteRole.Block);
         var tunnel = _appMatcher?.Reload(proxyRules) == true;
         var direct = _directAppMatcher?.Reload(directRules) == true;
-        var block = _blockAppMatcher?.Reload(blockRules) == true;
         if (tunnel || direct)
         {
             session.Proxy?.RefreshApplications(tunnel, direct);
         }
-        else if (!block)
+
+        var block = _applicationBlocks?.Reload(blockRules) == true;
+        if (!tunnel && !direct && !block)
         {
             return false;
-        }
-
-        if (_blockAppMatcher is { } blocked && !firewall.BlockApplications(blocked.FilterTargets()))
-        {
-            throw new InvalidOperationException("Application blocking rules could not be applied");
         }
 
         routing.ReleaseApplicationClaims();
         dns.FlushCache();
         logger.LogInformation("{Tunnel}: application rules are in force without reconnecting", tunnelName);
         return true;
-    }
-
-    private async Task RefreshApplicationBlocksAsync(AppMatcher matcher, CancellationToken ct)
-    {
-        try
-        {
-            while (true)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
-                firewall.BlockApplications(matcher.FilterTargets());
-            }
-        }
-        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
-        {
-            logger.LogDebug(ex, "application block refresh ended");
-        }
     }
 
     // The bring-up facts the standing ranges are worked out from: the mode, the configuration's own networks, the

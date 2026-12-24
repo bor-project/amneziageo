@@ -1987,6 +1987,10 @@ internal sealed partial class TunnelRunner(
             {
                 encrypted = await TakeNamesOverHttpsAsync(doh, proxy, name, redirectServers, redirected, ct).ConfigureAwait(false);
                 redirected = encrypted;
+                if (encrypted)
+                {
+                    await Task.Delay(DnsWatchInterval, ct).ConfigureAwait(false);
+                }
             }
 
             while (true)

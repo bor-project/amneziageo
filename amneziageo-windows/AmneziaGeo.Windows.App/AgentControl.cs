@@ -29,6 +29,7 @@ internal sealed class AgentControl
     private volatile LinkReading _link = LinkReading.Empty;
     private volatile LinkLossProbe? _probe;
     private volatile bool _awaitingRetry;
+    private bool _waitingForNetwork;
     private volatile DnsFailure? _dnsFailure;
     private ProtectionWarning? _protection;
     private volatile bool _wakePending;
@@ -469,12 +470,13 @@ internal sealed class AgentControl
     /// <summary>
     /// Opens a retry backoff and returns the token that ends the wait early.
     /// </summary>
-    public CancellationToken BeginRetryWait()
+    public CancellationToken BeginRetryWait(bool waitingForNetwork = false)
     {
         lock (_gate)
         {
             _wake = new CancellationTokenSource();
             _awaitingRetry = true;
+            _waitingForNetwork = waitingForNetwork;
             if (_wakePending)
             {
                 _wakePending = false;
@@ -490,7 +492,11 @@ internal sealed class AgentControl
     /// </summary>
     public void EndRetryWait()
     {
-        _awaitingRetry = false;
+        lock (_gate)
+        {
+            _awaitingRetry = false;
+            _waitingForNetwork = false;
+        }
     }
 
     /// <summary>
@@ -503,13 +509,17 @@ internal sealed class AgentControl
         wake?.Cancel();
     }
 
-    // Returns the open backoff, or null after latching the change for the next one - a network that recovers
-    // mid-attempt must still shorten the backoff that follows the failure.
-    private CancellationTokenSource? TakeWake()
+    internal void WakeNetworkWait()
+    {
+        var wake = TakeWake(networkWaitOnly: true);
+        wake?.Cancel();
+    }
+
+    private CancellationTokenSource? TakeWake(bool networkWaitOnly = false)
     {
         lock (_gate)
         {
-            if (!_running)
+            if (!_running || (networkWaitOnly && (!_waitingForNetwork || !_awaitingRetry)))
             {
                 return null;
             }

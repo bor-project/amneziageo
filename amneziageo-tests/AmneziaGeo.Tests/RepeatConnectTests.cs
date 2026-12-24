@@ -33,6 +33,29 @@ public sealed class RepeatConnectTests
     }
 
     [Fact]
+    public void ASystemNetworkEventWakesOnlyAPathWait()
+    {
+        var control = Running("home");
+        var retry = control.BeginRetryWait();
+        var change = control.ChangeToken;
+        control.WakeNetworkWait();
+        Assert.False(retry.IsCancellationRequested);
+        control.EndRetryWait();
+
+        var path = control.BeginRetryWait(waitingForNetwork: true);
+        Assert.False(path.IsCancellationRequested);
+        control.WakeNetworkWait();
+        Assert.True(path.IsCancellationRequested);
+        Assert.False(change.IsCancellationRequested);
+        control.EndRetryWait();
+
+        control.WakeNetworkWait();
+        var next = control.BeginRetryWait(waitingForNetwork: true);
+        Assert.False(next.IsCancellationRequested);
+        control.EndRetryWait();
+    }
+
+    [Fact]
     public void TheRetryCount_StartsOver()
     {
         var control = Running("home");

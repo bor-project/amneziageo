@@ -43,8 +43,8 @@ internal sealed partial class ConfigRunner(
     private static readonly TimeSpan _proxyAttemptTime = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan _proxyCycleTime = TimeSpan.FromSeconds(70);
 
-    // How often the way to the server is looked for while there is none.
     private static readonly TimeSpan _networkLook = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _networkLookLimit = TimeSpan.FromSeconds(16);
 
     // Stop budget before the tunnel process is killed outright.
     private static readonly TimeSpan _stopTimeout = TimeSpan.FromSeconds(15);
@@ -599,38 +599,72 @@ internal sealed partial class ConfigRunner(
         }
     }
 
-    // Holds the dial while this machine has no way to the server beside the tunnels; a network change or the next
-    // look ends each wait.
-    private async Task<NetworkTarget?> WaitForNetworkAsync(string member, CancellationToken ct, bool automatic)
+    private async Task<NetworkTarget?> WaitForNetworkAsync(
+        string member,
+        CancellationToken ct,
+        bool automatic)
     {
-        var server = automatic ? new NetworkTarget(string.Empty, [], false) : await ServerAddressAsync(member, ct).ConfigureAwait(false);
-        if (OnNetwork(server))
+        var watch = default(Stopwatch);
+        var delay = _networkLook;
+        while (!ct.IsCancellationRequested)
         {
-            return server;
+            var wake = control.BeginRetryWait(waitingForNetwork: true);
+            try
+            {
+                var server = automatic ? new NetworkTarget(string.Empty, [], false) : await ServerAddressAsync(member, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
+                {
+                    return null;
+                }
+
+                if (OnNetwork(server))
+                {
+                    if (watch is not null)
+                    {
+                        var seconds = (int)watch.Elapsed.TotalSeconds;
+                        logger.LogInformation("{Member}: a way to the server is there after {Sec}s, so the tunnel is started", member, seconds);
+                    }
+
+                    return server;
+                }
+
+                if (watch is null)
+                {
+                    LogNetworkWait(member, server.Address);
+                    watch = Stopwatch.StartNew();
+                }
+
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, wake);
+                await DelayAsync(delay, linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                control.EndRetryWait();
+            }
+
+            if (wake.IsCancellationRequested)
+            {
+                delay = _networkLook;
+            }
+            else if (delay < _networkLookLimit)
+            {
+                delay *= 2;
+            }
         }
 
-        if (server.Address is null)
+        return null;
+    }
+
+    private void LogNetworkWait(string member, IPAddress? address)
+    {
+        if (address is null)
         {
             logger.LogInformation("{Member}: this machine is not on a network yet, so the tunnel is not started; it is dialled as soon as one is there", member);
         }
         else
         {
-            logger.LogInformation("{Member}: this machine has no way to the server {Server} yet, so the tunnel is not started; it is dialled as soon as there is one", member, server.Address);
+            logger.LogInformation("{Member}: this machine has no way to the server {Server} yet, so the tunnel is not started; it is dialled as soon as there is one", member, address);
         }
-
-        var watch = Stopwatch.StartNew();
-        while (!ct.IsCancellationRequested)
-        {
-            await WaitRetryAsync(_networkLook, ct).ConfigureAwait(false);
-            server = automatic ? new NetworkTarget(string.Empty, [], false) : await ServerAddressAsync(member, ct).ConfigureAwait(false);
-            if (OnNetwork(server))
-            {
-                logger.LogInformation("{Member}: a way to the server is there after {Sec}s, so the tunnel is started", member, (int)watch.Elapsed.TotalSeconds);
-                return server;
-            }
-        }
-
-        return null;
     }
 
     // Whether the server is reachable beside the tunnels; with its address unknown, whether this machine is on a

@@ -939,13 +939,14 @@ internal sealed partial class TunnelRunner(
         // An app that reaches bare addresses has no name to resolve, so each of them is learned by watching the app
         // fail once. Remembering them turns that into a one-off: they are routed at the next bring-up, and the
         // moment one of them reappears the rest go with it.
+        var appMemory = default(AppDestinationMemory);
         if (matcher is not null && tracker is not null)
         {
-            var appMemory = new AppDestinationMemory(store, tracker, name, apps, loggerFactory.CreateLogger<AppDestinationMemory>());
+            var memoryLogger = loggerFactory.CreateLogger<AppDestinationMemory>();
+            appMemory = new AppDestinationMemory(store, tracker, name, apps, memoryLogger);
             routing.AppDestination += appMemory.Note;
             tracker.SetAppDestinationSink(appMemory.Note);
             tracker.SetAppMemoryCheck(appMemory.Holds);
-            _ = Task.Run(() => appMemory.RunAsync(sessionCts.Token));
         }
 
         // The names the network of the machine answers leave by the routing table, over plain DNS, and follow it when
@@ -1201,8 +1202,14 @@ internal sealed partial class TunnelRunner(
 
         var carrier = default(TransportCarrier);
         var blockRefresh = Task.CompletedTask;
+        var appMemoryTask = Task.CompletedTask;
         try
         {
+            if (appMemory is not null)
+            {
+                appMemoryTask = Task.Run(() => appMemory.RunAsync(sessionCts.Token));
+            }
+
             if (hotspot is { } gateway)
             {
                 var token = sessionCts.Token;
@@ -1293,6 +1300,12 @@ internal sealed partial class TunnelRunner(
             if (hotspot is not null)
             {
                 await cleanup.RunAsync("the gateway", () => gatewayLoop).ConfigureAwait(false);
+            }
+
+            if (appMemory is not null)
+            {
+                routing!.AppDestination -= appMemory.Note;
+                await cleanup.RunAsync("the saved application addresses", () => appMemoryTask).ConfigureAwait(false);
             }
 
             if (tracker is not null)

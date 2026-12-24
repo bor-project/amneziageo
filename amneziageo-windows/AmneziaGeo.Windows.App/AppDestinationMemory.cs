@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using AmneziaGeo.Decl;
@@ -17,11 +18,10 @@ internal sealed class AppDestinationMemory
 {
     // Enough for every data centre of every app a user routes; the oldest leave first.
     private const int MaxAddresses = 256;
-    private const int TickMs = 1_000;
-    private const int PersistEveryTicks = 5;
-    private const int MaxArmAttempts = 60;
-    // Repeats the arm: a route released by a sweep or a filter rearm returns without waiting for a reconnect.
-    private const int RearmEveryTicks = 30;
+    private const int SaveDelayMs = 5_000;
+    private const int RetryDelayMs = 5_000;
+    private const int RearmDelayMs = 30_000;
+    private const long NoDeadline = long.MaxValue;
 
     private readonly IStateStore _store;
     private readonly DomainTracker _tracker;
@@ -29,17 +29,23 @@ internal sealed class AppDestinationMemory
     private readonly string _key;
     private readonly ILogger _logger;
     private readonly object _lock = new();
+    private readonly SemaphoreSlim _routeChanged = new(0, 1);
+    private readonly SemaphoreSlim _saveChanged = new(0, 1);
     // Insertion order, oldest first, so the cap drops what has not been seen for longest.
     private readonly List<string> _known = [];
     private readonly HashSet<string> _index = new(StringComparer.Ordinal);
-    private long _listId;
-    private bool _armed;
-    private int _dirty;
+    private long _saveAt = NoDeadline;
+    private bool _closed;
 
     /// <summary>
     /// ctor
     /// </summary>
-    public AppDestinationMemory(IStateStore store, DomainTracker tracker, string tunnelName, IReadOnlyList<string> appRules, ILogger logger)
+    public AppDestinationMemory(
+        IStateStore store,
+        DomainTracker tracker,
+        string tunnelName,
+        IReadOnlyList<string> appRules,
+        ILogger logger)
     {
         _store = store;
         _tracker = tracker;
@@ -53,35 +59,47 @@ internal sealed class AppDestinationMemory
     /// </summary>
     public void Note(IReadOnlyList<string> ips)
     {
-        var fresh = false;
         lock (_lock)
         {
+            if (_closed)
+            {
+                return;
+            }
+
+            var fresh = false;
             foreach (var ip in ips)
             {
-                if (!Kept(ip) || !_index.Add(ip))
+                fresh |= Remember(ip);
+            }
+
+            if (fresh)
+            {
+                if (_saveAt == NoDeadline)
                 {
-                    continue;
+                    _saveAt = Environment.TickCount64 + SaveDelayMs;
+                    SignalChange(_saveChanged);
                 }
 
-                _known.Add(ip);
-                fresh = true;
-                if (_known.Count > MaxAddresses)
-                {
-                    _index.Remove(_known[0]);
-                    _known.RemoveAt(0);
-                }
+                SignalChange(_routeChanged);
             }
         }
+    }
 
-        if (!fresh)
+    private bool Remember(string ip)
+    {
+        if (!Kept(ip) || !_index.Add(ip))
         {
-            return;
+            return false;
         }
 
-        Interlocked.Exchange(ref _dirty, 1);
-        // One address of a service teaches the others: the app is running now, and its remaining addresses are
-        // reached in rotation - routing them here spares each of them the failed attempt that would find it.
-        Arm();
+        _known.Add(ip);
+        if (_known.Count > MaxAddresses)
+        {
+            _index.Remove(_known[0]);
+            _known.RemoveAt(0);
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -109,52 +127,130 @@ internal sealed class AppDestinationMemory
     /// </summary>
     public async Task RunAsync(CancellationToken ct)
     {
+        var listId = 0L;
+        NetworkChange.NetworkAddressChanged += OnAddressChanged;
         try
         {
-            _listId = await _store.GetActiveRoutingListIdAsync(_tunnelName).ConfigureAwait(false) ?? 0;
+            listId = await ReadListIdAsync().ConfigureAwait(false);
+            await LoadAsync(ct).ConfigureAwait(false);
+            var routes = FollowRoutesAsync(ct);
+            var writes = FollowWritesAsync(listId, ct);
+            await Task.WhenAll(routes, writes).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "the remembered app address refresh ended");
+        }
+        finally
+        {
+            NetworkChange.NetworkAddressChanged -= OnAddressChanged;
+            var pending = default(string[]);
+            lock (_lock)
+            {
+                _closed = true;
+                if (_saveAt != NoDeadline)
+                {
+                    pending = _known.ToArray();
+                }
+            }
+
+            if (pending is not null)
+            {
+                await PersistAsync(pending, listId, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<long> ReadListIdAsync()
+    {
+        try
+        {
+            return await _store.GetActiveRoutingListIdAsync(_tunnelName).ConfigureAwait(false) ?? 0;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "the routing list of {Tunnel} could not be read; remembered app addresses are stored untagged", _tunnelName);
+            return 0;
         }
+    }
 
-        await LoadAsync(ct).ConfigureAwait(false);
-
-        var ticks = 0;
-        var attempts = 0;
-        try
+    private async Task FollowRoutesAsync(CancellationToken ct)
+    {
+        var waitMs = 0;
+        while (true)
         {
-            while (!ct.IsCancellationRequested)
+            await _routeChanged.WaitAsync(waitMs, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            var ips = Array.Empty<string>();
+            lock (_lock)
             {
-                ticks++;
+                ips = _known.ToArray();
+            }
 
-                // Bounded: the adapter is ready within a second or two, and an address that refuses to route is
-                // left to the ordinary path instead of being retried for the whole session.
-                if (!_armed && ++attempts <= MaxArmAttempts)
-                {
-                    _armed = Arm();
-                }
-                else if (_armed && ticks % RearmEveryTicks == 0)
-                {
-                    // Only the addresses without a route are installed, so a repeat costs a dictionary pass.
-                    Arm();
-                }
+            if (ips.Length == 0)
+            {
+                waitMs = Timeout.Infinite;
+                continue;
+            }
 
-                if (ticks % PersistEveryTicks == 0 && Interlocked.Exchange(ref _dirty, 0) == 1)
-                {
-                    await PersistAsync(ct).ConfigureAwait(false);
-                }
+            waitMs = Arm(ips) ? RearmDelayMs : RetryDelayMs;
+        }
+    }
 
-                await Task.Delay(TickMs, ct).ConfigureAwait(false);
+    private async Task FollowWritesAsync(long listId, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var save = default(string[]);
+            var waitMs = Timeout.Infinite;
+            lock (_lock)
+            {
+                var now = Environment.TickCount64;
+                if (now >= _saveAt)
+                {
+                    save = _known.ToArray();
+                    _saveAt = NoDeadline;
+                }
+                else if (_saveAt != NoDeadline)
+                {
+                    waitMs = (int)(_saveAt - now);
+                }
+            }
+
+            if (save is null)
+            {
+                await _saveChanged.WaitAsync(waitMs, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            if (!await PersistAsync(save, listId, ct).ConfigureAwait(false))
+            {
+                lock (_lock)
+                {
+                    var retryAt = Environment.TickCount64 + RetryDelayMs;
+                    _saveAt = Math.Min(_saveAt, retryAt);
+                }
             }
         }
-        catch (OperationCanceledException)
-        {
-        }
+    }
 
-        if (Volatile.Read(ref _dirty) == 1)
+    private void OnAddressChanged(object? sender, EventArgs args)
+    {
+        lock (_lock)
         {
-            await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+            if (!_closed && _known.Count > 0)
+            {
+                SignalChange(_routeChanged);
+            }
+        }
+    }
+
+    private static void SignalChange(SemaphoreSlim signal)
+    {
+        if (signal.CurrentCount == 0)
+        {
+            signal.Release();
         }
     }
 
@@ -171,13 +267,17 @@ internal sealed class AppDestinationMemory
             var taken = 0;
             lock (_lock)
             {
+                var learned = _known.ToArray();
+                _known.Clear();
+                _index.Clear();
                 foreach (var ip in stored.Ips)
                 {
-                    if (Kept(ip) && _index.Add(ip))
-                    {
-                        _known.Add(ip);
-                        taken++;
-                    }
+                    taken += Remember(ip) ? 1 : 0;
+                }
+
+                foreach (var ip in learned)
+                {
+                    Remember(ip);
                 }
             }
 
@@ -203,22 +303,11 @@ internal sealed class AppDestinationMemory
     }
 
     // Installs every remembered address; false while the adapter is not ready, so the caller keeps trying.
-    private bool Arm()
+    private bool Arm(IReadOnlyList<string> ips)
     {
-        string[] snapshot;
-        lock (_lock)
-        {
-            if (_known.Count == 0)
-            {
-                return true;
-            }
-
-            snapshot = [.. _known];
-        }
-
         try
         {
-            return _tracker.UpdateAppIps(snapshot);
+            return _tracker.UpdateAppIps(ips);
         }
         catch (Exception ex)
         {
@@ -227,21 +316,18 @@ internal sealed class AppDestinationMemory
         }
     }
 
-    private async Task PersistAsync(CancellationToken ct)
+    private async Task<bool> PersistAsync(IReadOnlyList<string> ips, long listId, CancellationToken ct)
     {
-        List<string> snapshot;
-        lock (_lock)
-        {
-            snapshot = [.. _known];
-        }
-
         try
         {
-            await _store.SaveDomainResolutionAsync(_tunnelName, new DomainResolution(_key, snapshot), _listId, ct).ConfigureAwait(false);
+            var resolution = new DomainResolution(_key, ips);
+            await _store.SaveDomainResolutionAsync(_tunnelName, resolution, listId, ct).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "the addresses learned for tunneled apps could not be saved");
+            return false;
         }
     }
 

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading.Channels;
 using AmneziaGeo.Routing;
 using Microsoft.Extensions.Logging;
 
@@ -456,8 +457,9 @@ internal sealed class HotspotProxy : IDisposable
 
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var flows = new ConcurrentDictionary<FlowKey, Flow>();
-        var pump = PumpAsync(relay, flows, life.Token);
-        var sweep = SweepAsync(flows, life.Token);
+        var flowOpened = Channel.CreateBounded<byte>(1);
+        var pump = PumpAsync(relay, flows, flowOpened.Writer, life.Token);
+        var sweep = SweepAsync(flows, flowOpened.Reader, life.Token);
         var closed = WaitForCloseAsync(control, life.Token);
         await Task.WhenAny(pump, sweep, closed).ConfigureAwait(false);
         if (pump.IsFaulted && !ct.IsCancellationRequested)
@@ -498,12 +500,18 @@ internal sealed class HotspotProxy : IDisposable
     // behind.
     private async Task SweepAsync(
         ConcurrentDictionary<FlowKey, Flow> flows,
+        ChannelReader<byte> flowOpened,
         CancellationToken ct)
     {
         try
         {
             while (!ct.IsCancellationRequested)
             {
+                while (flows.IsEmpty)
+                {
+                    await flowOpened.ReadAsync(ct).ConfigureAwait(false);
+                }
+
                 await Task.Delay(SweepIntervalMs, ct).ConfigureAwait(false);
                 foreach (var pair in flows)
                 {
@@ -530,6 +538,7 @@ internal sealed class HotspotProxy : IDisposable
     private async Task PumpAsync(
         UdpClient relay,
         ConcurrentDictionary<FlowKey, Flow> flows,
+        ChannelWriter<byte> flowOpened,
         CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -580,7 +589,7 @@ internal sealed class HotspotProxy : IDisposable
 
                 try
                 {
-                    flow = Opened(flows, relay, key, ct);
+                    flow = Opened(flows, relay, key, flowOpened, ct);
                 }
                 catch (SocketException ex)
                 {
@@ -599,6 +608,7 @@ internal sealed class HotspotProxy : IDisposable
         ConcurrentDictionary<FlowKey, Flow> flows,
         UdpClient relay,
         FlowKey key,
+        ChannelWriter<byte> flowOpened,
         CancellationToken ct)
     {
         var opened = new Flow(relay, key.Relay, this);
@@ -610,6 +620,7 @@ internal sealed class HotspotProxy : IDisposable
 
         Traffic.Opened();
         opened.Start(ct);
+        flowOpened.TryWrite(0);
         return opened;
     }
 

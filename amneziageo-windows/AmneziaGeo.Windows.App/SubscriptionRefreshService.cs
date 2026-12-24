@@ -16,6 +16,9 @@ internal sealed class SubscriptionRefreshService : BackgroundService
     private readonly ScopedStoreFactory _stores;
     private readonly AgentControl _control;
     private readonly ILogger<SubscriptionRefreshService> _logger;
+    private readonly SemaphoreSlim _scheduleChanged = new(0, 1);
+    private readonly Lock _scheduleGate = new();
+    private readonly AsyncLocal<bool> _refreshing = new();
 
     /// <summary>
     /// ctor
@@ -34,32 +37,40 @@ internal sealed class SubscriptionRefreshService : BackgroundService
         _logger = logger;
     }
 
-    // The timer only asks whose interval has run out; the interval itself is the panel's or the setting's.
-    private static readonly TimeSpan _tick = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan _afterFailure = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ReconcileInterval = TimeSpan.FromHours(1);
 
-    protected override Task ExecuteAsync(CancellationToken ct)
-    {
-        var changes = WatchChangesAsync(ct);
-        var scheduled = RefreshScheduledAsync(ct);
-        return Task.WhenAll(changes, scheduled);
-    }
-
-    private async Task WatchChangesAsync(CancellationToken ct)
+    protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var monitor = new LinkedChangeMonitor();
-        _stores.SubscriptionSourcesChanged += monitor.SignalChange;
-        _control.NetworkChanged += monitor.SignalChange;
-        using var settings = SettingChangeSignal.Listen(ChangeName, monitor.SignalChange, _logger);
+        _stores.SubscriptionSourcesChanged += Changed;
+        _control.NetworkChanged += Changed;
+        using var signal = SettingChangeSignal.Listen(ChangeName, Changed, _logger);
         try
         {
-            await monitor.RunScheduledAsync(_broker.WatchLinkedChangesAsync,
-                ex => _logger.LogWarning(ex, "subscription notifications could not be checked"), ct).ConfigureAwait(false);
+            var changes = monitor.RunScheduledAsync(_broker.WatchLinkedChangesAsync,
+                ex => _logger.LogWarning(ex, "subscription notifications could not be checked"), ct);
+            var scheduled = RefreshScheduledAsync(ct);
+            await Task.WhenAll(changes, scheduled).ConfigureAwait(false);
         }
         finally
         {
-            _control.NetworkChanged -= monitor.SignalChange;
-            _stores.SubscriptionSourcesChanged -= monitor.SignalChange;
+            _control.NetworkChanged -= Changed;
+            _stores.SubscriptionSourcesChanged -= Changed;
+        }
+
+        void Changed()
+        {
+            monitor.SignalChange();
+            if (!_refreshing.Value)
+            {
+                lock (_scheduleGate)
+                {
+                    if (_scheduleChanged.CurrentCount == 0)
+                    {
+                        _scheduleChanged.Release();
+                    }
+                }
+            }
         }
     }
 
@@ -68,31 +79,45 @@ internal sealed class SubscriptionRefreshService : BackgroundService
         var initial = true;
         while (!ct.IsCancellationRequested)
         {
-            var delay = _tick;
+            var delay = ReconcileInterval;
+            _refreshing.Value = true;
             try
             {
-                var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
-                if (settings.SubscriptionAutoRefresh)
+                if (await _settingsStore.SubscriptionAutoRefreshAsync(ct).ConfigureAwait(false))
                 {
-                    await _broker.AutoRefreshConfigurationsAsync(settings.SubscriptionRefreshIntervalHours, initial, ct).ConfigureAwait(false);
-                    initial = false;
+                    var hours = await _settingsStore.SubscriptionRefreshIntervalAsync(ct).ConfigureAwait(false);
+                    var next = await _broker.AutoRefreshConfigurationsAsync(hours, initial, ct).ConfigureAwait(false);
+                    if (initial)
+                    {
+                        initial = false;
+                        continue;
+                    }
+
+                    if (next is { } deadline)
+                    {
+                        var remaining = deadline - DateTimeOffset.UtcNow;
+                        delay = TimeSpan.FromTicks(Math.Clamp(remaining.Ticks, 0, ReconcileInterval.Ticks));
+                    }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "the subscriptions could not be re-read; the configurations already there keep working, next attempt in an hour");
-                delay = _afterFailure;
+                _logger.LogWarning(ex, "the subscriptions could not be re-read; the configurations already there keep working");
+            }
+            finally
+            {
+                _refreshing.Value = false;
             }
 
             try
             {
-                await Task.Delay(delay, ct).ConfigureAwait(false);
+                await _scheduleChanged.WaitAsync(delay, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }

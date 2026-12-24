@@ -366,13 +366,69 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     /// </summary>
     public static bool Due(Subscription subscription, int fallbackHours, DateTimeOffset now)
     {
+        return RefreshAt(subscription, fallbackHours) <= now;
+    }
+
+    private static DateTimeOffset? RefreshAt(Subscription subscription, int fallbackHours)
+    {
         if (subscription.CheckedAt is not { } checkedAt)
         {
-            return true;
+            return DateTimeOffset.MinValue;
         }
 
         var hours = subscription.IntervalHours > 0 ? subscription.IntervalHours : fallbackHours;
-        return hours > 0 && now - checkedAt >= TimeSpan.FromHours(hours);
+        var utc = checkedAt.ToUniversalTime();
+        var available = DateTimeOffset.MaxValue - utc;
+        return hours > 0 && hours <= available.Ticks / TimeSpan.TicksPerHour ? utc.AddHours(hours) : null;
+    }
+
+    /// <summary>
+    /// Refreshes subscriptions that are due and returns the next refresh time.
+    /// </summary>
+    public async Task<DateTimeOffset?> RefreshDueAsync(
+        int fallbackHours,
+        ServerOffers offers,
+        Func<string, Task> offerChanged,
+        Func<SubscriptionOutcome, Task> applied,
+        CancellationToken ct)
+    {
+        var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        var due = subscriptions.Where(item => Due(item, fallbackHours, now))
+            .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        if (due.Count > 0)
+        {
+            var targets = new List<(string Config, string? Text)>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var name in due)
+            {
+                var members = await store.ListSubscriptionMembersAsync(name, ct).ConfigureAwait(false);
+                foreach (var member in members)
+                {
+                    if (member.Present && seen.Add(member.ConfigName))
+                    {
+                        var text = await store.GetConfigTextAsync(member.ConfigName, ct).ConfigureAwait(false);
+                        if (text is not null)
+                        {
+                            targets.Add((member.ConfigName, text));
+                        }
+                    }
+                }
+            }
+
+            await RefreshSelectedAsync(offers, targets, Selected, offerChanged, applied, ct).ConfigureAwait(false);
+            subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        }
+
+        var finished = DateTimeOffset.UtcNow;
+        var retry = finished.AddMinutes(15);
+        return subscriptions.Select(item =>
+        {
+            var next = RefreshAt(item, fallbackHours);
+            return next <= finished && Selected(item) ? retry : next;
+        }).Min();
+
+        bool Selected(Subscription item) => due.Contains(item.Name) && Due(item, fallbackHours, now);
     }
 
     /// <summary>
@@ -395,13 +451,25 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             .ToLookup(one => one.ConfigName, StringComparer.Ordinal);
         var wanted = targets.Where(one => bindings[one.Config].Any(member => due.Contains(member.Subscription))
             || initial && !bindings.Contains(one.Config));
+        await RefreshSelectedAsync(offers, wanted, subscription => initial || due.Contains(subscription.Name),
+            offerChanged, applied, ct).ConfigureAwait(false);
+    }
+
+    private async Task RefreshSelectedAsync(
+        ServerOffers offers,
+        IEnumerable<(string Config, string? Text)> targets,
+        Func<Subscription, bool> selected,
+        Func<string, Task> offerChanged,
+        Func<SubscriptionOutcome, Task> applied,
+        CancellationToken ct)
+    {
         var started = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         using (var hello = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             hello.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                await offers.AskEachAsync(wanted, offerChanged, hello.Token).WaitAsync(hello.Token).ConfigureAwait(false);
+                await offers.AskEachAsync(targets, offerChanged, hello.Token).WaitAsync(hello.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -414,7 +482,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         foreach (var subscription in await store.ListSubscriptionsAsync(ct).ConfigureAwait(false))
         {
             ct.ThrowIfCancellationRequested();
-            if (initial || due.Contains(subscription.Name))
+            if (selected(subscription))
             {
                 var result = await refresher.AutoRefreshAsync(subscription.Name, started, ct).ConfigureAwait(false);
                 await applied(new SubscriptionOutcome(new IpcAck(result.Ok, Failure(result.Error)),

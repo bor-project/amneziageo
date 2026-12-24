@@ -24,6 +24,12 @@ internal sealed class SettingsStore(IStateStore store)
     public Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct) =>
         ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, Defaults.SubscriptionAutoRefresh, ct);
 
+    public async Task<int> SubscriptionRefreshIntervalAsync(CancellationToken ct)
+    {
+        var value = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionRefreshInterval, ct).ConfigureAwait(false);
+        return int.TryParse(value, out var hours) ? hours : Defaults.SubscriptionRefreshIntervalHours;
+    }
+
     private async Task<bool> ReadFlagAsync(string key, bool fallback, CancellationToken ct)
     {
         var value = await store.GetSettingAsync(key, ct).ConfigureAwait(false);

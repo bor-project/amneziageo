@@ -125,7 +125,8 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     {
         var target = MachineSettingKeys.Contains(key) ? machine : user;
         var write = target.SetSettingAsync(key, value, ct);
-        return key == AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal)
+        return key is AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh or AmneziaGeo.Ipc.SettingKeys.SubscriptionRefreshInterval
+            || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal)
             ? SignalAfterWriteAsync(write)
             : write;
     }

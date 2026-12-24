@@ -636,8 +636,12 @@ internal class AgentStatusBroker(
     /// <summary>
     /// Refreshes configurations in the known user libraries.
     /// </summary>
-    public async Task AutoRefreshConfigurationsAsync(int fallbackHours, bool initial, CancellationToken ct)
+    public async Task<DateTimeOffset?> AutoRefreshConfigurationsAsync(
+        int fallbackHours,
+        bool initial,
+        CancellationToken ct)
     {
+        var next = default(DateTimeOffset?);
         var previous = _connectionScope.Value;
         try
         {
@@ -645,10 +649,23 @@ internal class AgentStatusBroker(
             {
                 _connectionScope.Value = scope;
                 var service = Subscriptions();
-                var targets = await OfferTargetsAsync(scope, ct).ConfigureAwait(false);
-                await service.AutoRefreshAsync(fallbackHours, initial, scope.Offers, targets, OfferSettingsChangedAsync,
+                if (initial)
+                {
+                    var targets = await OfferTargetsAsync(scope, ct).ConfigureAwait(false);
+                    await service.AutoRefreshAsync(fallbackHours, initial, scope.Offers, targets, OfferSettingsChangedAsync,
+                        outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                var deadline = await service.RefreshDueAsync(fallbackHours, scope.Offers, OfferSettingsChangedAsync,
                     outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct).ConfigureAwait(false);
+                if (deadline is not null && (next is null || deadline < next))
+                {
+                    next = deadline;
+                }
             }
+
+            return next;
         }
         finally
         {

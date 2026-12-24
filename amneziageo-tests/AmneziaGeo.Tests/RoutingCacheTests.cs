@@ -143,6 +143,37 @@ public sealed class RoutingCacheTests
         Assert.Equal(0, datagrams);
     }
 
+    [Fact]
+    public async Task FirstEntryResumesLiveScansBeforeTheEmptyCacheFallback()
+    {
+        var applier = new FakeApplier { Generation = 1 };
+        var live = new SignaledLive();
+        var cache = new RoutingCache(applier, live, true, [], [], [], 30, NullLogger<RoutingCache>.Instance, hot: 0);
+        using var stop = new CancellationTokenSource();
+        var fallback = TimeSpan.FromSeconds(30);
+        var run = cache.RunAsync(stop.Token, fallback);
+        try
+        {
+            var initialTimeout = TimeSpan.FromSeconds(10);
+            await live.First.Task.WaitAsync(initialTimeout).ConfigureAwait(false);
+            var settle = TimeSpan.FromMilliseconds(250);
+            await Task.Delay(settle).ConfigureAwait(false);
+            Assert.Equal(0, cache.Size);
+
+            var address = Numeric(YandexAddress);
+            cache.NoteDirectApplication(address);
+
+            var wakeTimeout = TimeSpan.FromSeconds(3);
+            await live.Second.Task.WaitAsync(wakeTimeout).ConfigureAwait(false);
+            Assert.Equal(1, cache.Size);
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await run.ConfigureAwait(false);
+        }
+    }
+
     private const string YandexRange = "77.88.32.0/19";
     private const string YandexAddress = "77.88.55.242";
     private const string LanRange = "192.168.77.0/24";
@@ -271,6 +302,22 @@ public sealed class RoutingCacheTests
         {
             DeleteCalls++;
             Deleted.AddRange(filters);
+        }
+    }
+
+    private sealed class SignaledLive : ILiveDestinations
+    {
+        public TaskCompletionSource First { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Second { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public LiveDestinations Snapshot()
+        {
+            if (!First.TrySetResult())
+            {
+                Second.TrySetResult();
+            }
+
+            return new LiveDestinations([], []);
         }
     }
 

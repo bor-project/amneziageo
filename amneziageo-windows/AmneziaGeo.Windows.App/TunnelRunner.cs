@@ -827,7 +827,8 @@ internal sealed partial class TunnelRunner(
         }
 
         _ = Task.Run(() => RuntimeSnapshotPipe.ServeAsync(name, HandleRuntimeAsync, logger, sessionCts.Token));
-        _ = Task.Run(() => routing.RunAsync(sessionCts.Token));
+        var idleRouteRecheck = TimeSpan.FromSeconds(30);
+        _ = Task.Run(() => routing.RunAsync(sessionCts.Token, idleRouteRecheck));
         _ = Task.Run(() => routing.PumpAsync(sessionCts.Token));
         var ranges = routing.RangeCounts;
         logger.LogInformation("{Name}: routing rules ready - {Proxy} range(s) go through the tunnel, {Direct} stay outside it, {Block} are refused; each address is decided when it is first used and forgotten after {Ttl} s unused",

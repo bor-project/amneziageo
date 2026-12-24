@@ -154,6 +154,7 @@ public sealed class RoutingCache
         return check?.Invoke(entry.Address) == true;
     }
     private int _size;
+    private SemaphoreSlim? _firstEntry;
     private int _applied;
     private int _installed;
     private int _reclaimed;
@@ -752,19 +753,55 @@ public sealed class RoutingCache
         }
     }
 
+    private void RecordAdmission()
+    {
+        if (Interlocked.Increment(ref _size) != 1 || Volatile.Read(ref _firstEntry) is not { } signal)
+        {
+            return;
+        }
+
+        lock (signal)
+        {
+            if (signal.CurrentCount == 0)
+            {
+                signal.Release();
+            }
+        }
+    }
+
     /// <summary>
-    /// Scans the live destinations and reclaims idle entries until cancelled.
+    /// Scans live destinations and reclaims idle entries until cancelled.
     /// </summary>
-    public async Task RunAsync(CancellationToken ct)
+    /// <param name="ct">Lifetime of the cache.</param>
+    /// <param name="idleRecheckInterval">Fallback scan interval for an empty cache fed by flow events.</param>
+    public async Task RunAsync(CancellationToken ct, TimeSpan? idleRecheckInterval = null)
     {
         var scans = 0;
+        var initialScan = true;
+        var firstEntry = idleRecheckInterval.HasValue ? new SemaphoreSlim(0, 1) : null;
+        var idleInterval = idleRecheckInterval.GetValueOrDefault();
+        Volatile.Write(ref _firstEntry, firstEntry);
         await RestoreAsync(ct).ConfigureAwait(false);
         Volatile.Write(ref _persistedAt, Environment.TickCount64);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(ScanIntervalMs, ct).ConfigureAwait(false);
+                if (!initialScan && firstEntry is not null && Size == 0)
+                {
+                    firstEntry.Wait(0, ct);
+                    if (Size == 0)
+                    {
+                        await firstEntry.WaitAsync(idleInterval, ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await Task.Delay(ScanIntervalMs, ct).ConfigureAwait(false);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                initialScan = false;
                 try
                 {
                     var active = _live.Snapshot();
@@ -801,6 +838,10 @@ public sealed class RoutingCache
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            Volatile.Write(ref _firstEntry, null);
         }
     }
 
@@ -936,7 +977,7 @@ public sealed class RoutingCache
 
             if (_entries.TryAdd(value, entry))
             {
-                Interlocked.Increment(ref _size);
+                RecordAdmission();
                 taken++;
             }
         }
@@ -1428,7 +1469,7 @@ public sealed class RoutingCache
             return;
         }
 
-        Interlocked.Increment(ref _size);
+        RecordAdmission();
         if (!Installed(entry))
         {
             Install(entry, now);
@@ -1566,7 +1607,7 @@ public sealed class RoutingCache
 
             if (_entries.TryAdd(value, entry))
             {
-                Interlocked.Increment(ref _size);
+                RecordAdmission();
             }
         }
     }

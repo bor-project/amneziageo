@@ -10,6 +10,17 @@ namespace AmneziaGeo.Tests;
 /// </summary>
 public sealed class CarrierArgumentsTests
 {
+    [Theory]
+    [InlineData("127.0.0.1:52027", 52027, true)]
+    [InlineData("127.0.0.1:52028", 52027, false)]
+    [InlineData("192.0.2.3:52027", 52027, false)]
+    public void ListeningSignalMatchesTheExpectedLoopbackPort(string endpoint, int port, bool expected)
+    {
+        var log = $"2026-12-24T20:10:48.003658Z  INFO wstunnel::protocols::udp::server: Starting UDP server listening cnx on {endpoint} with cnx timeout of 0s";
+        var listening = WsTunnelTransport.AnnouncesUdpListener(log, port);
+        Assert.Equal(expected, listening);
+    }
+
     [Fact]
     public void TheCarrierIsToldToWriteWithoutColours()
     {

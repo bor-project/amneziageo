@@ -37,9 +37,12 @@ internal sealed partial class CarrierRefusal
     private const int CauseMax = 120;
 
     private readonly Lock _gate = new();
+    private readonly TaskCompletionSource _refusal = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _refused;
     private bool _closed;
     private string _cause = string.Empty;
+
+    public Task Rejected => _refusal.Task;
 
     /// <summary>
     /// Whether the front refused the websocket of the process.
@@ -89,6 +92,7 @@ internal sealed partial class CarrierRefusal
             }
 
             _refused = true;
+            _refusal.TrySetResult();
             return CarrierLine.Refused;
         }
     }

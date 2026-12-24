@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -34,6 +33,9 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
 
     // Lines of the carrier's stderr kept for the log of a carrier that dies before it listens.
     private const int StderrTail = 20;
+    private const string UdpListening = " INFO wstunnel::protocols::udp::server: Starting UDP server listening cnx on ";
+    private static readonly TimeSpan StartupListen = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ListenerFallbackDelay = TimeSpan.FromMilliseconds(250);
 
     private readonly string _serverHost;
     private readonly IPAddress? _dialAddress;
@@ -77,7 +79,8 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     private Task? _handover;
     private int _rejectionReported;
     private int _redials;
-    private int _handing;
+    private readonly SemaphoreSlim _handing = new(1, 1);
+    private readonly TaskCompletionSource _listening = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long _startedAtMs;
     private Action<ProtectionIssue, int>? _reportProtection;
 
@@ -114,7 +117,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     /// </summary>
     public void Redial(string reason)
     {
-        if (_process is null || Interlocked.CompareExchange(ref _handing, 1, 0) != 0)
+        if (_cts.IsCancellationRequested || _process is null || !_handing.Wait(0))
         {
             return;
         }
@@ -129,29 +132,34 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     {
         var started = Stopwatch.StartNew();
         var old = _process;
-        var (fresh, port) = LaunchBeside();
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (fresh, port) = LaunchBeside(listening);
         var adopted = false;
         try
         {
-            if (fresh is null || !await WaitUntilListeningAsync(port, HandoverListen, ct).ConfigureAwait(false))
+            if (fresh is null || !await WaitUntilListeningAsync(listening.Task, port, HandoverListen, ct, fresh).ConfigureAwait(false))
             {
+                ct.ThrowIfCancellationRequested();
                 _logger.LogWarning("a fresh websocket carrier did not start beside the present one, so the present one is stopped and started again in its place");
                 Stop(old);
                 return;
             }
 
-            _port.Offer(port);
-            var taken = await TakenAsync(old, fresh, ct).ConfigureAwait(false);
+            var reply = _port.Offer(port);
+            var taken = await TakenAsync(reply, old, fresh, ct).ConfigureAwait(false);
             if (RefusalOf(fresh) is { } said)
             {
-                _port.Withdraw();
                 _logger.LogWarning("the front of the server at {Host}:{Port} refused the websocket of the fresh carrier ({Cause}), so the present one stays", _serverHost, _wsPort, Told(said));
+                return;
+            }
+
+            if (!Running(fresh))
+            {
                 return;
             }
 
             if (!taken && Running(old) && _port.QuietMs < CarriesMs)
             {
-                _port.Withdraw();
                 _logger.LogWarning("the fresh websocket carrier carried nothing in {Seconds} s while the present one still does, so the present one stays", (int)HandoverCarry.TotalSeconds);
                 return;
             }
@@ -181,21 +189,22 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
         {
             if (!adopted)
             {
+                _port.Withdraw();
                 Stop(fresh);
                 fresh?.Dispose();
             }
 
-            Volatile.Write(ref _handing, 0);
+            _handing.Release();
         }
     }
 
     // Starts a carrier on a port of its own; no process when it does not start.
-    private (Process? Process, int Port) LaunchBeside()
+    private (Process? Process, int Port) LaunchBeside(TaskCompletionSource listening)
     {
         try
         {
             var port = FreeUdpPort();
-            return (Launch(port), port);
+            return (Launch(port, listening), port);
         }
         catch (SocketException ex)
         {
@@ -205,15 +214,32 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     }
 
     // Waits until the carrier offered answers or its front refuses it, the present one exits or the time is up.
-    private async Task<bool> TakenAsync(Process? present, Process offered, CancellationToken ct)
+    private async Task<bool> TakenAsync(Task reply, Process? present, Process offered, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + HandoverCarry;
-        while (!_port.Taken && Running(present) && RefusalOf(offered) is null && DateTimeOffset.UtcNow < deadline)
+        if (present is null || !Running(present) || RefusalOf(offered) is not null)
         {
-            await Task.Delay(20, ct).ConfigureAwait(false);
+            return reply.IsCompletedSuccessfully;
         }
 
-        return _port.Taken;
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var previousExit = present.WaitForExitAsync(waiting.Token);
+        var offeredExit = offered.WaitForExitAsync(waiting.Token);
+        var refusal = _readers.TryGetValue(offered, out var report) ? report.Rejected : offeredExit;
+        var outcome = Task.WhenAny(reply, previousExit, offeredExit, refusal);
+        try
+        {
+            await outcome.WaitAsync(HandoverCarry, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+        finally
+        {
+            await waiting.CancelAsync().ConfigureAwait(false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return reply.IsCompletedSuccessfully;
     }
 
     private static bool Running(Process? process)
@@ -416,9 +442,16 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             transport._refresher = Task.Run(() => transport.RefreshAsync(transport._cts.Token));
         }
 
-        if (await WaitUntilListeningAsync(transport._carrierPort, TimeSpan.FromSeconds(8), ct).ConfigureAwait(false))
+        var port = transport._carrierPort;
+        if (await transport.WaitUntilListeningAsync(transport._listening.Task, port, StartupListen, ct).ConfigureAwait(false))
         {
             return transport;
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            await transport.DisposeAsync().ConfigureAwait(false);
+            return null;
         }
 
         if (transport.LastExit() is { } exit)
@@ -480,7 +513,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
 
     private void Spawn()
     {
-        _process = Launch(_carrierPort);
+        _process = Launch(_carrierPort, _listening);
         if (_process is not null)
         {
             _reportProtection?.Invoke(ProtectionIssue.None, 0);
@@ -518,7 +551,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
     }
 
     // Starts a carrier process that listens on the loopback port given; null when it does not start.
-    private Process? Launch(int port)
+    private Process? Launch(int port, TaskCompletionSource listening)
     {
         var args = Arguments(_header is not null, _headersFile, _pathPrefix, _credentials, port, _targetPort, _serverHost, _wsPort, _dialAddress);
         var info = new ProcessStartInfo(TunnelPaths.WsTunnelExe(), args)
@@ -560,11 +593,11 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
 
         var said = new CarrierRefusal();
         _readers.Add(process, said);
-        process.OutputDataReceived += (_, e) => Trace(process, said, e.Data);
+        process.OutputDataReceived += (_, e) => Read(e.Data);
         process.ErrorDataReceived += (_, e) =>
         {
             Remember(e.Data);
-            Trace(process, said, e.Data);
+            Read(e.Data);
         };
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -572,6 +605,32 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             "the websocket carrier is running (process {Pid}): it takes the tunnel from local port {Local}, wraps it in an encrypted web connection to {Host}:{Ws}, and the server hands it to port {Target}",
             process.Id, port, _serverHost, _wsPort, _targetPort);
         return process;
+
+        void Read(string? line)
+        {
+            if (line is not null && !listening.Task.IsCompleted && AnnouncesUdpListener(line, port) && Running(process))
+            {
+                listening.TrySetResult();
+            }
+
+            Trace(process, said, line);
+        }
+    }
+
+    internal static bool AnnouncesUdpListener(string line, int port)
+    {
+        var start = line.IndexOf(UdpListening, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return false;
+        }
+
+        var tail = line.AsSpan(start + UdpListening.Length);
+        var end = tail.IndexOf(' ');
+        return end > 0
+            && IPEndPoint.TryParse(tail[..end], out var endpoint)
+            && endpoint.Port == port
+            && IPAddress.IsLoopback(endpoint.Address);
     }
 
     // wstunnel carries its own level in every line; keep that level instead of burying the whole stream at Debug,
@@ -764,10 +823,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             // Waits out a handover and holds off another one while the carrier is started again.
             try
             {
-                while (Interlocked.CompareExchange(ref _handing, 1, 0) != 0)
-                {
-                    await Task.Delay(50, ct).ConfigureAwait(false);
-                }
+                await _handing.WaitAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -806,7 +862,7 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
             }
             finally
             {
-                Volatile.Write(ref _handing, 0);
+                _handing.Release();
             }
         }
     }
@@ -847,37 +903,68 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
         }
     }
 
-    private static async Task<bool> WaitUntilListeningAsync(int port, TimeSpan timeout, CancellationToken ct)
+    private async Task<bool> WaitUntilListeningAsync(
+        Task listening,
+        int port,
+        TimeSpan timeout,
+        CancellationToken ct,
+        Process? offered = null)
     {
-        var deadline = DateTimeOffset.UtcNow + timeout;
-        while (DateTimeOffset.UtcNow < deadline)
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var signal = listening;
+        if (offered is not null)
         {
-            if (ct.IsCancellationRequested)
-            {
-                return false;
-            }
+            var exited = offered.WaitForExitAsync(waiting.Token);
+            signal = Task.WhenAny(listening, exited);
+        }
 
-            // wstunnel binds its local UDP socket on start; the WS connection opens lazily on the first datagram.
-            var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners();
-            foreach (var endpoint in listeners)
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            if (!await ArrivedAsync(signal, ListenerFallbackDelay, ct).ConfigureAwait(false))
             {
-                if (endpoint.Port == port && (IPAddress.IsLoopback(endpoint.Address) || endpoint.Address.Equals(IPAddress.Any)))
+                if (OwnsListener(offered, port, ct))
                 {
                     return true;
                 }
+
+                var remaining = timeout - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero || !await ArrivedAsync(signal, remaining, ct).ConfigureAwait(false))
+                {
+                    return OwnsListener(offered, port, ct);
+                }
             }
 
-            try
-            {
-                await Task.Delay(50, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return false;
-            }
+            return !ct.IsCancellationRequested && (offered is null || Running(offered));
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
+        }
+        finally
+        {
+            await waiting.CancelAsync().ConfigureAwait(false);
+        }
+    }
 
-        return false;
+    private bool OwnsListener(Process? offered, int port, CancellationToken ct)
+    {
+        var process = offered ?? _process;
+        var pid = process is null ? 0 : TryGetPid(process);
+        return !ct.IsCancellationRequested && pid != 0 && CarrierPort.IsLoopbackListener(port, (int)pid);
+    }
+
+    private static async Task<bool> ArrivedAsync(Task signal, TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            await signal.WaitAsync(timeout, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     private static int FreeUdpPort()

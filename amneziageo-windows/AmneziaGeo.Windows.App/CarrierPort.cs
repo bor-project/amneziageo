@@ -35,10 +35,9 @@ internal sealed class CarrierPort : IDisposable
     private readonly Thread _out;
     private readonly Thread _in;
     private volatile SocketAddress _present;
-    private volatile SocketAddress? _beside;
+    private volatile OfferedCarrier? _beside;
     private volatile SocketAddress? _leaving;
     private volatile SocketAddress? _peer;
-    private volatile bool _taken;
     private volatile bool _closed;
     private long _heardAtMs = Environment.TickCount64;
     private bool _refusalLogged;
@@ -74,11 +73,6 @@ internal sealed class CarrierPort : IDisposable
     public int Port { get; }
 
     /// <summary>
-    /// Whether the carrier offered has answered.
-    /// </summary>
-    public bool Taken => _taken;
-
-    /// <summary>
     /// Milliseconds since the present carrier was last heard.
     /// </summary>
     public long QuietMs => Environment.TickCount64 - Volatile.Read(ref _heardAtMs);
@@ -91,10 +85,12 @@ internal sealed class CarrierPort : IDisposable
     /// <summary>
     /// Passes the datagrams of the tunnel to a second carrier beside the present one.
     /// </summary>
-    public void Offer(int carrierPort)
+    public Task Offer(int carrierPort)
     {
-        _taken = false;
-        _beside = Address(carrierPort);
+        var address = Address(carrierPort);
+        var offer = new OfferedCarrier(address);
+        _beside = offer;
+        return offer.Reply.Task;
     }
 
     /// <summary>
@@ -117,7 +113,7 @@ internal sealed class CarrierPort : IDisposable
         }
 
         _leaving = _present;
-        _present = beside;
+        _present = beside.Address;
         _beside = null;
         Volatile.Write(ref _heardAtMs, Environment.TickCount64);
     }
@@ -196,7 +192,7 @@ internal sealed class CarrierPort : IDisposable
                     var beside = _beside;
                     if (beside is not null)
                     {
-                        _carrierSide.SendTo(buffer.AsSpan(0, received), SocketFlags.None, beside);
+                        _carrierSide.SendTo(buffer.AsSpan(0, received), SocketFlags.None, beside.Address);
                     }
 
                     _carrierSide.SendTo(buffer.AsSpan(0, received), SocketFlags.None, _present);
@@ -284,9 +280,13 @@ internal sealed class CarrierPort : IDisposable
         }
 
         var beside = _beside;
-        if (beside is not null && Same(from, beside))
+        if (beside is not null && Same(from, beside.Address))
         {
-            _taken = true;
+            if (!beside.Reply.Task.IsCompleted)
+            {
+                beside.Reply.TrySetResult();
+            }
+
             return true;
         }
 
@@ -329,19 +329,23 @@ internal sealed class CarrierPort : IDisposable
         }
     }
 
-    // Tells whether a UDP port belongs to this process.
     private static bool OwnedByThisProcess(int port)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return true;
-        }
+        return !OperatingSystem.IsWindows() || OwnsUdpPort(port, Environment.ProcessId, loopbackOnly: false) != false;
+    }
 
+    internal static bool IsLoopbackListener(int port, int pid)
+    {
+        return OwnsUdpPort(port, pid, loopbackOnly: true) == true;
+    }
+
+    private static bool? OwnsUdpPort(int port, int pid, bool loopbackOnly)
+    {
         var size = 0;
         _ = GetExtendedUdpTable(IntPtr.Zero, ref size, false, AfInet, UdpTableOwnerPid, 0);
         if (size <= 0)
         {
-            return true;
+            return null;
         }
 
         var table = Marshal.AllocHGlobal(size);
@@ -349,16 +353,16 @@ internal sealed class CarrierPort : IDisposable
         {
             if (GetExtendedUdpTable(table, ref size, false, AfInet, UdpTableOwnerPid, 0) != 0)
             {
-                return true;
+                return null;
             }
 
-            var pid = Environment.ProcessId;
             var count = Marshal.ReadInt32(table);
             for (var index = 0; index < count; index++)
             {
                 var row = table + 4 + (index * RowBytes);
                 var held = (Marshal.ReadByte(row, RowPortOffset) << 8) | Marshal.ReadByte(row, RowPortOffset + 1);
-                if (held == port && Marshal.ReadInt32(row, RowPidOffset) == pid)
+                var matchingAddress = !loopbackOnly || Marshal.ReadInt32(row) == 0 || Marshal.ReadByte(row) == 127;
+                if (held == port && matchingAddress && Marshal.ReadInt32(row, RowPidOffset) == pid)
                 {
                     return true;
                 }
@@ -370,6 +374,20 @@ internal sealed class CarrierPort : IDisposable
         {
             Marshal.FreeHGlobal(table);
         }
+    }
+
+    private sealed class OfferedCarrier
+    {
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public OfferedCarrier(SocketAddress address)
+        {
+            Address = address;
+        }
+
+        public SocketAddress Address { get; }
+        public TaskCompletionSource Reply { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     [DllImport("iphlpapi.dll", SetLastError = true)]

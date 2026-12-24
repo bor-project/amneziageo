@@ -102,13 +102,13 @@ public sealed class CarrierPortTests : IDisposable
     }
 
     [Fact]
-    public void AnAnswerToATunnelPortThatClosed_LeavesThePortCarrying()
+    public async Task AnAnswerToATunnelPortThatClosed_LeavesThePortCarrying()
     {
         using var port = Open();
         using var witness = Bound();
         Send(_tunnel, port.Port, "one");
         var first = Take(_carrier);
-        port.Offer(PortOf(witness));
+        var reply = port.Offer(PortOf(witness));
 
         _tunnel.Dispose();
         _carrier.SendTo(Encoding.ASCII.GetBytes("late"), first.From);
@@ -116,13 +116,14 @@ public sealed class CarrierPortTests : IDisposable
 
         // The answer of the carrier offered tells that the port has passed the late ones.
         witness.SendTo(Encoding.ASCII.GetBytes("late"), first.From);
-        var passed = SpinWait.SpinUntil(() => port.Taken, WaitMs);
+        var deadline = TimeSpan.FromMilliseconds(WaitMs);
+        var ct = TestContext.Current.CancellationToken;
+        await reply.WaitAsync(deadline, ct).ConfigureAwait(false);
         _tunnel = Bound();
 
         var heard = Until(_carrier, "two", () => Send(_tunnel, port.Port, "two"));
         _carrier.SendTo(Encoding.ASCII.GetBytes("back"), heard.From);
 
-        Assert.True(passed, "the port did not pass the late answers in time");
         Assert.Equal("two", heard.Said);
         Assert.Equal("back", TakeNamed(_tunnel, "back").Said);
     }
@@ -180,16 +181,16 @@ public sealed class CarrierPortTests : IDisposable
         using var second = Bound();
         Send(_tunnel, port.Port, "one");
         Take(_carrier);
-        port.Offer(PortOf(second));
+        var reply = port.Offer(PortOf(second));
         Send(_tunnel, port.Port, "two");
         var heard = TakeNamed(second, "two");
-        var before = port.Taken;
+        var before = reply.IsCompleted;
 
         second.SendTo(Encoding.ASCII.GetBytes("back"), heard.From);
 
         Assert.False(before);
         Assert.Equal("back", Take(_tunnel).Said);
-        Assert.True(port.Taken);
+        Assert.True(reply.IsCompletedSuccessfully);
     }
 
     [Fact]

@@ -11,18 +11,42 @@ namespace AmneziaGeo.Windows.App;
 /// runs. What the proxy opens leaves like any other socket here, so the routing table decides whether it rides
 /// the tunnel.
 /// </summary>
-internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalProxyService> logger) : BackgroundService
+internal sealed class LocalProxyService : BackgroundService
 {
+    internal const string ChangeName = @"Global\AmneziaGeo.LocalProxy.Changed";
     private const string RuleName = "AmneziaGeo local proxy";
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ReconcileInterval = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private static readonly LocalProxyOptions Disabled = new();
 
-    private readonly LocalProxyServer _server = new(new DirectProxyOutbound(), line => logger.LogInformation("{Line}", line));
+    private readonly SettingsStore _settings;
+    private readonly AgentControl _control;
+    private readonly ILogger<LocalProxyService> _logger;
+    private readonly LocalProxyServer _server;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private LocalProxyOptions _applied = new();
-    // Walking the adapters costs hundreds of milliseconds, so the list is rebuilt on a network change and read
-    // from here in between.
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly Lock _wakeLock = new();
+    private LocalProxyOptions _applied = Disabled;
     private volatile IReadOnlyList<string> _addresses = [];
     private int _addressesStale = 1;
+    private bool _stopping;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public LocalProxyService(SettingsStore settings, AgentControl control, ILogger<LocalProxyService> logger)
+    {
+        _settings = settings;
+        _control = control;
+        _logger = logger;
+        var outbound = new DirectProxyOutbound();
+        _server = new LocalProxyServer(outbound, line => logger.LogInformation("{Line}", line));
+    }
+
+    internal static bool HandlesSetting(string key)
+    {
+        return key.StartsWith("proxy-", StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Whether the listener is up.
@@ -48,47 +72,69 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
     }
 
     /// <summary>
-    /// Reads the settings and moves the listener to them.
+    /// Asks the service to reconcile the listener.
     /// </summary>
-    public async Task RefreshAsync(CancellationToken ct = default)
+    public void RequestRefresh()
+    {
+        lock (_wakeLock)
+        {
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Applies saved settings before acknowledging the request.
+    /// </summary>
+    public async Task RefreshAsync(CancellationToken ct)
+    {
+        if (await ApplyAsync(ct).ConfigureAwait(false))
+        {
+            RequestRefresh();
+        }
+    }
+
+    private async Task<bool> ApplyAsync(CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!_applied.Enabled && !await settings.ProxyEnabledAsync(ct).ConfigureAwait(false))
+            if (_stopping || (!_applied.Enabled && !await _settings.ProxyEnabledAsync(ct).ConfigureAwait(false)))
             {
-                return;
+                return false;
             }
 
-            var current = await settings.LoadAsync(ct).ConfigureAwait(false);
+            var current = await _settings.LoadAsync(ct).ConfigureAwait(false);
             var wanted = current.Proxy();
-            if (wanted.Enabled && Interlocked.Exchange(ref _addressesStale, 0) == 1)
+            var changed = wanted != _applied;
+            var wasRunning = Running;
+            var previousError = Error;
+
+            if (changed || (wanted.Enabled && !wasRunning && wanted.IsValid()))
             {
-                _addresses = LocalProxyServer.UsableAddresses();
+                _server.Apply(wanted);
+                _applied = wanted;
+                if (changed || Running)
+                {
+                    var allowed = Running ? wanted : Disabled;
+                    Firewall(allowed);
+                }
             }
 
-            if (wanted == _applied)
+            var addressesChanged = RefreshAddresses();
+            if (changed || addressesChanged || wasRunning != Running || previousError != Error)
             {
-                return;
+                _control.SignalStatus();
             }
 
-            if (!wanted.Enabled)
-            {
-                _addresses = [];
-                Interlocked.Exchange(ref _addressesStale, 1);
-            }
-
-            _applied = wanted;
-            _server.Apply(wanted);
-            Firewall(wanted);
+            return wanted.Enabled && !Running && wanted.IsValid();
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "the local proxy could not take the settings");
+            _logger.LogWarning(ex, "The local proxy could not apply its settings");
+            return true;
         }
         finally
         {
@@ -96,29 +142,72 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
         }
     }
 
+    private bool RefreshAddresses()
+    {
+        if (!Running)
+        {
+            _addresses = [];
+            Interlocked.Exchange(ref _addressesStale, 1);
+            return false;
+        }
+
+        if (Interlocked.Exchange(ref _addressesStale, 0) == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var addresses = LocalProxyServer.UsableAddresses();
+            if (addresses.SequenceEqual(_addresses))
+            {
+                return false;
+            }
+
+            _addresses = addresses;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _addressesStale, 1);
+            _logger.LogWarning(ex, "Could not read the addresses of the local proxy");
+            return false;
+        }
+    }
+
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var listener = SettingChangeSignal.Listen(ChangeName, RequestRefresh, _logger);
         NetworkChange.NetworkAddressChanged += OnAddressChanged;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                await RefreshAsync(stoppingToken).ConfigureAwait(false);
-                await Task.Delay(PollInterval, stoppingToken).ConfigureAwait(false);
+                var retry = await ApplyAsync(stoppingToken).ConfigureAwait(false);
+                var delay = retry ? RetryInterval : ReconcileInterval;
+                await _wake.WaitAsync(delay, stoppingToken).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
         }
         finally
         {
             NetworkChange.NetworkAddressChanged -= OnAddressChanged;
-            _server.Stop();
-            if (_applied.Enabled)
+            await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
             {
-                var disabled = new LocalProxyOptions();
-                Firewall(disabled);
+                _stopping = true;
+                _server.Stop();
+                if (_applied.Enabled)
+                {
+                    Firewall(Disabled);
+                }
+            }
+            finally
+            {
+                _gate.Release();
             }
         }
     }
@@ -126,15 +215,17 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
     /// <inheritdoc/>
     public override void Dispose()
     {
-        _server.Dispose();
-        _gate.Dispose();
         base.Dispose();
+        _server.Dispose();
     }
 
-    // An address added or dropped anywhere on the machine marks the list for a rebuild on the next poll.
     private void OnAddressChanged(object? sender, EventArgs e)
     {
         Interlocked.Exchange(ref _addressesStale, 1);
+        if (Running)
+        {
+            RequestRefresh();
+        }
     }
 
     // The rule is rewritten whole on every change, so the ports it names are the ports in force.
@@ -149,7 +240,7 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
         var ports = string.Join(',', options.Ports);
         if (Netsh($"advfirewall firewall add rule name=\"{RuleName}\" dir=in action=allow protocol=TCP localport={ports} profile=private,domain"))
         {
-            logger.LogInformation("firewall opened for the local proxy on {Ports}", ports);
+            _logger.LogInformation("firewall opened for the local proxy on {Ports}", ports);
         }
     }
 
@@ -174,7 +265,7 @@ internal sealed class LocalProxyService(SettingsStore settings, ILogger<LocalPro
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "the firewall rule of the local proxy could not be written");
+            _logger.LogWarning(ex, "the firewall rule of the local proxy could not be written");
             return false;
         }
     }

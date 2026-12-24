@@ -308,7 +308,7 @@ internal sealed class Cli(
         SettingsStore settingsStore,
         string key,
         string value,
-        string signalName = AgentMode.ChangeName)
+        string? signalName = null)
     {
         if (!await settingsStore.SetAsync(key, value).ConfigureAwait(false))
         {
@@ -318,7 +318,11 @@ internal sealed class Cli(
 
         if (key == SettingKeys.MultiServer)
         {
-            AgentMode.Notify(signalName);
+            SettingChangeSignal.Notify(signalName ?? AgentMode.ChangeName);
+        }
+        else if (LocalProxyService.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? LocalProxyService.ChangeName);
         }
 
         Console.WriteLine($"set {key} = {value}");

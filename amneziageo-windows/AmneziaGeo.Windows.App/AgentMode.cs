@@ -13,55 +13,7 @@ internal sealed class AgentMode
 
     internal IDisposable? Listen(ILogger logger, string name = ChangeName)
     {
-        try
-        {
-            return new Listener(name, this);
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
-        {
-            logger.LogWarning(ex, "Mode notifications unavailable, using periodic reconciliation");
-            return null;
-        }
-    }
-
-    internal static void Notify(string name = ChangeName)
-    {
-        try
-        {
-            if (EventWaitHandle.TryOpenExisting(name, out var signal))
-            {
-                using (signal)
-                {
-                    signal.Set();
-                }
-            }
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
-        {
-            System.Diagnostics.Trace.TraceWarning("Mode notification failed: {0}", ex);
-        }
-    }
-
-    private sealed class Listener : IDisposable
-    {
-        private readonly EventWaitHandle _signal;
-        private readonly RegisteredWaitHandle _registration;
-
-        /// <summary>
-        /// ctor
-        /// </summary>
-        internal Listener(string name, AgentMode mode)
-        {
-            _signal = new EventWaitHandle(false, EventResetMode.AutoReset, name);
-            _registration = ThreadPool.RegisterWaitForSingleObject(
-                _signal, (_, _) => mode.Wake(), null, Timeout.Infinite, false);
-        }
-
-        public void Dispose()
-        {
-            _registration.Unregister(null);
-            _signal.Dispose();
-        }
+        return SettingChangeSignal.Listen(name, Wake, logger);
     }
 
     private readonly SemaphoreSlim _wake = new(0, 1);

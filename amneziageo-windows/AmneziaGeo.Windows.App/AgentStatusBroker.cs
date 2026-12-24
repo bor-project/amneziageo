@@ -279,6 +279,7 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             {
                 connection.UiAttached = true;
                 hotspot.AttachUi();
+                proxy.RequestRefresh();
                 _ = RefreshHotspotAsync(ct);
             }
 
@@ -3184,9 +3185,9 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
 
         // The local proxy applies live: the listener moves to the new settings before the answer goes back.
-        if (key.StartsWith("proxy-", StringComparison.Ordinal))
+        if (LocalProxyService.HandlesSetting(key))
         {
-            await proxy.RefreshAsync(ct);
+            await proxy.RefreshAsync(ct).ConfigureAwait(false);
             logger.LogInformation("set setting {Key}", key);
             return proxy.Error.Length > 0
                 ? new IpcAck(false, $"the local proxy did not start: {proxy.Error}")

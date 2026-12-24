@@ -319,10 +319,12 @@ public sealed class LocalProxyServer : IDisposable
 
     private bool Bind(IPAddress address, int port, CancellationToken ct)
     {
+        var listener = default(Socket);
         try
         {
-            var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            listener.Bind(new IPEndPoint(address, port));
+            listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            var endpoint = new IPEndPoint(address, port);
+            listener.Bind(endpoint);
             listener.Listen(Backlog);
             _listeners.Add(listener);
             _ = Task.Run(() => AcceptAsync(listener, ct), CancellationToken.None);
@@ -330,6 +332,7 @@ public sealed class LocalProxyServer : IDisposable
         }
         catch (SocketException ex)
         {
+            listener?.Dispose();
             Error = ex.SocketErrorCode == SocketError.AddressAlreadyInUse
                 ? $"port {port} is taken"
                 : $"port {port}: {ex.SocketErrorCode}";

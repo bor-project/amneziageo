@@ -1,6 +1,8 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -13,103 +15,150 @@ namespace AmneziaGeo.Ui.Desktop;
 /// FlashCap camera scanner for desktop (Windows/Linux): opens the default camera, previews frames, and decodes
 /// QR codes from them.
 /// </summary>
-internal sealed class FlashCapQrScanner(Action<Bitmap> onPreview, Action<string> onDecoded) : IQrCameraScanner
+internal sealed class FlashCapQrScanner : IQrCameraScanner
 {
+    private static readonly SemaphoreSlim CameraSlot = new(1, 1);
+
+    private readonly Action<Bitmap> _onPreview;
+    private readonly Action<string> _onDecoded;
+    private readonly CancellationTokenSource _stop = new();
+    private Task _opening = Task.CompletedTask;
     private CaptureDevice? _device;
-    private volatile bool _busy;
-    private volatile bool _disposed;
+    private bool _ownsSlot;
+    private bool _disposing;
+    private int _busy;
     private string? _last;
 
-    /// <inheritdoc/>
-    public async Task StartAsync()
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public FlashCapQrScanner(Action<Bitmap> onPreview, Action<string> onDecoded)
     {
-        // Enumerate devices off the UI thread; the driver bind is slow on first call.
+        _onPreview = onPreview;
+        _onDecoded = onDecoded;
+    }
+
+    /// <inheritdoc/>
+    public Task StartAsync()
+    {
+        _opening = OpenAsync();
+        return _opening;
+    }
+
+    private async Task OpenAsync()
+    {
+        var slot = CameraSlot.WaitAsync(_stop.Token);
+        await slot.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        if (!slot.IsCompletedSuccessfully)
+        {
+            return;
+        }
+
+        _ownsSlot = true;
+        if (_stop.IsCancellationRequested)
+        {
+            return;
+        }
+
         var descriptor = await Task.Run(() => new CaptureDevices().EnumerateDescriptors()
-            .FirstOrDefault(d => d.Characteristics.Length > 0));
-        if (_disposed)
+            .FirstOrDefault(d => d.Characteristics.Length > 0)).ConfigureAwait(false);
+        if (_stop.IsCancellationRequested)
         {
             return;
         }
 
         if (descriptor is null)
         {
-            throw new InvalidOperationException(Loc.Instance.Get("QrScanner_CameraNotFound"));
+            var message = Loc.Instance.Get("QrScanner_CameraNotFound");
+            throw new InvalidOperationException(message);
         }
 
-        // Dispose may fire while the camera is still opening (await below); tear the device down instead of
-        // leaking it. _device stays null until the opened device survives the disposed check.
-        var device = await descriptor.OpenAsync(descriptor.Characteristics[0], OnFrameAsync);
-        if (_disposed)
-        {
-            await device.DisposeAsync();
-            return;
-        }
-
+        var format = descriptor.Characteristics[0];
+        var device = await descriptor.OpenAsync(format, OnFrameAsync).ConfigureAwait(false);
         _device = device;
-        await device.StartAsync();
-        if (_disposed)
+        if (!_stop.IsCancellationRequested)
         {
-            _device = null;
-            await StopDeviceAsync(device);
+            await device.StartAsync().ConfigureAwait(false);
         }
     }
 
     private async Task OnFrameAsync(PixelBufferScope scope)
     {
-        if (_busy)
+        if (_stop.IsCancellationRequested || Interlocked.Exchange(ref _busy, 1) != 0)
         {
             return;
         }
 
-        _busy = true;
-        var image = scope.Buffer.CopyImage();
         try
         {
+            var image = scope.Buffer.CopyImage();
             await Task.Run(() =>
             {
+                if (_stop.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 using var stream = new MemoryStream(image);
                 var bitmap = new Bitmap(stream);
-                onPreview(bitmap);
-
                 var text = QrCodec.Decode(bitmap);
+                if (_stop.IsCancellationRequested)
+                {
+                    bitmap.Dispose();
+                    return;
+                }
+
+                _onPreview(bitmap);
                 if (text is not null && text != _last)
                 {
                     _last = text;
-                    onDecoded(text);
+                    _onDecoded(text);
                 }
-            });
+            }).ConfigureAwait(false);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // A bad frame must not stop capture.
+            Trace.TraceError("{0}", ex);
         }
         finally
         {
-            _busy = false;
+            Volatile.Write(ref _busy, 0);
         }
     }
 
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        var device = _device;
-        _device = null;
-        if (device is not null)
+        if (_disposing)
         {
-            await StopDeviceAsync(device);
+            return;
         }
-    }
 
-    private static async Task StopDeviceAsync(CaptureDevice device)
-    {
+        _disposing = true;
+        _stop.Cancel();
+        await _opening.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         try
         {
-            await device.StopAsync();
-            await device.DisposeAsync();
+            if (_device is { } device)
+            {
+                try
+                {
+                    await device.StopAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    await device.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
-        catch (Exception)
+        finally
         {
+            if (_ownsSlot)
+            {
+                CameraSlot.Release();
+            }
+
+            _stop.Dispose();
         }
     }
 }

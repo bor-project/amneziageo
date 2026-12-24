@@ -16,7 +16,8 @@ internal sealed class FleetLive
     private readonly HashSet<string> _stood = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _fell = new(StringComparer.Ordinal);
     private CancellationTokenSource _change = new();
-    private long _turn;
+    private long _settledRevision = -1;
+    private TaskCompletionSource _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
     /// Fires when a tunnel of the set stands up or gives up.
@@ -33,16 +34,79 @@ internal sealed class FleetLive
     }
 
     /// <summary>
-    /// Counts the rounds the tunnels were brought in line with the set in.
+    /// Marks a revision reconciled.
     /// </summary>
-    public long Turn => Interlocked.Read(ref _turn);
-
-    /// <summary>
-    /// Marks a round done.
-    /// </summary>
-    public void Turned()
+    public void Turned(long revision)
     {
-        Interlocked.Increment(ref _turn);
+        lock (_gate)
+        {
+            if (revision > _settledRevision)
+            {
+                _settledRevision = revision;
+                SignalSettlementLocked();
+            }
+        }
+    }
+
+    public async Task<bool> WaitForSettlementAsync(
+        FleetControl fleet,
+        long revision,
+        bool waitForConnections,
+        TimeSpan budget,
+        CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(budget);
+        while (!deadline.IsCancellationRequested)
+        {
+            var (current, changed) = fleet.Changes();
+            if (current != revision)
+            {
+                return false;
+            }
+
+            var (settled, next) = Settlement();
+            if (settled == revision && (!waitForConnections || AllConnected(fleet.Wanted)) && !next.IsCompleted)
+            {
+                ct.ThrowIfCancellationRequested();
+                return !deadline.IsCancellationRequested && fleet.Changes().Revision == revision;
+            }
+
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, changed);
+            try
+            {
+                await next.WaitAsync(wake.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (wake.IsCancellationRequested)
+            {
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return false;
+    }
+
+    private bool AllConnected(IReadOnlyList<string> wanted)
+    {
+        lock (_gate)
+        {
+            return wanted.All(name => _up.TryGetValue(name, out var control) && control.Connected);
+        }
+    }
+
+    private (long Revision, Task Next) Settlement()
+    {
+        lock (_gate)
+        {
+            return (_settledRevision, _settlement.Task);
+        }
+    }
+
+    private void SignalSettlementLocked()
+    {
+        var waiting = _settlement;
+        _settlement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        waiting.TrySetResult();
     }
 
     /// <summary>
@@ -55,6 +119,7 @@ internal sealed class FleetLive
         {
             old = _change;
             _change = new CancellationTokenSource();
+            SignalSettlementLocked();
         }
 
         old.Cancel();
@@ -119,6 +184,8 @@ internal sealed class FleetLive
             _up.Clear();
             _stood.Clear();
             _fell.Clear();
+            _settledRevision = -1;
+            SignalSettlementLocked();
         }
     }
 

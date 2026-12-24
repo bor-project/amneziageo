@@ -52,13 +52,13 @@ public sealed class ModeSwitchTests
         var turn = Task.Run(async () =>
         {
             await mode.NapAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
-            mode.Leaving();
+            mode.Leaving(mode.Revision);
             mode.MultiServer = true;
             mode.Stood();
         });
 
-        mode.Wake();
-        var settled = await mode.WaitForModeAsync(true, TimeSpan.FromSeconds(5), CancellationToken.None);
+        var revision = mode.Request();
+        var settled = await mode.WaitForModeAsync(true, revision, TimeSpan.FromSeconds(5), CancellationToken.None);
 
         Assert.True(settled);
         await turn;
@@ -71,9 +71,11 @@ public sealed class ModeSwitchTests
         {
             MultiServer = true,
         };
-        mode.Leaving();
-
-        Assert.False(await mode.WaitForModeAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None));
+        var revision = mode.Request();
+        mode.Leaving(revision);
+        var budget = TimeSpan.FromMilliseconds(300);
+        var confirmed = await mode.WaitForModeAsync(true, revision, budget, CancellationToken.None).ConfigureAwait(false);
+        Assert.False(confirmed);
     }
 
     [Fact]
@@ -90,11 +92,14 @@ public sealed class ModeSwitchTests
         var mode = new AgentMode();
         mode.Stood();
 
-        mode.Wake();
-        var settled = await mode.WaitForModeAsync(true, TimeSpan.FromMilliseconds(300), CancellationToken.None);
+        var revision = mode.Request();
+        var budget = TimeSpan.FromMilliseconds(300);
+        var settled = await mode.WaitForModeAsync(true, revision, budget, CancellationToken.None).ConfigureAwait(false);
 
         Assert.False(settled);
-        Assert.True(await mode.WaitForModeAsync(false, TimeSpan.FromMilliseconds(300), CancellationToken.None));
+        mode.ConfirmCurrent(revision);
+        var unchanged = await mode.WaitForModeAsync(false, revision, budget, CancellationToken.None).ConfigureAwait(false);
+        Assert.True(unchanged);
     }
 
     [Fact]
@@ -155,22 +160,24 @@ public sealed class ModeSwitchTests
     private static async Task ChangeDuringStartupSurvivesUntilTheNextReadAsync()
     {
         var mode = new AgentMode();
-        mode.Leaving();
+        var old = mode.Request();
+        mode.Leaving(old);
         var budget = TimeSpan.FromSeconds(5);
-        var waiting = mode.WaitForModeAsync(false, budget, CancellationToken.None);
-        mode.Wake();
-        mode.Wake();
+        var oldWait = mode.WaitForModeAsync(true, old, budget, CancellationToken.None);
+        var current = mode.Request();
+        var currentWait = mode.WaitForModeAsync(true, current, budget, CancellationToken.None);
         mode.MultiServer = true;
         mode.Stood();
-        Assert.False(waiting.IsCompleted);
+        Assert.False(currentWait.IsCompleted);
+        var superseded = await oldWait.ConfigureAwait(false);
+        Assert.False(superseded);
+
         var nap = mode.NapAsync(budget, CancellationToken.None);
         Assert.True(nap.IsCompletedSuccessfully);
         await nap.ConfigureAwait(false);
         Assert.Equal(2, mode.Revision);
-        mode.Leaving();
-        mode.MultiServer = false;
-        mode.Stood();
-        var settled = await waiting.ConfigureAwait(false);
+        mode.ConfirmCurrent(current);
+        var settled = await currentWait.ConfigureAwait(false);
         Assert.True(settled);
     }
 }

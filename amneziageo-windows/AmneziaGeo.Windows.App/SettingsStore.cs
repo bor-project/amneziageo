@@ -396,7 +396,7 @@ internal sealed class SettingsStore(IStateStore store)
     private static string ReadLogLevel(IReadOnlyDictionary<string, string> values, string fallback)
         => values.TryGetValue(LogLevelWatcher.SettingKey, out var value) && LogLevelController.IsValid(value) ? value : fallback;
 
-    private static bool TryParseBool(string value, out bool result)
+    internal static bool TryParseBool(string value, out bool result)
     {
         switch (value.Trim().ToLowerInvariant())
         {

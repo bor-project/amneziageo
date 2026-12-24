@@ -9,7 +9,9 @@ namespace AmneziaGeo.Windows.App;
 internal sealed class AgentMode
 {
     internal const string ChangeName = @"Global\AmneziaGeo.MultiServer.Changed";
-    private TaskCompletionSource _stood = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource _progress = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _startingRevision;
+    private long _standingRevision = -1;
 
     internal IDisposable? Listen(ILogger logger, string name = ChangeName)
     {
@@ -52,18 +54,39 @@ internal sealed class AgentMode
         lock (_wakeLock)
         {
             _standing = true;
-            var waiting = _stood;
-            _stood = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            waiting.TrySetResult();
+            _standingRevision = _startingRevision;
+            SignalProgressLocked();
         }
     }
 
     /// <summary>
     /// Marks the machine as changing over to the other supervisor.
     /// </summary>
-    public void Leaving()
+    public void Leaving(long revision)
     {
-        _standing = false;
+        lock (_wakeLock)
+        {
+            _standing = false;
+            _startingRevision = revision;
+        }
+    }
+
+    internal void ConfirmCurrent(long revision)
+    {
+        lock (_wakeLock)
+        {
+            if (_revision != revision)
+            {
+                return;
+            }
+
+            _startingRevision = revision;
+            if (_standing && _standingRevision != revision)
+            {
+                _standingRevision = revision;
+                SignalProgressLocked();
+            }
+        }
     }
 
     /// <summary>
@@ -71,14 +94,29 @@ internal sealed class AgentMode
     /// </summary>
     public void Wake()
     {
+        Request();
+    }
+
+    internal long Request()
+    {
         lock (_wakeLock)
         {
-            Interlocked.Increment(ref _revision);
+            var revision = Interlocked.Increment(ref _revision);
+            SignalProgressLocked();
             if (_wake.CurrentCount == 0)
             {
                 _wake.Release();
             }
+
+            return revision;
         }
+    }
+
+    private void SignalProgressLocked()
+    {
+        var waiting = _progress;
+        _progress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        waiting.TrySetResult();
     }
 
     /// <summary>
@@ -92,7 +130,11 @@ internal sealed class AgentMode
     /// <summary>
     /// Waits for the requested supervisor to start.
     /// </summary>
-    internal async Task<bool> WaitForModeAsync(bool wanted, TimeSpan budget, CancellationToken ct)
+    internal async Task<bool> WaitForModeAsync(
+        bool wanted,
+        long revision,
+        TimeSpan budget,
+        CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(budget);
@@ -100,13 +142,14 @@ internal sealed class AgentMode
         {
             while (true)
             {
-                var ready = NextStandingAsync(wanted);
-                if (ready is null)
+                timeout.Token.ThrowIfCancellationRequested();
+                var (current, confirmed, next) = StandingOf(wanted, revision);
+                if (!current || confirmed)
                 {
-                    return true;
+                    return confirmed;
                 }
 
-                await ready.WaitAsync(timeout.Token).ConfigureAwait(false);
+                await next.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -115,11 +158,13 @@ internal sealed class AgentMode
         }
     }
 
-    private Task? NextStandingAsync(bool wanted)
+    private (bool Current, bool Confirmed, Task Next) StandingOf(bool wanted, long revision)
     {
         lock (_wakeLock)
         {
-            return _multiServer == wanted && _standing ? null : _stood.Task;
+            var current = _revision == revision;
+            var confirmed = current && _standingRevision == revision && _multiServer == wanted && _standing;
+            return (current, confirmed, _progress.Task);
         }
     }
 }

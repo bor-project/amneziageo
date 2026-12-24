@@ -35,14 +35,20 @@ internal sealed class ModeSwitchService(
             }
 
             var revision = mode.Revision;
-            var wanted = await ReadFlagAsync(stoppingToken).ConfigureAwait(false);
+            var flag = await ReadFlagAsync(stoppingToken).ConfigureAwait(false);
             if (stoppingToken.IsCancellationRequested)
             {
                 break;
             }
 
-            if (revision != mode.Revision || wanted == mode.MultiServer)
+            if (revision != mode.Revision || flag is not { } wanted)
             {
+                continue;
+            }
+
+            if (wanted == mode.MultiServer)
+            {
+                mode.ConfirmCurrent(revision);
                 continue;
             }
 
@@ -54,7 +60,7 @@ internal sealed class ModeSwitchService(
             }
 
             var setStands = fleet.Wanted.Count > 0;
-            mode.Leaving();
+            mode.Leaving(revision);
             await LowerAsync(supervisor);
             var soleBack = SoleComesBack(wanted, mode.SoleWasUp, setStands);
             if (soleBack)
@@ -103,20 +109,20 @@ internal sealed class ModeSwitchService(
         supervisor.Dispose();
     }
 
-    private async Task<bool> ReadFlagAsync(CancellationToken ct)
+    private async Task<bool?> ReadFlagAsync(CancellationToken ct)
     {
         try
         {
             return await settingsStore.MultiServerAsync(ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return mode.MultiServer;
+            return null;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "the several-servers flag could not be read; the machine stays on the supervisor it runs");
-            return mode.MultiServer;
+            return null;
         }
     }
 }

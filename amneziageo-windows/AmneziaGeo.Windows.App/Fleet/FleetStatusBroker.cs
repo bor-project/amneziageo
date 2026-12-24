@@ -191,9 +191,8 @@ internal sealed class FleetStatusBroker(
         }
     }
 
-    // How long a role change is given to stand the set back up, and how often that is looked at.
+    // Limits the wait for the set to reconcile.
     private static readonly TimeSpan SettleWait = TimeSpan.FromSeconds(25);
-    private static readonly TimeSpan SettleStep = TimeSpan.FromMilliseconds(400);
 
     // How long the answer to the several-servers flag waits for the machine to change over.
     private static readonly TimeSpan ChangeOverWait = TimeSpan.FromSeconds(15);
@@ -301,9 +300,11 @@ internal sealed class FleetStatusBroker(
             return;
         }
 
-        var turn = live.Turn;
-        fleet.ReplaceRules(listId, tokens, changes);
-        await SettledAsync(turn, ct, false).ConfigureAwait(false);
+        fleet.ReplaceRules(listId, tokens, changes, out var revision);
+        if (!await SettledAsync(revision, ct, false).ConfigureAwait(false))
+        {
+            log.LogDebug("The VPN fleet did not confirm revision {Revision} for routing list {List}", revision, listId);
+        }
     }
 
     /// <inheritdoc/>
@@ -322,20 +323,19 @@ internal sealed class FleetStatusBroker(
     }
 
     /// <inheritdoc/>
-    protected override async Task<IpcAck?> AppliedAsync(string key, CancellationToken ct)
+    protected override async Task<IpcAck?> AppliedAsync(string key, string value, CancellationToken ct)
     {
-        if (key != SettingKeys.MultiServer)
+        if (key != SettingKeys.MultiServer || !SettingsStore.TryParseBool(value, out var wanted))
         {
             return null;
         }
 
-        mode.Wake();
-        var wanted = await SavedModeAsync(ct).ConfigureAwait(false);
+        var revision = mode.Request();
         var state = wanted ? "on" : "off";
         log.LogInformation("set setting {Key} = {Value}", key, state);
-        return await mode.WaitForModeAsync(wanted, ChangeOverWait, ct).ConfigureAwait(false)
+        return await mode.WaitForModeAsync(wanted, revision, ChangeOverWait, ct).ConfigureAwait(false)
             ? new IpcAck(true, $"several servers is {state}")
-            : new IpcAck(true, $"set {key} = {state} (the machine is still changing over)");
+            : new IpcAck(true, $"set {key} (VPN mode change not confirmed)");
     }
 
     // Whether the running set stands on the caller's library.
@@ -550,11 +550,13 @@ internal sealed class FleetStatusBroker(
             return new IpcAck(false, $"unknown config: {name}");
         }
 
-        var turn = live.Turn;
-        if (fleet.SetRole(name, role))
+        if (fleet.SetRole(name, role, out var revision))
         {
             log.LogInformation("'{Name}' is the {Role} server from now on", name, TunnelRoles.Of(role));
-            await SettledAsync(turn, ct);
+            if (!await SettledAsync(revision, ct).ConfigureAwait(false))
+            {
+                return UnconfirmedChange();
+            }
         }
 
         return new IpcAck(true, $"{name}: {TunnelRoles.Of(role)}");
@@ -597,14 +599,16 @@ internal sealed class FleetStatusBroker(
         }
         else
         {
-            var turn = live.Turn;
-            if (fleet.SetTarget(key, route))
+            if (fleet.SetTarget(key, route, out var revision))
             {
                 var target = route.Target.Format();
                 var fallback = route.Fallback.Format();
                 log.LogInformation("rule '{Rule}' of list {List} rides {Target}, and {Fallback} while that one is not up",
                     args[1], listId, target, fallback);
-                await SettledAsync(turn, ct, false).ConfigureAwait(false);
+                if (!await SettledAsync(revision, ct, false).ConfigureAwait(false))
+                {
+                    return UnconfirmedChange();
+                }
             }
         }
 
@@ -612,32 +616,18 @@ internal sealed class FleetStatusBroker(
         return new IpcAck(true, message);
     }
 
-    // A tunnel reads its duties at bring-up, so a role takes the ones it touches down and back up. The answer
-    // waits for the set to stand again: whoever asked measures through the server it just named.
-    private async Task SettledAsync(
-        long turn,
+    private Task<bool> SettledAsync(
+        long revision,
         CancellationToken ct,
         bool waitForConnections = true)
     {
-        var deadline = DateTimeOffset.UtcNow + SettleWait;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            try
-            {
-                await Task.Delay(SettleStep, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+        return live.WaitForSettlementAsync(fleet, revision, waitForConnections, SettleWait, ct);
+    }
 
-            // The round the request set off has to be over first: until then the set stands as it stood. A
-            // tunnel counts once its server has answered, not once it was asked for.
-            if (live.Turn != turn && (!waitForConnections || fleet.Wanted.All(name => live.Of(name) is { Connected: true })))
-            {
-                return;
-            }
-        }
+    private static IpcAck UnconfirmedChange()
+    {
+        var message = IpcMessage.Key("Agent_FleetChangeUnconfirmed");
+        return new IpcAck(false, message);
     }
 
     // The place a server holds in the chain is its priority: the first carries the machine, the rest are the
@@ -660,11 +650,13 @@ internal sealed class FleetStatusBroker(
             return new IpcAck(false, $"unknown config: {name}");
         }
 
-        var turn = live.Turn;
-        if (fleet.Place(name, slot))
+        if (fleet.Place(name, slot, out var revision))
         {
             log.LogInformation("'{Name}' stands at place {Slot} of the set from now on", name, slot);
-            await SettledAsync(turn, ct);
+            if (!await SettledAsync(revision, ct).ConfigureAwait(false))
+            {
+                return UnconfirmedChange();
+            }
         }
 
         return new IpcAck(true, $"{name}: {slot}");

@@ -3375,7 +3375,8 @@ internal class AgentStatusBroker(
             return new IpcAck(true, $"set {key}");
         }
 
-        if (await AppliedAsync(key, ct).ConfigureAwait(false) is { } applied)
+        var value = args[1];
+        if (await AppliedAsync(key, value, ct).ConfigureAwait(false) is { } applied)
         {
             return applied;
         }
@@ -3387,17 +3388,9 @@ internal class AgentStatusBroker(
     /// <summary>
     /// Answers a setting the machine takes at once; null for one that waits for a reconnect.
     /// </summary>
-    protected virtual Task<IpcAck?> AppliedAsync(string key, CancellationToken ct)
+    protected virtual Task<IpcAck?> AppliedAsync(string key, string value, CancellationToken ct)
     {
         return Task.FromResult<IpcAck?>(null);
-    }
-
-    /// <summary>
-    /// Reads the saved tunnel mode.
-    /// </summary>
-    protected Task<bool> SavedModeAsync(CancellationToken ct)
-    {
-        return settingsStore.MultiServerAsync(ct);
     }
 
     private async Task<IpcAck> CollectDiagnosticsAsync(CancellationToken ct)

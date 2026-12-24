@@ -309,4 +309,28 @@ public sealed class FleetControlTests
         Assert.Equal(["alpha"], fleet.Resume);
         Assert.Equal(["alpha"], fleet.BringBack(string.Empty));
     }
+
+    [Fact]
+    public async Task EarlierFleetRoundsCannotConfirmANewerRequest()
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var budget = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        Assert.True(fleet.Place("alpha", TunnelRoles.Lead, out var first));
+        var original = live.WaitForSettlementAsync(fleet, first, false, budget, ct);
+
+        Assert.True(fleet.Place("bravo", TunnelRoles.Lead, out var second));
+        var current = live.WaitForSettlementAsync(fleet, second, false, budget, ct);
+        live.Turned(first);
+        Assert.False(current.IsCompleted);
+        Assert.False(await original.ConfigureAwait(false));
+
+        live.Turned(second);
+        Assert.True(await current.ConfigureAwait(false));
+        live.Turned(first);
+        var late = live.WaitForSettlementAsync(fleet, second, false, budget, ct);
+        Assert.True(late.IsCompletedSuccessfully);
+        Assert.True(await late.ConfigureAwait(false));
+    }
 }

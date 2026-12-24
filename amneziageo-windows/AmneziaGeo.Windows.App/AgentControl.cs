@@ -241,16 +241,15 @@ internal sealed class AgentControl
     /// <summary>
     /// Completes on the next status change; throws only on shutdown.
     /// </summary>
-    public async Task WaitForStatusAsync(CancellationToken ct)
+    public async Task WaitForStatusAsync(CancellationToken status, CancellationToken ct)
     {
-        var token = StatusToken;
-        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, token))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, status))
         {
             try
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+                await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (linked.IsCancellationRequested)
             {
             }
         }

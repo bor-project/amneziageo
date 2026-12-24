@@ -153,15 +153,17 @@ internal sealed class FleetHostedService(
         {
             // Latched before the set is read, so a request that lands while it is being served is not lost. The
             // stop is one of the three: the wait ends with the supervisor, not only with a request.
-            using (var change = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, fleet.ChangeToken, selected.ChangeToken))
+            var (revision, requested) = fleet.Changes();
+            var selection = selected.ChangeToken;
+            using (var change = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, requested, selection))
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(change.Token, live.ChangeToken))
             {
                 await SyncAsync(stoppingToken, change.Token).ConfigureAwait(false);
                 Mirror();
                 await PersistAsync(stoppingToken).ConfigureAwait(false);
-                if (!_retryRules && !change.IsCancellationRequested)
+                if (!_retryRules && !change.IsCancellationRequested && revision == fleet.Changes().Revision)
                 {
-                    live.Turned();
+                    live.Turned(revision);
                 }
 
                 if (_retryRules)
@@ -621,23 +623,24 @@ internal sealed class FleetHostedService(
     // Wakes the loop when a tunnel of the set stands up or gives up, so the rules addressed to it move with it.
     private async Task WatchAsync(FleetMember member, CancellationToken ct)
     {
-        var stood = member.Control.Connected;
-        var gaveUp = member.Control.ConnectFailed;
+        var stood = false;
+        var gaveUp = false;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await member.Control.WaitForStatusAsync(ct).ConfigureAwait(false);
-                selected.SignalStatus();
-
-                if (member.Control.Connected == stood && member.Control.ConnectFailed == gaveUp)
+                var status = member.Control.StatusToken;
+                var connected = member.Control.Connected;
+                var failed = member.Control.ConnectFailed;
+                if (connected != stood || failed != gaveUp)
                 {
-                    continue;
+                    stood = connected;
+                    gaveUp = failed;
+                    live.Stirred();
                 }
 
-                stood = member.Control.Connected;
-                gaveUp = member.Control.ConnectFailed;
-                live.Stirred();
+                await member.Control.WaitForStatusAsync(status, ct).ConfigureAwait(false);
+                selected.SignalStatus();
             }
         }
         catch (OperationCanceledException)

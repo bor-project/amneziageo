@@ -411,7 +411,10 @@ internal sealed class WsTunnelTransport : IAsyncDisposable
         transport.WriteHeaders();
         transport.Spawn();
         transport._supervisor = Task.Run(() => transport.SuperviseAsync(transport._cts.Token));
-        transport._refresher = Task.Run(() => transport.RefreshAsync(transport._cts.Token));
+        if (header is not null)
+        {
+            transport._refresher = Task.Run(() => transport.RefreshAsync(transport._cts.Token));
+        }
 
         if (await WaitUntilListeningAsync(transport._carrierPort, TimeSpan.FromSeconds(8), ct).ConfigureAwait(false))
         {

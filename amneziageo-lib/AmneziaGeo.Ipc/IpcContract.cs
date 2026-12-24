@@ -447,6 +447,21 @@ public static class IpcContract
     public const string OpLinkNow = "link-now";
 
     /// <summary>
+    /// Replaces the link subscription. Args contain a watch ID followed by the visible configurations.
+    /// </summary>
+    public const string OpWatchLink = "watch-link";
+
+    /// <summary>
+    /// Carries a link sample to its subscriber.
+    /// </summary>
+    public const string LinkSampleType = "link-sample";
+
+    /// <summary>
+    /// Lifetime of a link subscription in milliseconds.
+    /// </summary>
+    public const int LinkWatchLeaseMs = 30_000;
+
+    /// <summary>
     /// Command to check one destination: args are a target token - a domain, an address, "app:pkg=..." /
     /// "app:path=..." or a geo rule ("geosite:telegram"). The ack message holds tab-separated "fact" rows and a
     /// closing "verdict" row saying why that traffic goes where it goes. Stored in the check journal too.

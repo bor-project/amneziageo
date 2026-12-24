@@ -22,6 +22,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     private readonly DispatcherTimer _noticeTimer;
     private readonly DispatcherTimer _networkTimer;
     private readonly DispatcherTimer _linkTimer;
+    internal LinkCardWatch? CardLinks { get; }
 
     // Whether the window is on the screen, a look at the link is in flight, and the agent refused the question.
     private bool _seen = true;
@@ -206,6 +207,10 @@ internal partial class ConnectionViewModel : ViewModelBase
         };
         _linkTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LinkLossProbe.WatchedIntervalMs) };
         _linkTimer.Tick += (_, _) => _ = LookAsync();
+        if (connection is ILinkSampleSource samples)
+        {
+            CardLinks = new LinkCardWatch(connection, samples, LinkIsRunning, ApplyLinkSample, WatchLink);
+        }
         _networkTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _networkTimer.Tick += (_, _) =>
         {
@@ -226,7 +231,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// <summary>
     /// Whether the agent is asked every second what the running tunnel shows.
     /// </summary>
-    public bool LinkWatched => _linkTimer.IsEnabled;
+    public bool LinkWatched => _linkTimer.IsEnabled || CardLinks?.Watching == true;
 
     /// <summary>
     /// Tells whether the window is on the screen; the running tunnel is asked about only while it is.
@@ -255,6 +260,11 @@ internal partial class ConnectionViewModel : ViewModelBase
                 return;
             }
 
+            if (CardLinks is { } cards && (!cards.Legacy || !_seen || !IsConnected || !cards.HasVisibleLinks))
+            {
+                return;
+            }
+
             if (!ack.Ok)
             {
                 _lookRefused = true;
@@ -264,11 +274,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
             if (Put(ack.Message))
             {
-                OnPropertyChanged(nameof(CardProbeText));
-                OnPropertyChanged(nameof(CardProbeBrush));
-                OnPropertyChanged(nameof(CardLossText));
-                OnPropertyChanged(nameof(CardLossBrush));
-                OnPropertyChanged(nameof(LinkLossText));
+                NotifyLinkReading();
             }
         }
         finally
@@ -280,7 +286,15 @@ internal partial class ConnectionViewModel : ViewModelBase
     // Starts and stops the asking: a window on the screen, a tunnel up and an agent that knows the question.
     private void WatchLink()
     {
-        var on = _seen && IsConnected && IsTunnelActive && !_lookRefused;
+        var active = _seen && IsConnected && IsTunnelActive;
+        if (CardLinks is { Legacy: false } cards)
+        {
+            _linkTimer.Stop();
+            cards.SetActive(active);
+            return;
+        }
+
+        var on = active && !_lookRefused && (CardLinks is null || CardLinks.HasVisibleLinks);
         if (on == _linkTimer.IsEnabled)
         {
             return;
@@ -308,20 +322,53 @@ internal partial class ConnectionViewModel : ViewModelBase
                 continue;
             }
 
-            var row = _host.Config.Configs.FirstOrDefault(config => string.Equals(config.Name, read.Config, StringComparison.Ordinal));
-            var now = read.Now;
-            if (row is null || (row.LinkLossPercent == now.LossPercent && row.LinkLossStreak == now.LossStreak && row.LinkRttMs == now.RttMs))
-            {
-                continue;
-            }
-
-            row.LinkLossPercent = now.LossPercent;
-            row.LinkLossStreak = now.LossStreak;
-            row.LinkRttMs = now.RttMs;
-            moved |= ReferenceEquals(row, bound);
+            var row = LinkRow(read.Config);
+            moved |= PutReading(row, read.Now) && ReferenceEquals(row, bound);
         }
 
         return moved;
+    }
+
+    private ConfigItemViewModel? LinkRow(string name)
+    {
+        return _host.Config.Configs.FirstOrDefault(config => string.Equals(config.Name, name, StringComparison.Ordinal));
+    }
+
+    private bool LinkIsRunning(string name)
+    {
+        return string.Equals(name, BoundTarget, StringComparison.Ordinal)
+            || LinkRow(name)?.Status == ConnectionStatus.Connected;
+    }
+
+    private void ApplyLinkSample(LinkUpdate sample)
+    {
+        var row = LinkRow(sample.Config);
+        if (PutReading(row, sample.Now) && string.Equals(sample.Config, BoundTarget, StringComparison.Ordinal))
+        {
+            NotifyLinkReading();
+        }
+    }
+
+    private static bool PutReading(ConfigItemViewModel? row, LinkNow now)
+    {
+        if (row is null || (row.LinkLossPercent == now.LossPercent && row.LinkLossStreak == now.LossStreak && row.LinkRttMs == now.RttMs))
+        {
+            return false;
+        }
+
+        row.LinkLossPercent = now.LossPercent;
+        row.LinkLossStreak = now.LossStreak;
+        row.LinkRttMs = now.RttMs;
+        return true;
+    }
+
+    private void NotifyLinkReading()
+    {
+        OnPropertyChanged(nameof(CardProbeText));
+        OnPropertyChanged(nameof(CardProbeBrush));
+        OnPropertyChanged(nameof(CardLossText));
+        OnPropertyChanged(nameof(CardLossBrush));
+        OnPropertyChanged(nameof(LinkLossText));
     }
 
     // Sends the question about the link; a broken pipe leaves it unanswered.
@@ -744,6 +791,7 @@ internal partial class ConnectionViewModel : ViewModelBase
             IsTunnelActive = snapshot.Active;
         }
 
+        CardLinks?.Refresh();
         ApplySelection(snapshot);
         ApplyRetryPath(snapshot);
         ApplyProtectionWarning(snapshot);
@@ -979,6 +1027,11 @@ internal partial class ConnectionViewModel : ViewModelBase
     partial void OnIsConnectedChanged(bool value)
     {
         _lookRefused &= !value;
+        if (!value)
+        {
+            CardLinks?.Reset();
+        }
+
         WatchLink();
         _host.Config.NotifyActiveConfigChanged();
     }

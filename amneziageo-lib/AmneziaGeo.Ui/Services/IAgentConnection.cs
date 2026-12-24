@@ -28,3 +28,8 @@ internal interface IAgentConnection : IDisposable
         return SendCommandAsync(command);
     }
 }
+
+internal interface ILinkSampleSource
+{
+    event Action<LinkUpdate>? LinkSampleReceived;
+}

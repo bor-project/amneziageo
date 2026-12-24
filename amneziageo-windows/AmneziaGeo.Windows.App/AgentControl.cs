@@ -119,6 +119,8 @@ internal sealed class AgentControl
     /// </summary>
     public LinkNow Now => _probe?.Now ?? LinkNow.Unknown;
 
+    internal LinkLossProbe? Probe => _probe;
+
     /// <summary>
     /// Hands over the probe the running tunnel is measured by; null once the session is over.
     /// </summary>

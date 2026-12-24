@@ -55,7 +55,7 @@
           <!-- Отклик, скорость и потери: иконка и значение, «N/A» вместо пустого места. Отступы стоят на
                группах: скрытая скорость не оставляет прогала. Хвост за краем отсекается. -->
           <controls:TailRow Grid.Row="1" Grid.Column="0" Classes="cardinfo" Margin="0,8,0,0" ClipToBounds="True"
-                            VerticalAlignment="Center">
+                            VerticalAlignment="Center" controls:LinkCard.ConfigName="{Binding Name}">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,10,0">
                 <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13"

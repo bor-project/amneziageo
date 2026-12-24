@@ -35,6 +35,11 @@ public sealed class StatusPipeClient
     public event Action<StatusSnapshot>? SnapshotReceived;
 
     /// <summary>
+    /// Raised when a watched link sample arrives.
+    /// </summary>
+    public event Action<LinkUpdate>? LinkSampleReceived;
+
+    /// <summary>
     /// Whether the client is currently connected to the agent.
     /// </summary>
     public bool IsConnected => _writer is not null;
@@ -212,6 +217,10 @@ public sealed class StatusPipeClient
         else if (envelope is { Type: IpcContract.AckType, Ack: not null })
         {
             _turns.Deliver(envelope.Ack);
+        }
+        else if (envelope is { Type: IpcContract.LinkSampleType, Link: not null })
+        {
+            LinkSampleReceived?.Invoke(envelope.Link);
         }
     }
 }

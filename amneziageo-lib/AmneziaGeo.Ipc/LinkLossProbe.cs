@@ -106,6 +106,8 @@ public sealed class LinkLossProbe
 
     // Until when the echoes go at the watched pace, and the handle a long pause is cut short by.
     private long _watchedUntil;
+    private readonly Dictionary<Action<LinkNow>, long> _observers = new();
+    private volatile bool _observed;
     private CancellationTokenSource? _wake;
 
     /// <summary>
@@ -166,7 +168,27 @@ public sealed class LinkLossProbe
     /// <summary>
     /// Whether the echoes go at the watched pace.
     /// </summary>
-    public bool Watched => _clock() < Interlocked.Read(ref _watchedUntil);
+    public bool Watched
+    {
+        get
+        {
+            var now = _clock();
+            if (now < Interlocked.Read(ref _watchedUntil))
+            {
+                return true;
+            }
+
+            if (!_observed)
+            {
+                return false;
+            }
+
+            lock (_lock)
+            {
+                return HasObservers(now);
+            }
+        }
+    }
 
     /// <summary>
     /// Whether any target has answered. Nothing here separates a target the tunnel does not carry from one that
@@ -241,6 +263,81 @@ public sealed class LinkLossProbe
             return;
         }
 
+        Wake();
+    }
+
+    /// <summary>
+    /// Delivers the latest reading and its changes until the subscription ends.
+    /// </summary>
+    public IDisposable Observe(Action<LinkNow> deliver)
+    {
+        var now = _clock();
+        var watching = Watched;
+        lock (_lock)
+        {
+            _observers.Add(deliver, now + IpcContract.LinkWatchLeaseMs);
+            _observed = true;
+            deliver(_now);
+        }
+
+        if (!watching)
+        {
+            Wake();
+        }
+
+        return new Observation(this, deliver);
+    }
+
+    private bool HasObservers(long now)
+    {
+        foreach (var (deliver, deadline) in _observers)
+        {
+            if (deadline <= now)
+            {
+                _observers.Remove(deliver);
+            }
+        }
+
+        _observed = _observers.Count > 0;
+        return _observed;
+    }
+
+    private void Publish(LinkNow reading, long now)
+    {
+        if (_now == reading)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _now, reading);
+        if (!HasObservers(now))
+        {
+            return;
+        }
+
+        foreach (var deliver in _observers.Keys)
+        {
+            deliver(reading);
+        }
+    }
+
+    private void Unobserve(Action<LinkNow> deliver)
+    {
+        lock (_lock)
+        {
+            if (!_observers.Remove(deliver) || _observers.Count > 0)
+            {
+                return;
+            }
+
+            _observed = false;
+        }
+
+        Wake();
+    }
+
+    private void Wake()
+    {
         try
         {
             Volatile.Read(ref _wake)?.Cancel();
@@ -248,6 +345,23 @@ public sealed class LinkLossProbe
         catch (ObjectDisposedException)
         {
         }
+    }
+
+    private sealed class Observation : IDisposable
+    {
+        private readonly LinkLossProbe _probe;
+        private readonly Action<LinkNow> _deliver;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public Observation(LinkLossProbe probe, Action<LinkNow> deliver)
+        {
+            _probe = probe;
+            _deliver = deliver;
+        }
+
+        public void Dispose() => _probe.Unobserve(_deliver);
     }
 
     // The pause before the next echo: a second while a target is looked for or the screen shows the link, else the probe's own.
@@ -330,7 +444,8 @@ public sealed class LinkLossProbe
             _out = false;
             _skip = 0;
             _cut = false;
-            Volatile.Write(ref _now, LinkNow.Unknown);
+            var now = _clock();
+            Publish(LinkNow.Unknown, now);
         }
     }
 
@@ -390,7 +505,8 @@ public sealed class LinkLossProbe
             }
 
             Follow(rttMs, now);
-            Volatile.Write(ref _now, Shown(now));
+            var reading = Shown(now);
+            Publish(reading, now);
         }
     }
 

@@ -8,7 +8,7 @@ namespace AmneziaGeo.Windows.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection
+internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource
 {
     // Real UI presence; the agent keeps the tunnel up only while a UI is attached.
     private readonly StatusPipeClient _client = new() { AnnounceUi = true };
@@ -31,6 +31,9 @@ internal sealed class AgentConnection : IAgentConnection
     /// </summary>
     public event Action<StatusSnapshot>? SnapshotReceived;
 
+    /// <inheritdoc/>
+    public event Action<LinkUpdate>? LinkSampleReceived;
+
     /// <summary>
     /// Starts the background connection loop.
     /// </summary>
@@ -39,6 +42,7 @@ internal sealed class AgentConnection : IAgentConnection
         _client.Connected += () => Connected?.Invoke();
         _client.Disconnected += () => Disconnected?.Invoke();
         _client.SnapshotReceived += snapshot => SnapshotReceived?.Invoke(snapshot);
+        _client.LinkSampleReceived += sample => LinkSampleReceived?.Invoke(sample);
         _client.Connected += () => ClientLog.Attach(SendLogAsync);
         _client.Disconnected += ClientLog.Detach;
         _loop = _client.RunAsync(_cts.Token);

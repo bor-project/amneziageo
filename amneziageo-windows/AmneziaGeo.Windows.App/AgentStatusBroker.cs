@@ -221,6 +221,11 @@ internal class AgentStatusBroker(
                 hotspot.DetachUi();
             }
 
+            if (connection.LinkWatch is { } watch)
+            {
+                await watch.DisposeAsync().ConfigureAwait(false);
+            }
+
             connection.Dispose();
             logger.LogInformation("status client disconnected");
         }
@@ -297,6 +302,15 @@ internal class AgentStatusBroker(
             return;
         }
 
+        if (envelope.Command.Op == IpcContract.OpWatchLink)
+        {
+            var watchAck = SetLinkWatch(connection, envelope.Command.Args, ct);
+            var reply = new IpcEnvelope(IpcContract.AckType, Ack: watchAck);
+            var watchLine = JsonSerializer.Serialize(reply, IpcJson.Options);
+            await connection.SendAsync(watchLine, ct).ConfigureAwait(false);
+            return;
+        }
+
         var ack = await ExecuteCommandAsync(envelope.Command, ct);
         var ackLine = JsonSerializer.Serialize(new IpcEnvelope(IpcContract.AckType, Ack: ack), IpcJson.Options);
         await connection.SendAsync(ackLine, ct);
@@ -304,6 +318,34 @@ internal class AgentStatusBroker(
         {
             await BroadcastIfChangedAsync(ct);
         }
+    }
+
+    private IpcAck SetLinkWatch(
+        PipeConnection connection,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        if (connection.TrayOnly || args.Count == 0 || connection.Scope is not { } scope)
+        {
+            return new IpcAck(false, "invalid link watch");
+        }
+
+        var id = args[0];
+        var owned = activeScope.IsOwnedBy(scope.UserRoot, scope.Sid);
+        if (args.Count == 1 || !owned)
+        {
+            connection.LinkWatch?.Clear(id);
+            return new IpcAck(true, string.Empty);
+        }
+
+        connection.LinkWatch ??= new LinkPipeWatch(
+            connection.SendAsync,
+            () => activeScope.IsOwnedBy(scope.UserRoot, scope.Sid),
+            logger,
+            ct);
+        var names = args.Skip(1).Distinct(StringComparer.Ordinal);
+        connection.LinkWatch.Replace(id, names, checks.LinkProbe);
+        return new IpcAck(true, string.Empty);
     }
 
     private async Task<IpcAck> ExecuteCommandAsync(IpcCommand command, CancellationToken ct)

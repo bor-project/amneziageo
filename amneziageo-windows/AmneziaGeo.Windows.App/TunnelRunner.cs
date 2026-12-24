@@ -698,6 +698,7 @@ internal sealed partial class TunnelRunner(
         var runningPeer = DescribePeer(node, original, config);
         var signalOpened = false;
         var firewallReady = Task.CompletedTask;
+        var guardSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var changes = new SemaphoreSlim(1, 1);
         var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
         async Task<string> ChangeAsync(string op, CancellationToken ct)
@@ -812,9 +813,10 @@ internal sealed partial class TunnelRunner(
                 return ChangeAsync(op, ct);
             }
 
-            if (op == RuntimeSnapshotPipe.OpVpnPeer)
+            if (op is RuntimeSnapshotPipe.OpVpnPeer or RuntimeSnapshotPipe.OpGuardedVpnPeer)
             {
-                return Task.FromResult(System.Text.Json.JsonSerializer.Serialize(runningPeer with { Guarded = killSwitch && firewall.Enabled }));
+                var requireGuard = op == RuntimeSnapshotPipe.OpGuardedVpnPeer;
+                return ReportVpnPeerAsync(requireGuard, ct);
             }
 
             if (op == RuntimeSnapshotPipe.OpCancelStartup)
@@ -824,6 +826,17 @@ internal sealed partial class TunnelRunner(
             }
 
             return ServeAsync(op, routing, name, ct);
+        }
+
+        async Task<string> ReportVpnPeerAsync(bool requireGuard, CancellationToken ct)
+        {
+            if (requireGuard)
+            {
+                await guardSettled.Task.WaitAsync(ct).ConfigureAwait(false);
+            }
+
+            var report = runningPeer with { Guarded = killSwitch && firewall.Enabled };
+            return System.Text.Json.JsonSerializer.Serialize(report);
         }
 
         _ = Task.Run(() => RuntimeSnapshotPipe.ServeAsync(name, HandleRuntimeAsync, logger, sessionCts.Token));
@@ -1171,7 +1184,11 @@ internal sealed partial class TunnelRunner(
         // Permits the selected carrier executable.
         var underlayAppPath = selectedProxy?.Record.Proxy.Transport is "http" or "xhttp" or "quic" ? XHttpProcess.ExecutablePath
             : legacyCarrier ? TunnelPaths.WsTunnelExe() : useCarrier ? Environment.ProcessPath : null;
-        firewallReady = Task.Run(() => ArmFirewallAsync(name, killSwitch, !stripV6, underlayAppPath, bypassCidrs, peers, endpoint, routing, inboundRoutes.Count == 0, signal, otherVpns, sessionCts.Token));
+        var dualStack = !stripV6;
+        var blockInbound = inboundRoutes.Count == 0;
+        var armToken = sessionCts.Token;
+        firewallReady = Task.Run(() => ArmFirewallAsync(name, killSwitch, dualStack, underlayAppPath, bypassCidrs, peers,
+            endpoint, routing, blockInbound, signal, otherVpns, guardSettled, armToken));
 
         // Re-flush after the adapter appears to drop bring-up-window poison.
         if (applied)
@@ -2700,7 +2717,20 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    private async Task ArmFirewallAsync(string name, bool killSwitch, bool dualStack, string? underlayAppPath, IReadOnlyList<string> extraLanCidrs, IReadOnlyList<string> peers, IPAddress? endpoint, RoutingCache? routing, bool blockInbound, SignalPlace? signal, OtherVpnKeeper? otherVpns, CancellationToken ct)
+    private async Task ArmFirewallAsync(
+        string name,
+        bool killSwitch,
+        bool dualStack,
+        string? underlayAppPath,
+        IReadOnlyList<string> extraLanCidrs,
+        IReadOnlyList<string> peers,
+        IPAddress? endpoint,
+        RoutingCache? routing,
+        bool blockInbound,
+        SignalPlace? signal,
+        OtherVpnKeeper? otherVpns,
+        TaskCompletionSource guardSettled,
+        CancellationToken ct)
     {
         try
         {
@@ -2746,6 +2776,7 @@ internal sealed partial class TunnelRunner(
                 FirewallArmRetryDelay,
                 attempt => logger.LogWarning("the leak protection did not take on attempt {Attempt}, usually because a previous session is still letting go of it; retrying in {Delay}s", attempt, FirewallArmRetryDelay.TotalSeconds),
                 ct).ConfigureAwait(false);
+            guardSettled.TrySetResult();
             if (armed)
             {
                 // Arming rebuilds the filter set, so host permits from the previous generation are gone with it.
@@ -2771,6 +2802,10 @@ internal sealed partial class TunnelRunner(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Name}: setting up the leak protection failed; the tunnel runs without it until the next reconnect", name);
+        }
+        finally
+        {
+            guardSettled.TrySetResult();
         }
     }
 

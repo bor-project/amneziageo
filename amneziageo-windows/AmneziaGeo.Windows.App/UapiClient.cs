@@ -357,9 +357,68 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
             return null;
         }
 
-        long handshake = 0;
-        long rx = 0;
-        long tx = 0;
+        return ParsePeerStatus(state);
+    }
+
+    public async Task<PeerStatus?> ReadStartupPeerAsync(
+        string tunnelName,
+        uint pid,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        var device = TunnelDevice.NameOf(tunnelName);
+        var gone = _gone.GetOrAdd(device, _ => new CancellationTokenSource()).Token;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, gone);
+        deadline.CancelAfter(timeout);
+        var token = deadline.Token;
+        var pipeName = PipeName(device);
+        using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            await client.ConnectAsync(token).ConfigureAwait(false);
+            if (!ServiceStatusWatch.OwnsPipe(client.SafePipeHandle, pid))
+            {
+                return null;
+            }
+
+            var payload = "get=1\n\n"u8.ToArray();
+            await client.WriteAsync(payload, token).ConfigureAwait(false);
+            var state = new StringBuilder();
+            using var reader = new StreamReader(client, Encoding.UTF8, false, 1024, true);
+            while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
+            {
+                if (line == "errno=0")
+                {
+                    var response = state.ToString();
+                    return ParsePeerStatus(response);
+                }
+
+                state.AppendLine(line);
+            }
+
+            return null;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogTrace(ex, "the startup pipe for {Tunnel} did not answer", tunnelName);
+            return null;
+        }
+    }
+
+    private static string PipeName(string device)
+    {
+        return $@"ProtectedPrefix\Administrators\AmneziaWG\{device}";
+    }
+
+    private static PeerStatus ParsePeerStatus(string state)
+    {
+        var handshake = 0L;
+        var rx = 0L;
+        var tx = 0L;
         foreach (var line in state.Split('\n'))
         {
             if (line.StartsWith("last_handshake_time_sec=", StringComparison.Ordinal)
@@ -389,7 +448,7 @@ internal sealed class UapiClient(ILogger<UapiClient> logger) : ITunnelAllowedIps
     {
         var device = TunnelDevice.NameOf(tunnelName);
         var gone = _gone.GetOrAdd(device, _ => new CancellationTokenSource()).Token;
-        var pipeName = $@"ProtectedPrefix\Administrators\AmneziaWG\{device}";
+        var pipeName = PipeName(device);
         using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
         {
             try

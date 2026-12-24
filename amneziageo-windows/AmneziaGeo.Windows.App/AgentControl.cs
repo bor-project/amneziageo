@@ -258,6 +258,30 @@ internal sealed class AgentControl
         ct.ThrowIfCancellationRequested();
     }
 
+    public async Task WaitForConnectOutcomeAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        var token = deadline.Token;
+        while (!token.IsCancellationRequested)
+        {
+            var update = StatusToken;
+            if (Connected || ConnectFailed)
+            {
+                return;
+            }
+
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(token, update);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, wake.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (wake.IsCancellationRequested)
+            {
+            }
+        }
+    }
+
     /// <summary>
     /// Completes once a tunnel is desired, idling on the change signal until then.
     /// </summary>

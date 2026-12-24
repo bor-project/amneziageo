@@ -51,6 +51,12 @@ internal sealed class ConnectWindow(DateTimeOffset start, TimeSpan launch, TimeS
         return _failed || now >= End();
     }
 
+    public TimeSpan Remaining(DateTimeOffset now)
+    {
+        var time = End() - now;
+        return time > TimeSpan.Zero ? time : TimeSpan.Zero;
+    }
+
     // The launch deadline, moved out to the end of the server's window.
     private DateTimeOffset End()
     {

@@ -300,8 +300,7 @@ internal sealed class FleetHostedService(
     }
 
     // How long one server is given to come up before the next one behind it is asked for.
-    private static readonly TimeSpan RaiseStep = TimeSpan.FromMilliseconds(300);
-    private const int RaiseSteps = 40;
+    private static readonly TimeSpan RaiseLimit = TimeSpan.FromSeconds(12);
 
     // Brings the running tunnels in line with the set.
     private async Task SyncAsync(CancellationToken ct, CancellationToken change)
@@ -363,7 +362,7 @@ internal sealed class FleetHostedService(
 
             Start(name, ct);
             moved = true;
-            await SettleAsync(name, change);
+            await SettleAsync(name, change).ConfigureAwait(false);
         }
 
         if (moved)
@@ -406,7 +405,7 @@ internal sealed class FleetHostedService(
             }
 
             Start(name, ct);
-            await SettleAsync(name, change);
+            await SettleAsync(name, change).ConfigureAwait(false);
         }
 
         _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
@@ -459,26 +458,9 @@ internal sealed class FleetHostedService(
         return [.. names.OrderBy(name => place.TryGetValue(name, out var at) ? at : int.MaxValue)];
     }
 
-    // Waits for a server to come up or refuse before the next one is asked for. Any move of the set ends the
-    // wait, so a switch thrown again does not queue behind the one being raised.
-    private async Task SettleAsync(string name, CancellationToken change)
+    private Task SettleAsync(string name, CancellationToken change)
     {
-        for (var at = 0; at < RaiseSteps && !change.IsCancellationRequested; at++)
-        {
-            if (live.Of(name) is { Connected: true } or { ConnectFailed: true })
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(RaiseStep, change);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
+        return _members[name].Control.WaitForConnectOutcomeAsync(RaiseLimit, change);
     }
 
     // Hands every tunnel of the set the ones standing alongside it and has them square their leak protection with

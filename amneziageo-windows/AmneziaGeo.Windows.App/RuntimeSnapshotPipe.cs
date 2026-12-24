@@ -19,6 +19,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpDnsListener = "dns-listener";
     public const string OpLogSettings = "log-settings";
     public const string OpVpnPeer = "vpn-peer";
+    public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
     internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
         IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded);
@@ -149,7 +150,7 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                if (op is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings)
+                if (op is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer)
                 {
                     using var service = WindowsIdentity.GetCurrent();
                     var allowed = false;
@@ -244,8 +245,16 @@ internal static class RuntimeSnapshotPipe
     public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
         ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);
 
-    public static Task<VpnPeer?> ReadVpnPeerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
-        ReadAsync<VpnPeer>(tunnel, OpVpnPeer, logger, ct);
+    public static Task<VpnPeer?> ReadVpnPeerAsync(
+        string tunnel,
+        uint pid,
+        bool requireGuard,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        var operation = requireGuard ? OpGuardedVpnPeer : OpVpnPeer;
+        return ReadAsync<VpnPeer>(tunnel, operation, logger, ct, pid, timeoutMs: 10_000);
+    }
 
     internal static Task<Fleet.KnownNames?> ReadKnownNamesAsync(string tunnel, ILogger logger, CancellationToken ct)
     {
@@ -271,22 +280,34 @@ internal static class RuntimeSnapshotPipe
         return ReadAsync<GatewaySession>(tunnel, OpGateway, logger, ct);
     }
 
-    private static async Task<T?> ReadAsync<T>(string tunnel, string operation, ILogger logger, CancellationToken ct) where T : class
+    private static async Task<T?> ReadAsync<T>(
+        string tunnel,
+        string operation,
+        ILogger logger,
+        CancellationToken ct,
+        uint? expectedPid = null,
+        int timeoutMs = ConnectTimeoutMs) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(ConnectTimeoutMs);
+        deadline.CancelAfter(timeoutMs);
         try
         {
             var path = Name(tunnel);
             var options = PipeOptions.Asynchronous;
-            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings)
+            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer)
             {
                 options |= PipeOptions.CurrentUserOnly;
             }
 
             using var client = new NamedPipeClientStream(".", path, PipeDirection.InOut, options, TokenImpersonationLevel.Identification);
             await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
-            await client.WriteAsync(Encoding.UTF8.GetBytes(operation + "\n"), deadline.Token).ConfigureAwait(false);
+            if (expectedPid is { } pid && !ServiceStatusWatch.OwnsPipe(client.SafePipeHandle, pid))
+            {
+                return null;
+            }
+
+            var payload = Encoding.UTF8.GetBytes(operation + "\n");
+            await client.WriteAsync(payload, deadline.Token).ConfigureAwait(false);
             await client.FlushAsync(deadline.Token).ConfigureAwait(false);
             using var reader = new StreamReader(client, Encoding.UTF8);
             var reply = await reader.ReadToEndAsync(deadline.Token).ConfigureAwait(false);

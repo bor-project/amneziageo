@@ -43,18 +43,27 @@ internal partial class LogsViewModel : ViewModelBase
     private long? _cursor;
     private readonly List<long?> _cursorStack = [];
     private long _windowFirstId;
+    private IReadOnlyList<long> _rowIds = [];
+    private int _viewRevision;
 
     // Coalesces overlapping loads: the newest requested cursor wins.
     private bool _loadBusy;
     private bool _reloadQueued;
     private long? _queuedCursor;
     private bool _queuedShowLoader;
-
-    // Polls the live tail while the section is open on the viewer with follow on (snapshots no longer carry logs).
+    private bool _queuedFollowOnly;
     private readonly DispatcherTimer _pollTimer;
+    private readonly ILogChangeSource? _changeSource;
+    private string? _watchedTable;
+    private bool _watchBusy;
+    private bool _watchUnavailable;
+    private int _connectionRevision;
 
-    // Ticks of the poll, counted so a source that costs the agent more than a tail read is asked less often.
-    private int _tick;
+    private bool CanFollow => IsActive && !_resting && LogFollow && !IsFrozen;
+
+    private string? WantedTable => CanFollow && IsStoredLog && _changeSource is not null && !_watchUnavailable
+        ? SelectedLogType
+        : null;
 
     // The configuration report, as the agent rendered it.
     private string _report = string.Empty;
@@ -77,6 +86,12 @@ internal partial class LogsViewModel : ViewModelBase
         BuildWays();
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += (_, _) => OnPollTick();
+        _changeSource = connection as ILogChangeSource;
+        if (_changeSource is not null)
+        {
+            _changeSource.LogChanged += OnLogChanged;
+            _connection.Connected += () => Dispatcher.UIThread.Post(ResetWatch);
+        }
     }
 
     private void OnCultureChanged()
@@ -102,7 +117,7 @@ internal partial class LogsViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Whether the logs section is the one currently shown; gates the tail poll.
+    /// Whether the journal page is shown.
     /// </summary>
     public bool IsActive { get; private set; }
 
@@ -115,18 +130,20 @@ internal partial class LogsViewModel : ViewModelBase
     private bool _resting;
 
     /// <summary>
-    /// Останавливает опрос журнала, пока окна нет на экране, и возвращает его вместе с окном.
+    /// Приостанавливает обновление журнала при скрытии окна.
     /// </summary>
     public void Rest(bool on)
     {
-        _resting = on;
-        if (on)
+        if (_resting == on)
         {
-            _pollTimer.Stop();
+            return;
         }
-        else if (IsActive)
+
+        _resting = on;
+        UpdateFollow();
+        if (CanFollow && WantedTable is null)
         {
-            _pollTimer.Start();
+            OnPollTick();
         }
     }
 
@@ -800,7 +817,8 @@ internal partial class LogsViewModel : ViewModelBase
 
     partial void OnIsFrozenChanged(bool value)
     {
-        if (!value)
+        UpdateFollow();
+        if (!value && WantedTable is null)
         {
             OnPollTick();
         }
@@ -877,15 +895,22 @@ internal partial class LogsViewModel : ViewModelBase
     /// </summary>
     public bool ShowControlBar => IsStoredLog || IsFrozen;
 
-    // Whether the view snaps to the live tail on each poll.
+    // Whether the viewer follows the latest entries.
     [ObservableProperty]
     private bool _logFollow = true;
 
     partial void OnLogFollowChanged(bool value)
     {
-        if (value)
+        if (value && (_cursor is not null || _cursorStack.Count != 0 || LogCanPageNewer))
         {
             ResetAndReload();
+            return;
+        }
+
+        UpdateFollow();
+        if (value && WantedTable is null)
+        {
+            OnPollTick();
         }
     }
 
@@ -918,7 +943,7 @@ internal partial class LogsViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Marks the section active or not; opening it loads the live tail and starts the poll, leaving it frees it.
+    /// Opens or releases the journal view.
     /// </summary>
     public void SetActive(bool active)
     {
@@ -931,14 +956,10 @@ internal partial class LogsViewModel : ViewModelBase
         if (active)
         {
             ResetAndReload();
-            if (!_resting)
-            {
-                _pollTimer.Start();
-            }
         }
         else
         {
-            _pollTimer.Stop();
+            UpdateFollow();
             ClearView();
         }
     }
@@ -949,8 +970,16 @@ internal partial class LogsViewModel : ViewModelBase
     public void Reset()
     {
         IsActive = false;
-        _pollTimer.Stop();
+        ResetWatch();
         ClearView();
+    }
+
+    private void ResetWatch()
+    {
+        _connectionRevision++;
+        _watchedTable = null;
+        _watchUnavailable = false;
+        UpdateFollow();
     }
 
     private void ClearView()
@@ -958,6 +987,10 @@ internal partial class LogsViewModel : ViewModelBase
         _cursor = null;
         _cursorStack.Clear();
         _windowFirstId = 0;
+        _viewRevision++;
+        _reloadQueued = false;
+        _queuedShowLoader = false;
+        _rowIds = [];
         _lines = [];
         _carried = SessionReport.Empty;
         _report = string.Empty;
@@ -981,30 +1014,95 @@ internal partial class LogsViewModel : ViewModelBase
 #pragma warning disable MVVMTK0034
         _logFollow = true;
 #pragma warning restore MVVMTK0034
+        _viewRevision++;
+        _rowIds = [];
         OnPropertyChanged(nameof(LogFollow));
         Reload(null, showLoader);
+        UpdateFollow();
     }
 
     private void OnPollTick()
     {
-        if (!IsActive || !LogFollow || IsFrozen)
+        if (CanFollow && WantedTable is null)
         {
-            return;
+            Reload(null, showLoader: false, followOnly: true);
+        }
+    }
+
+    private void UpdateFollow()
+    {
+        if (CanFollow && WantedTable is null)
+        {
+            var interval = TimeSpan.FromSeconds(IsRuntimeLog ? 2 : 1);
+            _pollTimer.Interval = interval;
+            _pollTimer.Start();
+        }
+        else
+        {
+            _pollTimer.Stop();
         }
 
-        // The configuration and the destinations cost the agent a round of reads to answer and move far more
-        // slowly than a tail does, so they are re-read every other tick.
-        _tick++;
-        if (IsRuntimeLog && _tick % 2 != 0)
+        if (!_watchBusy && _watchedTable != WantedTable)
         {
-            return;
+            _ = SyncWatchAsync();
         }
+    }
 
-        // A runtime source has no history to walk, so a tick always re-reads it.
-        if (IsRuntimeLog || (_cursor is null && _cursorStack.Count == 0))
+    private async Task SyncWatchAsync()
+    {
+        _watchBusy = true;
+        try
         {
-            Reload(null, showLoader: false);
+            while (_watchedTable != WantedTable)
+            {
+                var table = WantedTable;
+                var revision = _connectionRevision;
+                _watchedTable = table;
+                var args = table is null ? Array.Empty<string>() : [table];
+                var command = new IpcCommand(IpcContract.OpWatchLog, args);
+                var accepted = await SendWatchAsync(command);
+                if (revision != _connectionRevision || table is null)
+                {
+                    continue;
+                }
+
+                _watchUnavailable = !accepted;
+                if (table == WantedTable)
+                {
+                    Reload(null, showLoader: false, followOnly: true);
+                }
+            }
         }
+        finally
+        {
+            _watchBusy = false;
+            UpdateFollow();
+        }
+    }
+
+    private async Task<bool> SendWatchAsync(IpcCommand command)
+    {
+        try
+        {
+            var ack = await _connection.SendCommandRawAsync(command);
+            return ack.Ok;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            return false;
+        }
+    }
+
+    private void OnLogChanged()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (WantedTable is { } table && _watchedTable == table)
+            {
+                Reload(null, showLoader: false, followOnly: true);
+            }
+        });
     }
 
     [RelayCommand(CanExecute = nameof(CanPageOlder))]
@@ -1062,16 +1160,21 @@ internal partial class LogsViewModel : ViewModelBase
             return;
         }
 
+        var source = SelectedLogType;
+        var revision = _viewRevision;
+        var command = new IpcCommand(IpcContract.OpClearLog, [source]);
         try
         {
-            await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpClearLog, [SelectedLogType]));
+            var ack = await _connection.SendCommandAsync(command);
+            if (ack.Ok && IsActive && revision == _viewRevision)
+            {
+                ResetAndReload();
+            }
         }
-        catch
+        catch (Exception ex)
         {
-            return;
+            System.Diagnostics.Debug.WriteLine(ex);
         }
-
-        ResetAndReload();
     }
 
     /// <summary>
@@ -1118,10 +1221,16 @@ internal partial class LogsViewModel : ViewModelBase
 
     // Queues a load of the window ending at beforeId (null = tail); coalesces so the newest request wins.
     // showLoader marks a user-driven load (shows the loader); the background tail poll passes false.
-    private void Reload(long? beforeId, bool showLoader)
+    private void Reload(long? beforeId, bool showLoader, bool followOnly = false)
     {
+        if (!IsActive || _resting || (followOnly && _reloadQueued && !_queuedFollowOnly))
+        {
+            return;
+        }
+
         _queuedCursor = beforeId;
         _queuedShowLoader |= showLoader;
+        _queuedFollowOnly = followOnly;
         _reloadQueued = true;
         _ = PumpAsync();
     }
@@ -1142,6 +1251,13 @@ internal partial class LogsViewModel : ViewModelBase
                 var showLoader = _queuedShowLoader;
                 _queuedShowLoader = false;
                 var cursor = _queuedCursor;
+                var followOnly = _queuedFollowOnly;
+                if (_resting || (followOnly && !CanFollow))
+                {
+                    continue;
+                }
+
+                var revision = _viewRevision;
                 if (showLoader)
                 {
                     IsLoading = true;
@@ -1149,7 +1265,7 @@ internal partial class LogsViewModel : ViewModelBase
 
                 try
                 {
-                    await LoadAsync(cursor);
+                    await LoadAsync(cursor, revision, followOnly);
                 }
                 finally
                 {
@@ -1167,17 +1283,20 @@ internal partial class LogsViewModel : ViewModelBase
         }
     }
 
-    private async Task LoadAsync(long? beforeId)
+    private bool CanApply(int revision, bool followOnly) =>
+        revision == _viewRevision && IsActive && (!followOnly || CanFollow);
+
+    private async Task LoadAsync(long? beforeId, int revision, bool followOnly)
     {
         if (IsLiveLog)
         {
-            await LoadCarriedAsync();
+            await LoadCarriedAsync(revision, followOnly);
             return;
         }
 
         if (IsConfigLog)
         {
-            await LoadRuntimeConfigAsync();
+            await LoadRuntimeConfigAsync(revision, followOnly);
             return;
         }
 
@@ -1191,17 +1310,25 @@ internal partial class LogsViewModel : ViewModelBase
             SearchQuery ?? string.Empty,
         };
 
+        if (followOnly && _watchedTable == type && WantedTable == type && _rowIds.Count > 0)
+        {
+            args.Add(_rowIds[^1].ToString(CultureInfo.InvariantCulture));
+            args.Add(_rowIds[0].ToString(CultureInfo.InvariantCulture));
+        }
+
+        var command = new IpcCommand(IpcContract.OpReadLog, args);
         IpcAck ack;
         try
         {
-            ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpReadLog, args));
+            ack = await _connection.SendCommandAsync(command);
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine(ex);
             return;
         }
 
-        if (!ack.Ok)
+        if (!ack.Ok || !CanApply(revision, followOnly))
         {
             return;
         }
@@ -1221,27 +1348,45 @@ internal partial class LogsViewModel : ViewModelBase
             return;
         }
 
-        // Section left during the pipe round-trip: drop the stale window so the freed state stays freed.
-        if (!IsActive)
+        ApplyWindow(payload, beforeId);
+    }
+
+    private void ApplyWindow(LogWindowPayload payload, long? beforeId)
+    {
+        var lines = payload.Lines;
+        var ids = payload.Ids ?? [];
+        var hasOlder = payload.HasOlder;
+        if (payload.IsDelta)
         {
-            return;
+            hasOlder |= lines.Count + _lines.Count > LogLimit;
+            if (lines.Count == 0)
+            {
+                lines = _lines;
+                ids = _rowIds;
+            }
+            else
+            {
+                lines = lines.Concat(_lines).Take(LogLimit).ToArray();
+                ids = ids.Concat(_rowIds).Take(LogLimit).ToArray();
+            }
         }
 
-        _windowFirstId = payload.FirstId;
-        HasLogs = payload.Lines.Count > 0;
+        _rowIds = ids;
+        _windowFirstId = ids.Count > 0 ? ids[^1] : payload.FirstId;
+        HasLogs = lines.Count > 0;
         SearchMatchCount = string.IsNullOrWhiteSpace(SearchQuery) ? 0 : payload.MatchCount;
-        LogCanPageOlder = payload.HasOlder;
+        LogCanPageOlder = hasOlder;
         LogCanPageNewer = beforeId is not null;
-        if (Same(_lines, payload.Lines))
+        if (ReferenceEquals(_lines, lines) || Same(_lines, lines))
         {
             return;
         }
 
-        _lines = payload.Lines;
+        _lines = lines;
         Render();
     }
 
-    // Whether the window came back as it was: the tail poll asks every second and mostly gets the same rows.
+    // Compares the rendered rows.
     private static bool Same(IReadOnlyList<string> left, IReadOnlyList<string> right)
     {
         if (left.Count != right.Count)
@@ -1261,19 +1406,20 @@ internal partial class LogsViewModel : ViewModelBase
     }
 
     // Reads what the relay holds right now; the live source has no stored table behind it and no history.
-    private async Task LoadCarriedAsync()
+    private async Task LoadCarriedAsync(int revision, bool followOnly)
     {
         IpcAck ack;
         try
         {
             ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpGetSessions, []));
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine(ex);
             return;
         }
 
-        if (!ack.Ok || !IsActive || !IsLiveLog)
+        if (!ack.Ok || !CanApply(revision, followOnly))
         {
             return;
         }
@@ -1286,20 +1432,20 @@ internal partial class LogsViewModel : ViewModelBase
     }
 
     // Reads the configuration the agent runs on, or would run on at the next connect.
-    private async Task LoadRuntimeConfigAsync()
+    private async Task LoadRuntimeConfigAsync(int revision, bool followOnly)
     {
         IpcAck ack;
         try
         {
             ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpGetRuntimeConfig, []));
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine(ex);
             return;
         }
 
-        // Source left during the pipe round-trip: drop the reply so the freed state stays freed.
-        if (!IsActive || !IsConfigLog)
+        if (!CanApply(revision, followOnly))
         {
             return;
         }
@@ -1467,7 +1613,9 @@ internal partial class LogsViewModel : ViewModelBase
         IReadOnlyList<string> Lines,
         long FirstId,
         bool HasOlder,
-        int MatchCount);
+        int MatchCount,
+        IReadOnlyList<long>? Ids,
+        bool IsDelta);
 
 }
 

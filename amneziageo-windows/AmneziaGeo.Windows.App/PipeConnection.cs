@@ -33,6 +33,7 @@ internal sealed class PipeConnection : IDisposable
     internal bool TrayOnly { get; init; }
 
     internal LinkPipeWatch? LinkWatch { get; set; }
+    internal string? LogTable { get; set; }
 
     private long _revision;
     private string? _lastSnapshot;

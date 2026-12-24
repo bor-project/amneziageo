@@ -493,11 +493,20 @@ public static class IpcContract
     /// Command to read a window of one log table for the in-app viewer. Args: [0] table ("ageo"/"dns"/"routes"/"checks");
     /// [1] optional limit (rows, default 400, clamped 1..2000); [2] optional beforeId cursor (read rows with
     /// id below it to page older, omitted/0 = live tail); [3] optional level token (ageo and dns: hide rows less
-    /// severe than it); [4] optional search substring (matches message or source). The ack message holds a
-    /// JSON object { lines: string[] (rendered, newest first), firstId: long (smallest id in the window),
-    /// hasOlder: bool, matchCount: int (total matches when searching) }.
+    /// severe than it); [4] optional search substring; [5,6] optional oldest and newest IDs for a Windows tail.
+    /// The ack holds the rendered lines, paging, match count, and any row IDs and delta flag.
     /// </summary>
     public const string OpReadLog = "read-log";
+
+    /// <summary>
+    /// Starts or stops notifications for committed log changes.
+    /// </summary>
+    public const string OpWatchLog = "watch-log";
+
+    /// <summary>
+    /// Reports a committed change to the journal.
+    /// </summary>
+    public const string LogChangedType = "log-changed";
 
     /// <summary>
     /// Command to clear one log table. Args: [0] table ("ageo"/"dns"/"routes"/"checks"). Other logs are left untouched.

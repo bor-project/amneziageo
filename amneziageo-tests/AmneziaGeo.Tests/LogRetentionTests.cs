@@ -75,6 +75,32 @@ public sealed class LogRetentionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ALogTailResumesAfterItsCursorAndResetsAfterPruning()
+    {
+        const string table = SqliteLogStore.AgentTable;
+        const string filter = "shown";
+        _store.AppendAgent(1, 3, "agent", "shown oldest");
+        _store.AppendAgent(2, 3, "agent", "shown latest");
+        await _store.FlushAsync();
+        var original = await _store.QueryAsync(table, null, 2, null, filter);
+        var cursor = new LogTail(original.Rows[^1].Id, original.Rows[0].Id);
+
+        _store.AppendAgent(3, 3, "agent", "hidden");
+        _store.AppendAgent(4, 3, "agent", "shown new");
+        await _store.FlushAsync();
+
+        var delta = await _store.QueryAsync(table, null, 2, null, filter, tail: cursor);
+        Assert.True(delta.IsDelta);
+        Assert.Equal("shown new", Assert.Single(delta.Rows).Message);
+
+        await _store.PruneAsync(table, 2);
+        var retained = await _store.QueryAsync(table, null, 2, null, filter, tail: cursor);
+        Assert.False(retained.IsDelta);
+        Assert.False(retained.HasOlder);
+        Assert.Equal("shown new", Assert.Single(retained.Rows).Message);
+    }
+
+    [Fact]
     public async Task LogsWithinTheirCaps_LoseNothing()
     {
         _store.AppendAgent(1, 3, "agent", "kept");

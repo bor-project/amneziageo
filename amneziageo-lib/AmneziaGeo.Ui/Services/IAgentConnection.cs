@@ -33,3 +33,8 @@ internal interface ILinkSampleSource
 {
     event Action<LinkUpdate>? LinkSampleReceived;
 }
+
+internal interface ILogChangeSource
+{
+    event Action? LogChanged;
+}

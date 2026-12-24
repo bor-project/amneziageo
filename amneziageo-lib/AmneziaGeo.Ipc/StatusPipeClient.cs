@@ -40,6 +40,11 @@ public sealed class StatusPipeClient
     public event Action<LinkUpdate>? LinkSampleReceived;
 
     /// <summary>
+    /// Raised when the journal changes.
+    /// </summary>
+    public event Action? LogChanged;
+
+    /// <summary>
     /// Whether the client is currently connected to the agent.
     /// </summary>
     public bool IsConnected => _writer is not null;
@@ -221,6 +226,10 @@ public sealed class StatusPipeClient
         else if (envelope is { Type: IpcContract.LinkSampleType, Link: not null })
         {
             LinkSampleReceived?.Invoke(envelope.Link);
+        }
+        else if (envelope is { Type: IpcContract.LogChangedType })
+        {
+            LogChanged?.Invoke();
         }
     }
 }

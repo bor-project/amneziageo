@@ -42,6 +42,7 @@ internal class AgentStatusBroker(
     private readonly List<PipeConnection> _clients = [];
     private readonly Lock _gate = new();
     private long _snapshotRevision;
+    private readonly Dictionary<string, LogChangeFeed> _logFeeds = new(StringComparer.Ordinal);
 
     internal bool HasFullSubscribers
     {
@@ -214,6 +215,7 @@ internal class AgentStatusBroker(
             lock (_gate)
             {
                 _clients.Remove(connection);
+                StopLogFeedIfIdle(connection.LogTable);
             }
 
             if (connection.UiAttached)
@@ -311,12 +313,69 @@ internal class AgentStatusBroker(
             return;
         }
 
+        if (envelope.Command.Op == IpcContract.OpWatchLog)
+        {
+            var watchAck = SetLogWatch(connection, envelope.Command.Args, ct);
+            var reply = new IpcEnvelope(IpcContract.AckType, Ack: watchAck);
+            var watchLine = JsonSerializer.Serialize(reply, IpcJson.Options);
+            await connection.SendAsync(watchLine, ct).ConfigureAwait(false);
+            return;
+        }
+
         var ack = await ExecuteCommandAsync(envelope.Command, ct);
         var ackLine = JsonSerializer.Serialize(new IpcEnvelope(IpcContract.AckType, Ack: ack), IpcJson.Options);
         await connection.SendAsync(ackLine, ct);
-        if (ack.Ok && envelope.Command.Op is not (IpcContract.OpLogClient or IpcContract.OpLinkNow))
+        if (ack.Ok && envelope.Command.Op is not (IpcContract.OpLogClient or IpcContract.OpLinkNow or IpcContract.OpReadLog))
         {
             await BroadcastIfChangedAsync(ct);
+        }
+    }
+
+    private IpcAck SetLogWatch(
+        PipeConnection connection,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        if (connection.TrayOnly || args.Count > 1 || (args.Count == 1 && !IsKnownTable(args[0])))
+        {
+            return new IpcAck(false, "invalid log watch");
+        }
+
+        var table = args.Count == 1 ? args[0] : null;
+        lock (_gate)
+        {
+            var previous = connection.LogTable;
+            if (table is not null && !_logFeeds.ContainsKey(table))
+            {
+                var name = LogChangeFeed.SignalName(table);
+                var feed = LogChangeFeed.Open(name, () => LogViewers(table), logger, ct);
+                if (feed is null)
+                {
+                    return new IpcAck(false, "log watch unavailable");
+                }
+
+                _logFeeds.Add(table, feed);
+            }
+
+            connection.LogTable = table;
+            StopLogFeedIfIdle(previous);
+            return new IpcAck(true, string.Empty);
+        }
+    }
+
+    private PipeConnection[] LogViewers(string table)
+    {
+        lock (_gate)
+        {
+            return _clients.Where(client => client.LogTable == table).ToArray();
+        }
+    }
+
+    private void StopLogFeedIfIdle(string? table)
+    {
+        if (table is not null && !_clients.Exists(client => client.LogTable == table) && _logFeeds.Remove(table, out var feed))
+        {
+            feed.Dispose();
         }
     }
 
@@ -3356,8 +3415,13 @@ internal class AgentStatusBroker(
         var minLevelId = SqliteLogStore.IsLeveled(table) && args.Count > 3 ? LogLevels.MinId(args[3]) : null;
         var search = args.Count > 4 && args[4].Length > 0 ? args[4] : null;
 
-        var page = await logStore.QueryAsync(table, beforeId, limit, minLevelId, search, ct);
+        var tail = args.Count > 6 && long.TryParse(args[5], out var oldest) && oldest > 0
+            && long.TryParse(args[6], out var newest) && newest >= oldest
+            ? new LogTail(oldest, newest)
+            : default(LogTail?);
+        var page = await logStore.QueryAsync(table, beforeId, limit, minLevelId, search, ct, tail);
         var lines = page.Rows.Select(LogFormat.Render).ToList();
+        var ids = page.Rows.Select(row => row.Id).ToArray();
         var firstId = page.Rows.Count > 0 ? page.Rows[^1].Id : 0L;
         var matchCount = search is null ? 0 : await logStore.CountAsync(table, minLevelId, search, ct);
 
@@ -3365,6 +3429,8 @@ internal class AgentStatusBroker(
         {
             lines,
             firstId,
+            ids,
+            isDelta = page.IsDelta,
             hasOlder = page.HasOlder,
             matchCount,
         }));

@@ -417,7 +417,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         WatchesNetwork = on;
-        if (on && _host.IsHome)
+        if (on && (_host.IsHome || !_probedOnce))
         {
             ProbeOnHomeShown();
         }
@@ -429,7 +429,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_host.IsHome)
+            if (_seen && WatchesNetwork && _host.IsHome)
             {
                 _networkTimer.Stop();
                 _networkTimer.Start();
@@ -796,11 +796,9 @@ internal partial class ConnectionViewModel : ViewModelBase
         ApplyRetryPath(snapshot);
         ApplyProtectionWarning(snapshot);
 
-        // First catalogue in hand: measure every server once, so the home list opens carrying real numbers.
-        if (!_probedOnce && _host.HasConfigs)
+        if (!_probedOnce)
         {
-            _probedOnce = true;
-            ProbeAllCommand.Execute(null);
+            ProbeOnHomeShown();
         }
 
         // Owning the tunnel clears a pending takeover prompt; while it stands, keep it across snapshots.
@@ -1441,8 +1439,9 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public void ProbeOnHomeShown()
     {
-        if (!ProbeRunning && _host.HasConfigs)
+        if (_seen && !ProbeRunning && _host.HasConfigs)
         {
+            _probedOnce = true;
             ProbeAllCommand.Execute(null);
         }
     }

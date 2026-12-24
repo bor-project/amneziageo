@@ -21,7 +21,8 @@ namespace AmneziaGeo.Ui.ViewModels;
 /// </summary>
 internal sealed partial class GeneralViewModel : ViewModelBase
 {
-    private readonly MainWindowViewModel _host;
+    private MainWindowViewModel? _host;
+    private bool _tunnelActive;
     private readonly IAgentConnection _connection;
     private readonly UiPreferences _prefs;
 
@@ -239,9 +240,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// <summary>
     /// ctor
     /// </summary>
-    public GeneralViewModel(MainWindowViewModel host, IAgentConnection connection, UiPreferences prefs)
+    public GeneralViewModel(IAgentConnection connection, UiPreferences prefs)
     {
-        _host = host;
         _connection = connection;
         _prefs = prefs;
         // Seed backing fields from prefs without echoing OnChanged.
@@ -254,6 +254,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         Background = new(BackgroundLimitsBridge.Read, BackgroundLimitsBridge.Open, NoticeChoice);
         Loc.Instance.CultureChanged += OnCultureChanged;
     }
+
+    internal void AttachHost(MainWindowViewModel host) => _host = host;
 
     /// <summary>
     /// Engine version label, or the localized placeholder when the agent reports none.
@@ -368,6 +370,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// </summary>
     public void Apply(StatusSnapshot snapshot)
     {
+        _tunnelActive = snapshot.Active;
         AppVersion = $"AmneziaGeo {(string.IsNullOrEmpty(snapshot.AgentVersion) ? "-" : snapshot.AgentVersion)}";
         EngineVersion = snapshot.EngineVersion;
         BuildTarget = snapshot.BuildTarget;
@@ -607,7 +610,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [RelayCommand]
     private void OpenLegal(string document)
     {
-        _host.ShowLegal(document);
+        _host?.ShowLegal(document);
     }
 
     // Asks the agent to check now without touching the status line: the resulting snapshot raises the update
@@ -637,7 +640,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             return;
         }
 
-        _host.Home.ClearUpdateFaultMute();
+        _host?.Home.ClearUpdateFaultMute();
         var previous = UpdateVersion;
         _manualChecking = true;
         UpdateCheckFailed = false;
@@ -1078,18 +1081,20 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     // the update applied, so a cancelled or failed run leaves no stale resume behind.
     private string BuildInstallerArguments()
     {
-        var windowed = !string.Equals(_host.CurrentSurface, "none", StringComparison.Ordinal);
+        var windowed = _host is { CurrentSurface: not "none" };
+        var tunnelActive = _host?.Home.IsTunnelActive ?? _tunnelActive;
+        var currentView = _host?.CurrentView ?? "home";
         return string.Join(' ',
             "UPDATEFLOW=1",
             "LAUNCHAFTER=1",
             "DOWNLOADLISTS=0",
             "DELETECONFIG=0",
-            $"AUTOCONNECT={Flag(_host.Home.IsTunnelActive)}",
+            $"AUTOCONNECT={Flag(tunnelActive)}",
             $"DESKTOPSHORTCUT={Flag(HasShortcut(Environment.SpecialFolder.CommonDesktopDirectory, string.Empty))}",
             $"STARTMENUSHORTCUT={Flag(HasShortcut(Environment.SpecialFolder.CommonPrograms, "AmneziaGeo"))}",
             $"SHOWCONSOLE={Flag(windowed)}",
             $"UPDATEORIGIN={(windowed ? "ui" : "none")}",
-            $"UPDATEVIEW={_host.CurrentView}");
+            $"UPDATEVIEW={currentView}");
     }
 
     private static string Flag(bool value) => value ? "1" : "0";
@@ -1245,7 +1250,12 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [RelayCommand]
     private async Task OpenBundleExport()
     {
-        var export = new BundleExportViewModel(_connection, _host.Config.Configs, _host.Routing.RoutingLists)
+        if (_host is not { } host)
+        {
+            return;
+        }
+
+        var export = new BundleExportViewModel(_connection, host.Config.Configs, host.Routing.RoutingLists)
         {
             IsCompact = IsCompact,
         };

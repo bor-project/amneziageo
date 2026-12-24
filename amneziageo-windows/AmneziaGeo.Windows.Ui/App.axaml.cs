@@ -7,6 +7,8 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
+using Avalonia.Threading;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Desktop;
 using AmneziaGeo.Ui.Services;
@@ -26,6 +28,9 @@ public sealed partial class App : Application
     private MainWindow? _window;
     private MainWindowViewModel? _viewModel;
     private AgentConnection? _connection;
+    private GeneralViewModel? _general;
+    private StatusSnapshot? _startupSnapshot;
+    private bool _agentConnected;
     private UiPreferences? _prefs;
     private IClassicDesktopStyleApplicationLifetime? _desktop;
 
@@ -44,9 +49,6 @@ public sealed partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             _desktop = desktop;
-
-            // Register the desktop (FlashCap) camera scanner so the config/routing import can scan QR codes.
-            DesktopQrScanning.Register();
 
             // Restore UI preferences before any window shows.
             var prefs = UiPreferences.Load();
@@ -70,11 +72,12 @@ public sealed partial class App : Application
 
             var connection = new AgentConnection();
             _connection = connection;
-            var viewModel = new MainWindowViewModel(connection, prefs);
-            _viewModel = viewModel;
-            // Run a download from any surface under the process-alive pin, so closing the window mid-download neither
-            // quits the app nor aborts the download (#21).
-            viewModel.General.SetPinnedDownloadRunner(RunDownload);
+            var general = new GeneralViewModel(connection, prefs);
+            _general = general;
+            general.SetPinnedDownloadRunner(RunDownload);
+            connection.Connected += () => Dispatcher.UIThread.Post(() => AgentStateChanged(true));
+            connection.Disconnected += () => Dispatcher.UIThread.Post(() => AgentStateChanged(false));
+            connection.SnapshotReceived += snapshot => Dispatcher.UIThread.Post(() => ApplyAgentSnapshot(snapshot));
             // Closes the link to the agent with the process.
             AppDomain.CurrentDomain.ProcessExit += (_, _) => connection.Dispose();
 
@@ -90,35 +93,33 @@ public sealed partial class App : Application
             SingleInstance.TakeoverHandler = OnTakeoverRequested;
             SingleInstance.StartListening();
 
+            connection.Start();
             var args = desktop.Args ?? [];
             if (Array.IndexOf(args, "--update") >= 0)
             {
                 // Background download (tray balloon / menu "Download update"): fetch the setup with no window,
                 // then exit - the tray announces "ready to install". Opening the window reveals the progress.
                 desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                viewModel.Start();
-                StartHeadlessDownload();
+                RunDownload();
             }
             else if (Array.IndexOf(args, "--apply") >= 0)
             {
                 // Background install (tray balloon / menu "Install update"): verify and launch the setup the
                 // agent reports as downloaded, with no window.
                 desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                viewModel.Start();
-                StartHeadlessApply();
+                RunApply();
             }
             else
             {
                 // Direct run or a tray open: the single window opens on Home, or on the view a relaunch after a
                 // self-update carries, applied before the window shows so it never flashes home first.
-                viewModel.CurrentSurface = "settings";
+                var viewModel = GetWindowModel();
                 if (ArgValue(args, "--view") is { Length: > 0 } view)
                 {
                     viewModel.RestoreView(view);
                 }
 
                 ShowMainWindow();
-                viewModel.Start();
                 // Check for updates on open and once an hour; a found update surfaces as the floating banner (#22).
                 viewModel.General.BeginAutoUpdateChecks();
                 // A tray connect refused as a non-owner opened this window to confirm the takeover.
@@ -139,18 +140,49 @@ public sealed partial class App : Application
         return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 
-    // Fresh background-download worker: no window; exits when the download finishes (the tray announces it).
-    private void StartHeadlessDownload()
+    private void AgentStateChanged(bool connected)
     {
-        _viewModel!.CurrentSurface = "none";
-        RunDownload();
+        _agentConnected = connected;
+        if (!connected)
+        {
+            _startupSnapshot = null;
+        }
+
+        _viewModel?.SetAgentConnected(connected);
     }
 
-    // Fresh background-install worker: no window; exits after launching the installer.
-    private void StartHeadlessApply()
+    private void ApplyAgentSnapshot(StatusSnapshot snapshot)
     {
-        _viewModel!.CurrentSurface = "none";
-        RunApply();
+        if (_viewModel is { } viewModel)
+        {
+            _startupSnapshot = null;
+            viewModel.Apply(snapshot);
+            return;
+        }
+
+        _startupSnapshot = snapshot;
+        _general?.Apply(snapshot);
+    }
+
+    private MainWindowViewModel GetWindowModel()
+    {
+        if (_viewModel is not null)
+        {
+            return _viewModel;
+        }
+
+        DesktopQrScanning.Register();
+        var prefs = _prefs!;
+        var connection = _connection!;
+        var general = _general!;
+        var viewModel = new MainWindowViewModel(connection, prefs, general);
+        _viewModel = viewModel;
+        if (_agentConnected)
+        {
+            viewModel.SetAgentConnected(true);
+        }
+
+        return viewModel;
     }
 
     // A running instance was asked (tray menu / balloon) to download the update: start it in place. The open
@@ -190,7 +222,7 @@ public sealed partial class App : Application
     // download never ends in silence.
     private async void RunDownload()
     {
-        if (_updating || _desktop is null || _viewModel is null)
+        if (_updating || _desktop is null || _general is not { } general)
         {
             return;
         }
@@ -199,7 +231,7 @@ public sealed partial class App : Application
         _desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         try
         {
-            await _viewModel.General.RunBackgroundDownloadAsync();
+            await general.RunBackgroundDownloadAsync();
         }
         finally
         {
@@ -207,7 +239,7 @@ public sealed partial class App : Application
             // A windowless worker exits on a completed download (the tray announces "ready to install") or when
             // the download was cancelled by an exit relay - surfacing the window there would only fight the exit.
             // Otherwise (a failure, or a cancel with the window open) hand back to the close-to-tray lifetime.
-            if (_window is null && (_viewModel.General.UpdateDownloaded || _viewModel.General.WasDownloadCancelledByHost))
+            if (_window is null && (general.UpdateDownloaded || general.WasDownloadCancelledByHost))
             {
                 _desktop.Shutdown();
             }
@@ -227,7 +259,7 @@ public sealed partial class App : Application
     // it hands an open window back to the normal lifetime or surfaces the window with the status.
     private async void RunApply()
     {
-        if (_updating || _desktop is null || _viewModel is null)
+        if (_updating || _desktop is null || _general is not { } general)
         {
             return;
         }
@@ -236,12 +268,12 @@ public sealed partial class App : Application
         _desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         try
         {
-            await _viewModel.General.RunApplyDownloadedAsync();
+            await general.RunApplyDownloadedAsync();
         }
         finally
         {
             _updating = false;
-            if (!_viewModel.General.InstallerLaunched)
+            if (!general.InstallerLaunched)
             {
                 _desktop.ShutdownMode = ShutdownMode.OnLastWindowClose;
                 if (_window is null)
@@ -270,11 +302,6 @@ public sealed partial class App : Application
             return;
         }
 
-        if (_viewModel is not null)
-        {
-            _viewModel.CurrentSurface = "settings";
-        }
-
         ShowMainWindow();
     }
 
@@ -283,9 +310,10 @@ public sealed partial class App : Application
     // headless launch never started (#22).
     private void ResurfaceAfterUpdate()
     {
-        _viewModel?.ShowUpdateStatus();
+        var viewModel = GetWindowModel();
+        viewModel.ShowUpdateStatus();
         ShowMainWindow();
-        _viewModel?.General.BeginAutoUpdateChecks();
+        viewModel.General.BeginAutoUpdateChecks();
     }
 
     // The single window: home connect screen + settings console. A direct launch and a tray open both land here.
@@ -298,9 +326,11 @@ public sealed partial class App : Application
             return;
         }
 
+        var viewModel = GetWindowModel();
+        viewModel.CurrentSurface = "settings";
         var window = new MainWindow
         {
-            DataContext = _viewModel,
+            DataContext = viewModel,
             Icon = BuildIcon(_accent),
             Width = _prefs!.Width,
             Height = _prefs.Height,
@@ -312,9 +342,9 @@ public sealed partial class App : Application
             if (ReferenceEquals(_window, window))
             {
                 _window = null;
+                viewModel.WindowShown(false);
+                DemoteSurfaceIfDismissed();
             }
-
-            DemoteSurfaceIfDismissed();
         };
         // Reopen where it was left: maximized, or at the remembered position; else centered.
         if (_prefs.Maximized)
@@ -328,6 +358,12 @@ public sealed partial class App : Application
 
         _desktop!.MainWindow = window;
         window.Show();
+        if (_startupSnapshot is { } snapshot)
+        {
+            _startupSnapshot = null;
+            viewModel.Apply(snapshot, updateGeneral: false);
+        }
+
         ForegroundWindow.Raise(window);
     }
 

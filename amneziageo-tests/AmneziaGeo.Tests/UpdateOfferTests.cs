@@ -35,6 +35,30 @@ public sealed class UpdateOfferTests
     }
 
     [Fact]
+    public async Task OpeningTheWindowRetainsTheRunningDownload()
+    {
+        var agent = new Agent();
+        var prefs = new UiPreferences(persist: false) { ShownUpdateVersion = Version };
+        var general = new GeneralViewModel(agent, prefs);
+        var setup = new TaskCompletionSource<string>();
+        general.Fetch = (_, _, _, _) => setup.Task;
+        general.Apply(_first);
+
+        var download = general.RunBackgroundDownloadAsync();
+        Assert.True(general.UpdateDownloading);
+        var window = new MainWindowViewModel(agent, prefs, general);
+        window.Apply(_first, updateGeneral: false);
+
+        Assert.Same(general, window.General);
+        Assert.True(window.General.UpdateDownloading);
+        setup.SetResult("/nowhere/setup.exe");
+        await download;
+
+        Assert.True(window.General.UpdateDownloaded);
+        Assert.Equal(["downloading", "downloaded"], agent.Phases);
+    }
+
+    [Fact]
     public async Task AnOfferTakenBackWhileTheDownloadStarts_IsNotFetched()
     {
         var (general, agent, fetched) = Window();

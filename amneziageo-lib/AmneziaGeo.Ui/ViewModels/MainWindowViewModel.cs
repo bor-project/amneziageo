@@ -125,14 +125,18 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     /// <summary>
     /// ctor
     /// </summary>
-    public MainWindowViewModel(IAgentConnection connection, UiPreferences prefs)
+    public MainWindowViewModel(
+        IAgentConnection connection,
+        UiPreferences prefs,
+        GeneralViewModel? general = null)
     {
         _connection = connection;
         _prefs = prefs;
         Diagnostics = new DiagnosticsViewModel(connection, AppFeatures.MultiServer
             ? new FleetLogsViewModel(this, connection, prefs)
             : new LogsViewModel(this, connection, prefs));
-        General = new GeneralViewModel(this, connection, prefs);
+        General = general ?? new GeneralViewModel(connection, prefs);
+        General.AttachHost(this);
         Config = AppFeatures.MultiServer
             ? new FleetConfigViewModel(this, connection)
             : new ConfigViewModel(this, connection);
@@ -158,9 +162,12 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Config.PropertyChanged += OnSectionBarChanged;
         Routing.PropertyChanged += OnSectionBarChanged;
         Proxies.PropertyChanged += OnSectionBarChanged;
-        _connection.Connected += OnConnected;
-        _connection.Disconnected += OnDisconnected;
-        _connection.SnapshotReceived += OnSnapshot;
+        if (general is null)
+        {
+            _connection.Connected += OnConnected;
+            _connection.Disconnected += OnDisconnected;
+            _connection.SnapshotReceived += OnSnapshot;
+        }
     }
 
     /// <summary>
@@ -927,8 +934,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     public void WindowShown(bool shown)
     {
-        Home.WatchNetwork(shown);
         Home.Seen(shown);
+        Home.WatchNetwork(shown);
         Diagnostics.Logs.Rest(!shown);
         if (shown)
         {
@@ -1096,26 +1103,30 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
 
     private void OnConnected()
     {
-        Dispatcher.UIThread.Post(() =>
-        {
-            Home.SetConnected();
-            // Re-arm the logs viewer after a reconnect; the disconnect stopped its poll.
-            RefreshLogsActive();
-        });
+        Dispatcher.UIThread.Post(() => SetAgentConnected(true));
     }
 
     private void OnDisconnected()
     {
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(() => SetAgentConnected(false));
+    }
+
+    internal void SetAgentConnected(bool connected)
+    {
+        if (connected)
         {
-            Home.Reset();
-            Config.Reset();
-            Routing.Reset();
-            Proxies.Reset();
-            Sources.Reset();
-            Diagnostics.Reset();
-            HasConfigs = false;
-        });
+            Home.SetConnected();
+            RefreshLogsActive();
+            return;
+        }
+
+        Home.Reset();
+        Config.Reset();
+        Routing.Reset();
+        Proxies.Reset();
+        Sources.Reset();
+        Diagnostics.Reset();
+        HasConfigs = false;
     }
 
     private void OnSnapshot(StatusSnapshot snapshot)
@@ -1123,7 +1134,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Dispatcher.UIThread.Post(() => Apply(snapshot));
     }
 
-    private void Apply(StatusSnapshot snapshot)
+    internal void Apply(StatusSnapshot snapshot, bool updateGeneral = true)
     {
         MultiServer = snapshot.MultiServer;
         Config.Apply(snapshot);
@@ -1137,7 +1148,11 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         // runs after Config.Apply.
         Home.Apply(snapshot);
         Connections.Apply(snapshot);
-        General.Apply(snapshot);
+        if (updateGeneral)
+        {
+            General.Apply(snapshot);
+        }
+
         Diagnostics.Apply(snapshot);
         OfferConfigurationUpdates(snapshot.Configs);
     }

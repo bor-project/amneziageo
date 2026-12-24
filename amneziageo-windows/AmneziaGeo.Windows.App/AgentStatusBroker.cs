@@ -3303,6 +3303,13 @@ internal class AgentStatusBroker(
             return new IpcAck(false, $"invalid setting or value; keys: {string.Join(", ", SettingsStore.Keys())}");
         }
 
+        if (SettingsStore.IsGeoScheduleSetting(key))
+        {
+            SettingChangeSignal.Notify(GeoUpdateCheckService.ChangeName);
+            logger.LogInformation("set setting {Key}", key);
+            return new IpcAck(true, $"set {key}");
+        }
+
         if (LogLevelWatcher.HandlesSetting(key))
         {
             var (loaded, _) = await logSettings.ApplyAsync().ConfigureAwait(false);

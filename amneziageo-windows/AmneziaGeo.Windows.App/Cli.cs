@@ -325,6 +325,10 @@ internal sealed class Cli(
         {
             SettingChangeSignal.Notify(signalName ?? LogLevelWatcher.ChangeName);
         }
+        else if (SettingsStore.IsGeoScheduleSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? GeoUpdateCheckService.ChangeName);
+        }
 
         Console.WriteLine($"set {key} = {value}");
         return 0;

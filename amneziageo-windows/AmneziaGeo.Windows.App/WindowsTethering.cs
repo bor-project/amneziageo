@@ -22,6 +22,8 @@ internal sealed record TetheringState(
     int MaxClients,
     string Band)
 {
+    public bool ManagedByWindows { get; init; }
+
     /// <summary>
     /// Nothing standing, for the reason named.
     /// </summary>
@@ -58,26 +60,28 @@ internal static class WindowsTethering
         }
 
         var configuration = manager.GetCurrentAccessPointConfiguration();
-        var running = manager.TetheringOperationalState == TetheringOperationalState.On
-            && ownSsid.Length > 0
-            && string.Equals(configuration.Ssid, ownSsid, StringComparison.Ordinal);
+        var active = manager.TetheringOperationalState == TetheringOperationalState.On;
+        var running = active && Owns(ownSsid, configuration.Ssid);
         return new TetheringState(
             true,
             HotspotReasons.Ready,
             running,
             running ? (int)manager.ClientCount : 0,
             (int)manager.MaxClientCount,
-            running ? Token(configuration.Band) : string.Empty);
+            running ? Token(configuration.Band) : string.Empty)
+        {
+            ManagedByWindows = active && !running,
+        };
     }
 
     /// <summary>
-    /// Raises the point on the name, password and band given, taking down what stands first. Answers with the
-    /// fault, or empty when it came up.
+    /// Starts an access point or replaces the agent's point.
     /// </summary>
     public static async Task<string> StartAsync(
         string ssid,
         string password,
         string band,
+        string ownSsid,
         bool requireGateway,
         CancellationToken ct)
     {
@@ -91,7 +95,17 @@ internal static class WindowsTethering
         // first.
         if (manager.TetheringOperationalState == TetheringOperationalState.On)
         {
-            await manager.StopTetheringAsync().AsTask(ct).ConfigureAwait(false);
+            var activeSsid = manager.GetCurrentAccessPointConfiguration().Ssid;
+            if (!Owns(ownSsid, activeSsid))
+            {
+                return HotspotReasons.WindowsActive;
+            }
+
+            var stopped = await manager.StopTetheringAsync().AsTask(ct).ConfigureAwait(false);
+            if (stopped.Status != TetheringOperationStatus.Success)
+            {
+                return stopped.Status.ToString();
+            }
         }
 
         var configuration = manager.GetCurrentAccessPointConfiguration();
@@ -107,19 +121,32 @@ internal static class WindowsTethering
     /// <summary>
     /// Takes down the point standing under the name given, and leaves one under any other name alone.
     /// </summary>
-    public static async Task StopAsync(string ownSsid, CancellationToken ct)
+    public static async Task<bool> StopAsync(string ownSsid, CancellationToken ct)
     {
         var (manager, _) = Manager();
         if (manager is null || manager.TetheringOperationalState != TetheringOperationalState.On)
         {
-            return;
+            return false;
         }
 
-        if (ownSsid.Length > 0
-            && string.Equals(manager.GetCurrentAccessPointConfiguration().Ssid, ownSsid, StringComparison.Ordinal))
+        var activeSsid = manager.GetCurrentAccessPointConfiguration().Ssid;
+        if (!Owns(ownSsid, activeSsid))
         {
-            await manager.StopTetheringAsync().AsTask(ct).ConfigureAwait(false);
+            return false;
         }
+
+        var result = await manager.StopTetheringAsync().AsTask(ct).ConfigureAwait(false);
+        if (result.Status != TetheringOperationStatus.Success)
+        {
+            throw new InvalidOperationException($"Windows could not stop the access point: {result.Status}");
+        }
+
+        return true;
+    }
+
+    internal static bool Owns(string ownSsid, string activeSsid)
+    {
+        return ownSsid.Length > 0 && string.Equals(ownSsid, activeSsid, StringComparison.Ordinal);
     }
 
     /// <summary>

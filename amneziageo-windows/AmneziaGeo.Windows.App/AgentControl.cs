@@ -36,6 +36,13 @@ internal sealed class AgentControl
     private CancellationTokenSource _wake = new();
     private CancellationTokenSource _status = new();
 
+    internal event Action? NetworkChanged;
+
+    internal void SignalNetworkChange()
+    {
+        NetworkChanged?.Invoke();
+    }
+
     internal ProtectionWarning? ProtectionFor(string? target)
     {
         var current = Volatile.Read(ref _protection);

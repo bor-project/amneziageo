@@ -15,6 +15,7 @@ internal sealed class WindowsHotspotService : BackgroundService
     private readonly RouteManager _routes;
     private readonly ServiceManager _services;
     private readonly ResolverHolder _resolver;
+    private readonly AgentControl _control;
     private readonly ILogger<WindowsHotspotService> _logger;
 
     /// <summary>
@@ -25,19 +26,30 @@ internal sealed class WindowsHotspotService : BackgroundService
         RouteManager routes,
         ServiceManager services,
         ResolverHolder resolver,
+        AgentControl control,
         ILogger<WindowsHotspotService> logger)
     {
         _settings = settings;
         _routes = routes;
         _services = services;
         _resolver = resolver;
+        _control = control;
         _logger = logger;
     }
 
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
+    internal const string ChangeName = @"Global\AmneziaGeo.Hotspot.Changed";
+    private const int HealthIntervalMs = 5_000;
+    private const int RetryIntervalMs = 30_000;
+    private const int ReconcileIntervalMs = 120_000;
+    private const int SettingsBatchMs = 350;
 
-    // Polls between two readings of the tethering stack while no point of ours stands.
-    private const int ProbeTicks = 6;
+    [Flags]
+    private enum Refresh
+    {
+        None = 0,
+        Settings = 1,
+        Availability = 2,
+    }
 
     // Polls the sharing is given to settle on the connection asked for before the point is raised again. The
     // gateway of a tunnel swap is gone for a few seconds and back, and a point raised again on every such blink
@@ -61,21 +73,69 @@ internal sealed class WindowsHotspotService : BackgroundService
     private const int ResolveTicks = 6;
     private const int SettleTicks = 3;
 
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private HotspotOptions _applied = new();
-    private int _probeTicks;
+    private static readonly HotspotOptions Disabled = new();
+    private readonly Lock _refreshLock = new();
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private Refresh _pending;
+    private HotspotOptions _wanted = Disabled;
+    private HotspotOptions _applied = Disabled;
     private int _windows;
-    private int _probeRequested;
+
+    internal static bool HandlesSetting(string key)
+    {
+        return key is SettingKeys.ShareMode or SettingKeys.HotspotSsid or SettingKeys.HotspotPassword or SettingKeys.HotspotBand;
+    }
 
     internal void AttachUi()
     {
         if (Interlocked.Increment(ref _windows) == 1)
         {
-            Interlocked.Exchange(ref _probeRequested, 1);
+            Request(Refresh.Settings | Refresh.Availability);
         }
     }
 
-    internal void DetachUi() => Interlocked.Decrement(ref _windows);
+    internal void DetachUi()
+    {
+        if (Interlocked.Decrement(ref _windows) == 0)
+        {
+            Request(Refresh.None);
+        }
+    }
+
+    internal void RequestSettingsRefresh()
+    {
+        Request(Refresh.Settings);
+    }
+
+    private void Request(Refresh reason)
+    {
+        lock (_refreshLock)
+        {
+            _pending |= reason;
+            if (_wake.CurrentCount == 0)
+            {
+                _wake.Release();
+            }
+        }
+    }
+
+    private Refresh TakeRequests()
+    {
+        lock (_refreshLock)
+        {
+            var pending = _pending;
+            _pending = Refresh.None;
+            return pending;
+        }
+    }
+
+    private void OnNetworkChanged()
+    {
+        if (!Running)
+        {
+            Request(Refresh.Availability);
+        }
+    }
 
     private int _stale;
     private int _repairs;
@@ -127,54 +187,199 @@ internal sealed class WindowsHotspotService : BackgroundService
     /// </summary>
     public int MaxClients { get; private set; }
 
-    /// <summary>
-    /// Reads the settings and moves the access point to them.
-    /// </summary>
-    public async Task RefreshAsync(CancellationToken ct = default)
+    /// <inheritdoc/>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        using var listener = SettingChangeSignal.Listen(ChangeName, RequestSettingsRefresh, _logger);
+        _control.NetworkChanged += OnNetworkChanged;
         try
         {
-            if (!Running && !_applied.Enabled && !await _settings.HotspotEnabledAsync(ct).ConfigureAwait(false))
+            await RunAsync(stoppingToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _control.NetworkChanged -= OnNetworkChanged;
+            await StopOnShutdownAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task RunAsync(CancellationToken ct)
+    {
+        var nextSettings = 0L;
+        var nextStatus = 0L;
+        var nextNetworkRetry = 0L;
+        while (!ct.IsCancellationRequested)
+        {
+            var requests = TakeRequests();
+            if (Running && (requests & Refresh.Settings) != 0)
+            {
+                await Task.Delay(SettingsBatchMs, ct).ConfigureAwait(false);
+                requests |= TakeRequests();
+            }
+
+            var now = Environment.TickCount64;
+            var previous = Status();
+            var optionsChanged = false;
+            if ((requests & Refresh.Settings) != 0 || now >= nextSettings)
+            {
+                var (loaded, changed) = await ReloadSettingsAsync(ct).ConfigureAwait(false);
+                var interval = loaded ? ReconcileIntervalMs : HealthIntervalMs;
+                nextSettings = now + interval;
+                optionsChanged = changed;
+            }
+
+            var visible = Volatile.Read(ref _windows) > 0;
+            var availabilityChanged = (requests & Refresh.Availability) != 0;
+            var healthDue = now >= nextStatus;
+            if (Managing())
+            {
+                var networkRetry = availabilityChanged && !Running && now >= nextNetworkRetry;
+                if (optionsChanged || healthDue || networkRetry)
+                {
+                    await RefreshStatusAsync(healthDue, ct).ConfigureAwait(false);
+                    var refreshed = Environment.TickCount64;
+                    var interval = StatusInterval();
+                    nextStatus = refreshed + interval;
+                    nextNetworkRetry = refreshed + HealthIntervalMs;
+                }
+            }
+            else
             {
                 Error = string.Empty;
-                if (Volatile.Read(ref _windows) > 0)
+                if (visible && (availabilityChanged || healthDue))
                 {
-                    await ProbeAsync().ConfigureAwait(false);
+                    await RefreshStatusAsync(false, ct).ConfigureAwait(false);
+                    nextStatus = Environment.TickCount64 + ReconcileIntervalMs;
                 }
-
-                return;
             }
 
-            var current = await _settings.LoadAsync(ct).ConfigureAwait(false);
-            var wanted = current.Hotspot();
-
-            // Reaching into the tethering stack costs milliseconds; while nothing stands and nothing changed, it
-            // is done once in a while instead of every tick.
-            if (!Running && wanted == _applied && --_probeTicks > 0)
+            if (previous != Status() || (requests & Refresh.Settings) != 0)
             {
-                return;
+                _control.SignalStatus();
             }
 
-            _probeTicks = ProbeTicks;
-            if (!Wireless())
+            var deadline = Managing() || visible ? Math.Min(nextSettings, nextStatus) : nextSettings;
+            var remaining = (int)Math.Max(0, deadline - Environment.TickCount64);
+            await _wake.WaitAsync(remaining, ct).ConfigureAwait(false);
+        }
+    }
+
+    private bool Managing()
+    {
+        return _wanted.Wanted || _raisedSsid.Length > 0;
+    }
+
+    private int StatusInterval()
+    {
+        if (Running || Error == HotspotReasons.GatewayPending)
+        {
+            return HealthIntervalMs;
+        }
+
+        return Managing() ? RetryIntervalMs : ReconcileIntervalMs;
+    }
+
+    private (bool Supported, string Reason, bool Running, string Error, string Band, int Clients, int MaxClients) Status()
+    {
+        return (Supported, Reason, Running, Error, BandActual, Clients, MaxClients);
+    }
+
+    private async Task<(bool Loaded, bool Changed)> ReloadSettingsAsync(CancellationToken ct)
+    {
+        try
+        {
+            var wanted = Disabled;
+            if (await _settings.HotspotEnabledAsync(ct).ConfigureAwait(false))
             {
-                Supported = false;
-                Reason = HotspotReasons.NoAdapter;
-                Idle();
-                _applied = wanted;
-                return;
+                var current = await _settings.LoadAsync(ct).ConfigureAwait(false);
+                wanted = current.Hotspot();
             }
 
-            var state = await WindowsTethering.ReadAsync(_raisedSsid.Length > 0 ? _raisedSsid : wanted.Ssid).ConfigureAwait(false);
-            Take(state);
-            var carrier = WindowsTethering.Carrier();
-            var moved = Running && _raisedSsid.Length > 0 && !string.Equals(carrier, _carrier, StringComparison.Ordinal);
-            if (moved)
+            var changed = wanted != _wanted;
+            _wanted = wanted;
+            return (true, changed);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the access point settings");
+            return (false, false);
+        }
+    }
+
+    private async Task RefreshStatusAsync(bool checkHealth, CancellationToken ct)
+    {
+        try
+        {
+            if (Managing())
             {
-                _logger.LogDebug("the sharing stands over '{Carrier}' while '{Wanted}' is away; a gateway that comes back takes it over without the point being touched", carrier, _carrier);
+                await ApplyAsync(_wanted, checkHealth, ct).ConfigureAwait(false);
             }
+            else
+            {
+                await ProbeAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not refresh the access point status");
+            Error = ex.Message;
+        }
+    }
 
+    private async Task ApplyAsync(HotspotOptions wanted, bool checkHealth, CancellationToken ct)
+    {
+        if (!wanted.Wanted)
+        {
+            await MoveAsync(wanted, ct).ConfigureAwait(false);
+            _applied = Disabled;
+            _stale = 0;
+            _repairs = 0;
+            _wedge = 0;
+            _recycles = 0;
+            _wasRunning = false;
+            Idle();
+            return;
+        }
+
+        if (!Wireless())
+        {
+            Supported = false;
+            Reason = HotspotReasons.NoAdapter;
+            Idle();
+            return;
+        }
+
+        var state = await WindowsTethering.ReadAsync(_raisedSsid).ConfigureAwait(false);
+        Take(state);
+        if (!Running && Supported)
+        {
+            _raisedSsid = string.Empty;
+            _carrier = string.Empty;
+        }
+
+        if (state.ManagedByWindows)
+        {
+            Error = HotspotReasons.WindowsActive;
+            return;
+        }
+
+        var carrier = WindowsTethering.Carrier();
+        var moved = Running && _raisedSsid.Length > 0 && !string.Equals(carrier, _carrier, StringComparison.Ordinal);
+        if (moved)
+        {
+            _logger.LogDebug("the sharing stands over '{Carrier}' while '{Wanted}' is away; a gateway that comes back takes it over without the point being touched", carrier, _carrier);
+        }
+
+        if (Running && !_wasRunning)
+        {
+            _resolveTicks = SettleTicks;
+        }
+
+        if (checkHealth || !Running)
+        {
             if (!Running || _raisedSsid.Length == 0 || (Carried(carrier) && !moved))
             {
                 _stale = 0;
@@ -185,13 +390,7 @@ internal sealed class WindowsHotspotService : BackgroundService
                 _stale++;
             }
 
-            if (Running && !_wasRunning)
-            {
-                _resolveTicks = SettleTicks;
-            }
-
             var resolves = await ResolvesAsync(ct).ConfigureAwait(false);
-            _wasRunning = Running;
             if (!Running || _raisedSsid.Length == 0 || resolves is true)
             {
                 _wedge = 0;
@@ -204,68 +403,34 @@ internal sealed class WindowsHotspotService : BackgroundService
             {
                 _wedge++;
             }
+        }
 
-            var stuck = _stale >= StaleTicks && _repairs < StaleRepairs;
-            var wedged = _wedge >= WedgeTicks && _recycles < WedgeRepairs;
-            if (wanted != _applied || Running != wanted.Wanted || stuck || wedged)
+        _wasRunning = Running;
+        var stuck = _stale >= StaleTicks && _repairs < StaleRepairs;
+        var wedged = _wedge >= WedgeTicks && _recycles < WedgeRepairs;
+        if (wanted != _applied || Running != wanted.Wanted || stuck || wedged)
+        {
+            if (stuck)
             {
-                if (stuck)
-                {
-                    _stale = 0;
-                    _repairs++;
-                    _logger.LogWarning("the sharing has stood over '{Carrier}' instead of '{Wanted}' for too long, so its clients leave past the rules of this machine; the point is raised again over the gateway", carrier, _carrier);
-                }
+                _stale = 0;
+                _repairs++;
+                _logger.LogWarning("the sharing has stood over '{Carrier}' instead of '{Wanted}' for too long, so its clients leave past the rules of this machine; the point is raised again over the gateway", carrier, _carrier);
+            }
 
-                if (wedged)
-                {
-                    await RecycleAsync(ct).ConfigureAwait(false);
-                }
+            if (wedged)
+            {
+                await RecycleAsync(ct).ConfigureAwait(false);
+            }
 
+            await MoveAsync(wanted, ct).ConfigureAwait(false);
+            if (Error.Length == 0)
+            {
                 _applied = wanted;
-                await MoveAsync(wanted, ct).ConfigureAwait(false);
-                Take(await WindowsTethering.ReadAsync(_raisedSsid).ConfigureAwait(false));
             }
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "the access point could not take the settings");
-            Error = ex.Message;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
 
-    /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                await RefreshAsync(stoppingToken).ConfigureAwait(false);
-                await Task.Delay(PollInterval, stoppingToken).ConfigureAwait(false);
-            }
+            var refreshed = await WindowsTethering.ReadAsync(_raisedSsid).ConfigureAwait(false);
+            Take(refreshed);
         }
-        catch (OperationCanceledException)
-        {
-        }
-        finally
-        {
-            await StopOnShutdownAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <inheritdoc/>
-    public override void Dispose()
-    {
-        _gate.Dispose();
-        base.Dispose();
     }
 
     // Takes the point down and puts the sharing through a stop and a start, leaving the point to be raised
@@ -277,10 +442,10 @@ internal sealed class WindowsHotspotService : BackgroundService
         _repairs = 0;
         _recycles++;
         _logger.LogWarning("the sharing hands its clients no resolver, so the names they look up go nowhere while bare addresses still travel; the sharing is put through a stop and a start");
-        await WindowsTethering.StopAsync(_raisedSsid, ct).ConfigureAwait(false);
+        var stopped = await WindowsTethering.StopAsync(_raisedSsid, ct).ConfigureAwait(false);
         _raisedSsid = string.Empty;
         _carrier = string.Empty;
-        if (!await Task.Run(() => _services.Recycle(SharingService), ct).ConfigureAwait(false))
+        if (stopped && !await Task.Run(() => _services.Recycle(SharingService), ct).ConfigureAwait(false))
         {
             _logger.LogWarning("the sharing did not come back up after a stop and a start");
         }
@@ -291,8 +456,7 @@ internal sealed class WindowsHotspotService : BackgroundService
     {
         if (!options.Wanted)
         {
-            // Running already means a point of ours, so one the user raised through Windows stays up.
-            if (Running)
+            if (_raisedSsid.Length > 0)
             {
                 await WindowsTethering.StopAsync(_raisedSsid, ct).ConfigureAwait(false);
                 _logger.LogInformation("the access point is down");
@@ -305,11 +469,9 @@ internal sealed class WindowsHotspotService : BackgroundService
         }
 
         var required = await PrepareGatewayAsync(ct).ConfigureAwait(false);
-        var fault = await WindowsTethering.StartAsync(options.Ssid, options.Password, options.Band, required, ct).ConfigureAwait(false);
+        var fault = await WindowsTethering.StartAsync(options.Ssid, options.Password, options.Band, _raisedSsid, required, ct).ConfigureAwait(false);
         if (fault == HotspotReasons.GatewayPending)
         {
-            _probeTicks = 1;
-            _applied = new HotspotOptions();
             Error = fault;
             _logger.LogWarning("Waiting for the VPN gateway before sharing the connection");
             return;
@@ -324,8 +486,6 @@ internal sealed class WindowsHotspotService : BackgroundService
             return;
         }
 
-        _raisedSsid = string.Empty;
-        _carrier = string.Empty;
         Error = fault;
         _logger.LogWarning("the access point did not come up: {Fault}", fault);
     }
@@ -379,12 +539,6 @@ internal sealed class WindowsHotspotService : BackgroundService
     // is not locked by an answer nothing ever filled in.
     private async Task ProbeAsync()
     {
-        if (Interlocked.Exchange(ref _probeRequested, 0) == 0 && --_probeTicks > 0)
-        {
-            return;
-        }
-
-        _probeTicks = ProbeTicks;
         if (!Wireless())
         {
             Supported = false;
@@ -448,7 +602,7 @@ internal sealed class WindowsHotspotService : BackgroundService
     // clients out with no tunnel behind them.
     private async Task StopOnShutdownAsync()
     {
-        if (!Running || _raisedSsid.Length == 0)
+        if (_raisedSsid.Length == 0)
         {
             return;
         }

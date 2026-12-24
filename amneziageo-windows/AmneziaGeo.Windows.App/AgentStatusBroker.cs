@@ -245,23 +245,6 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
     }
 
-    private async Task RefreshHotspotAsync(CancellationToken ct)
-    {
-        await Task.Yield();
-        try
-        {
-            await hotspot.RefreshAsync(ct).ConfigureAwait(false);
-            await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            logger.LogDebug(ex, "Could not report access point availability");
-        }
-    }
-
     private async Task HandleLineAsync(PipeConnection connection, string line, CancellationToken ct)
     {
         var envelope = JsonSerializer.Deserialize<IpcEnvelope>(line, IpcJson.Options);
@@ -280,7 +263,6 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
                 connection.UiAttached = true;
                 hotspot.AttachUi();
                 proxy.RequestRefresh();
-                _ = RefreshHotspotAsync(ct);
             }
 
             logger.LogInformation("UI session attached");
@@ -3192,6 +3174,13 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             return proxy.Error.Length > 0
                 ? new IpcAck(false, $"the local proxy did not start: {proxy.Error}")
                 : new IpcAck(true, $"set {key}");
+        }
+
+        if (WindowsHotspotService.HandlesSetting(key))
+        {
+            hotspot.RequestSettingsRefresh();
+            logger.LogInformation("set setting {Key}", key);
+            return new IpcAck(true, $"set {key}");
         }
 
         // Another source or channel is read at once, so the window shows what it offers.

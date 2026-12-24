@@ -103,6 +103,7 @@ internal sealed class NetworkWatcher : IHostedService, IDisposable
     {
         try
         {
+            _control.SignalNetworkChange();
             WakeOnChange();
         }
         catch (Exception ex)

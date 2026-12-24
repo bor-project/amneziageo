@@ -238,6 +238,9 @@
   <data name="General_HotspotGatewayPending" xml:space="preserve">
     <value>Waiting for the VPN gateway to start Wi-Fi sharing. If this persists, reconnect the VPN.</value>
   </data>
+  <data name="General_HotspotWindowsActive" xml:space="preserve">
+    <value>Windows Mobile hotspot is already on. Turn it off in Windows settings to share through AmneziaGeo.</value>
+  </data>
   <data name="General_HotspotNoAdapter" xml:space="preserve">
     <value>No Wi-Fi adapter found.</value>
   </data>

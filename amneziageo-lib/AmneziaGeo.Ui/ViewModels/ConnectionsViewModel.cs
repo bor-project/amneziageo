@@ -617,9 +617,12 @@ internal partial class ConnectionsViewModel : ViewModelBase
         HotspotSupported = snapshot.HotspotSupported;
         HotspotReason = snapshot.HotspotReason;
         HotspotRunning = snapshot.HotspotRunning;
-        HotspotErrorText = snapshot.HotspotError == HotspotReasons.GatewayPending
-            ? Loc.Instance.Get("General_HotspotGatewayPending")
-            : snapshot.HotspotError;
+        HotspotErrorText = snapshot.HotspotError switch
+        {
+            HotspotReasons.GatewayPending => Loc.Instance.Get("General_HotspotGatewayPending"),
+            HotspotReasons.WindowsActive => Loc.Instance.Get("General_HotspotWindowsActive"),
+            _ => snapshot.HotspotError,
+        };
         HotspotBandActual = snapshot.HotspotBandActual;
         HotspotClientCount = snapshot.HotspotClients;
         HotspotMaxClients = snapshot.HotspotMaxClients;

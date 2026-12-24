@@ -324,6 +324,10 @@ internal sealed class Cli(
         {
             SettingChangeSignal.Notify(signalName ?? LocalProxyService.ChangeName);
         }
+        else if (WindowsHotspotService.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? WindowsHotspotService.ChangeName);
+        }
 
         Console.WriteLine($"set {key} = {value}");
         return 0;

@@ -3257,14 +3257,14 @@ internal class AgentStatusBroker(
 
     private async Task ProgressPumpAsync(CancellationToken ct)
     {
+        var interval = TimeSpan.FromMilliseconds(700);
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await BroadcastIfChangedAsync(CancellationToken.None);
-                await Task.Delay(TimeSpan.FromMilliseconds(700), ct);
+                await BroadcastIfChangedAsync(CancellationToken.None).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
@@ -3272,6 +3272,9 @@ internal class AgentStatusBroker(
             {
                 logger.LogWarning(ex, "download progress could not be sent to the window; the download itself continues, only the progress bar stalls");
             }
+
+            var delay = Task.Delay(interval, ct);
+            await delay.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

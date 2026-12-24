@@ -49,23 +49,9 @@ internal sealed partial class ConfigRunner
 
     private async Task MonitorProtectionAsync(string target, CancellationToken ct)
     {
-        var previous = default(ProtectionSignal);
-        using var timer = new PeriodicTimer(_livenessPoll);
         try
         {
-            do
-            {
-                var signal = await RuntimeSnapshotPipe.ReadProtectionAsync(target, logger, ct).ConfigureAwait(false);
-                if (signal is null || signal == previous)
-                {
-                    continue;
-                }
-
-                var active = signal.Pending ? signal : null;
-                await ApplyProtectionAsync(target, active, ct).ConfigureAwait(false);
-                previous = signal;
-            }
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
+            await ProtectionPipe.WatchAsync(target, ReceiveAsync, logger, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -74,6 +60,12 @@ internal sealed partial class ConfigRunner
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Could not monitor the protection status of the VPN components");
+        }
+
+        Task ReceiveAsync(ProtectionSignal signal, CancellationToken source)
+        {
+            var active = signal.Pending ? signal : null;
+            return ApplyProtectionAsync(target, active, source);
         }
     }
 

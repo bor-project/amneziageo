@@ -827,6 +827,7 @@ internal sealed partial class TunnelRunner(
         }
 
         _ = Task.Run(() => RuntimeSnapshotPipe.ServeAsync(name, HandleRuntimeAsync, logger, sessionCts.Token));
+        _ = ProtectionPipe.ServeAsync(name, _protection, logger, sessionCts.Token);
         var idleRouteRecheck = TimeSpan.FromSeconds(30);
         _ = Task.Run(() => routing.RunAsync(sessionCts.Token, idleRouteRecheck));
         _ = Task.Run(() => routing.PumpAsync(sessionCts.Token));

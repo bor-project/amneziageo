@@ -58,22 +58,62 @@ internal sealed record ProtectionWarning(string Target, ProtectionIssue Issue, s
 /// </summary>
 internal sealed class WindowsProtection
 {
-    private volatile ProtectionSignal _gateway = ProtectionSignal.Clear;
-    private volatile ProtectionSignal _transport = ProtectionSignal.Clear;
+    private readonly Lock _stateGate = new();
+    private ProtectionSignal _gateway = ProtectionSignal.Clear;
+    private ProtectionSignal _transport = ProtectionSignal.Clear;
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal ProtectedComponent Carrier { get; set; }
     internal bool StartingCarrier { get; set; }
-    internal ProtectionSignal Current => _transport is { Pending: true } fault ? fault : _gateway;
+    private ProtectionSignal Effective => _transport.Pending ? _transport : _gateway;
+
+    internal ProtectionSignal Current
+    {
+        get
+        {
+            lock (_stateGate)
+            {
+                return Effective;
+            }
+        }
+    }
+
+    internal (ProtectionSignal Signal, Task Changed) Snapshot()
+    {
+        lock (_stateGate)
+        {
+            return (Effective, _changed.Task);
+        }
+    }
 
     internal void Gateway(ProtectionIssue issue, int code)
     {
         var component = code == GatewayPressure.UdpSendDenied ? ProtectedComponent.Tunnel : ProtectedComponent.Gateway;
-        _gateway = Record(_gateway, component, issue, code);
+        SetSignal(ref _gateway, component, issue, code);
     }
 
     internal void WebSocket(ProtectionIssue issue, int code)
     {
-        _transport = Record(_transport, ProtectedComponent.WebSocket, issue, code);
+        SetSignal(ref _transport, ProtectedComponent.WebSocket, issue, code);
+    }
+
+    private void SetSignal(
+        ref ProtectionSignal source,
+        ProtectedComponent component,
+        ProtectionIssue issue,
+        int code)
+    {
+        lock (_stateGate)
+        {
+            var previous = Effective;
+            source = Record(source, component, issue, code);
+            if (Effective != previous)
+            {
+                var changed = _changed;
+                _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                changed.TrySetResult();
+            }
+        }
     }
 
     private static ProtectionSignal Record(
@@ -100,9 +140,12 @@ internal sealed class WindowsProtection
 
     internal ProtectionSignal? StartupFailure(Exception error, DateTime started)
     {
-        if (_transport is { Issue: not ProtectionIssue.None } failure)
+        lock (_stateGate)
         {
-            return failure with { SinceUtc = started };
+            if (_transport is { Issue: not ProtectionIssue.None } failure)
+            {
+                return failure with { SinceUtc = started };
+            }
         }
 
         var code = Code(error);

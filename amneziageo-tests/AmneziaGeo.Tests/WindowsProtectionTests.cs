@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Threading.Channels;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -162,6 +163,125 @@ public sealed class WindowsProtectionTests
             ct.ThrowIfCancellationRequested();
             var value = operation == RuntimeSnapshotPipe.OpProtection ? JsonSerializer.Serialize(check.Current) : "null";
             return Task.FromResult(value);
+        }
+    }
+
+    [WindowsFact("The Windows service and agent communicate over a local named pipe")]
+    public async Task ProtectionStreamPublishesChangesAndDiscardsWorkFromAClosedSession()
+    {
+        var tunnel = $"check-{Guid.NewGuid():N}";
+        using var lifetime = new CancellationTokenSource(15000);
+        var token = lifetime.Token;
+        using var oldSession = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var states = Channel.CreateUnbounded<ProtectionSignal>();
+        var checking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var discarded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new WindowsProtection();
+        first.Gateway(ProtectionIssue.GatewayOverload, 0);
+        var serving = ProtectionPipe.ServeAsync(tunnel, first, NullLogger.Instance, oldSession.Token);
+        var watching = ProtectionPipe.WatchAsync(tunnel, ReceiveAsync, NullLogger.Instance, token);
+        var replacement = Task.CompletedTask;
+        try
+        {
+            await ExpectAsync(first.Current).ConfigureAwait(false);
+            first.Gateway(ProtectionIssue.GatewayOverload, 0);
+            first.WebSocket(ProtectionIssue.LaunchDenied, 225);
+            await ExpectAsync(first.Current).ConfigureAwait(false);
+            first.WebSocket(ProtectionIssue.None, 0);
+            await ExpectAsync(first.Current).ConfigureAwait(false);
+            first.Gateway(ProtectionIssue.None, 0);
+            await ExpectAsync(ProtectionSignal.Clear).ConfigureAwait(false);
+
+            first.Gateway(ProtectionIssue.GatewayLoop, 0);
+            await checking.Task.WaitAsync(token).ConfigureAwait(false);
+            await oldSession.CancelAsync().ConfigureAwait(false);
+            await serving.ConfigureAwait(false);
+            await discarded.Task.WaitAsync(token).ConfigureAwait(false);
+
+            var next = new WindowsProtection();
+            next.Gateway(ProtectionIssue.GatewayDenied, 226);
+            replacement = ProtectionPipe.ServeAsync(tunnel, next, NullLogger.Instance, token);
+            await ExpectAsync(next.Current).ConfigureAwait(false);
+        }
+        finally
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            await serving.ConfigureAwait(false);
+            await replacement.ConfigureAwait(false);
+            try
+            {
+                await watching.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+        }
+
+        async Task ReceiveAsync(ProtectionSignal signal, CancellationToken source)
+        {
+            if (signal.Issue == ProtectionIssue.GatewayLoop)
+            {
+                checking.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, source).ConfigureAwait(false);
+                }
+                finally
+                {
+                    discarded.TrySetResult();
+                }
+            }
+
+            await states.Writer.WriteAsync(signal, source).ConfigureAwait(false);
+        }
+
+        async Task ExpectAsync(ProtectionSignal expected)
+        {
+            var received = await states.Reader.ReadAsync(token).ConfigureAwait(false);
+            Assert.Equal(expected, received);
+        }
+    }
+
+    [WindowsFact("A previously started tunnel may only serve the legacy snapshot")]
+    public async Task ProtectionStreamReadsLegacySnapshotWhileWaitingForNotifications()
+    {
+        var tunnel = $"check-{Guid.NewGuid():N}";
+        using var lifetime = new CancellationTokenSource(15000);
+        var ct = lifetime.Token;
+        var states = Channel.CreateUnbounded<ProtectionSignal>();
+        var legacy = new WindowsProtection();
+        legacy.Gateway(ProtectionIssue.GatewayOverload, 0);
+        var response = JsonSerializer.Serialize(legacy.Current);
+        var serving = RuntimeSnapshotPipe.ServeAsync(tunnel, (_, _) => Task.FromResult(response), NullLogger.Instance, ct);
+        var next = Task.CompletedTask;
+        var watching = ProtectionPipe.WatchAsync(tunnel, ReceiveAsync, NullLogger.Instance, ct);
+        try
+        {
+            var snapshot = await states.Reader.ReadAsync(ct).ConfigureAwait(false);
+            Assert.Equal(legacy.Current, snapshot);
+
+            var updated = new WindowsProtection();
+            next = ProtectionPipe.ServeAsync(tunnel, updated, NullLogger.Instance, ct);
+            snapshot = await states.Reader.ReadAsync(ct).ConfigureAwait(false);
+            Assert.Equal(ProtectionSignal.Clear, snapshot);
+        }
+        finally
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            await serving.ConfigureAwait(false);
+            await next.ConfigureAwait(false);
+            try
+            {
+                await watching.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+            }
+        }
+
+        Task ReceiveAsync(ProtectionSignal signal, CancellationToken source)
+        {
+            return states.Writer.WriteAsync(signal, source).AsTask();
         }
     }
 

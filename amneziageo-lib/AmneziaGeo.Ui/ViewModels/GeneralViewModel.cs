@@ -37,6 +37,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private Task _progressReport = Task.CompletedTask;
     private int _reportedPercent;
     private DispatcherTimer? _autoUpdateTimer;
+    private bool _autoChecksStarted;
     private bool _autoCheckArmed;
 
     // Проверки обновлений, отложенные до принятия условий.
@@ -395,12 +396,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         ApplyUpdateCommand.NotifyCanExecuteChanged();
         UpdateChecking = _manualChecking || _agentChecking;
 
-        // Fire the open check once the agent has reported an update URL, then leave the hourly timer to it (#22).
-        if (_autoCheckArmed && HasUpdateUrl)
-        {
-            _autoCheckArmed = false;
-            _ = SilentCheckUpdateAsync();
-        }
+        CheckUpdatesOnOpen();
 
         _offer = UpdateOffer.Of(snapshot);
         UpdateAvailable = snapshot.UpdateAvailable;
@@ -563,9 +559,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Starts automatic update checks: one when the window opens (fired once the agent reports an update URL)
-    /// and one every hour after. Results surface through the snapshot as the floating update banner; the manual
-    /// check stays in settings (#22).
+    /// Requests an update check when the window opens.
     /// </summary>
     public void BeginAutoUpdateChecks()
     {
@@ -581,10 +575,16 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             return;
         }
 
+        _autoChecksStarted = true;
         _autoCheckArmed = true;
-        _autoUpdateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
-        _autoUpdateTimer.Tick += (_, _) => _ = SilentCheckUpdateAsync();
-        _autoUpdateTimer.Start();
+        if (!OperatingSystem.IsWindows())
+        {
+            _autoUpdateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
+            _autoUpdateTimer.Tick += (_, _) => _ = SilentCheckUpdateAsync();
+            _autoUpdateTimer.Start();
+        }
+
+        CheckUpdatesOnOpen();
     }
 
     /// <summary>
@@ -599,6 +599,16 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
         _autoChecksWanted = false;
         BeginAutoUpdateChecks();
+    }
+
+    internal void ResetUpdateConnection()
+    {
+        UpdateUrl = string.Empty;
+        _autoCheckArmed = _autoChecksStarted;
+    }
+
+    private void CheckUpdatesOnOpen()
+    {
         if (_autoCheckArmed && HasUpdateUrl)
         {
             _autoCheckArmed = false;
@@ -613,9 +623,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         _host?.ShowLegal(document);
     }
 
-    // Asks the agent to check now without touching the status line: the resulting snapshot raises the update
-    // banner when an update is offered. Backs the automatic open + hourly checks (#22); the manual settings
-    // check keeps its own checking / up-to-date feedback.
+    // Requests an update check in the background.
     private async Task SilentCheckUpdateAsync()
     {
         if (!HasUpdateUrl)

@@ -132,9 +132,10 @@ internal class AgentStatusBroker(
     // What kept the last check of a server from a release, and when it began.
     private UpdateFault _updateFault = UpdateFault.None;
 
-    // The silent update check run off the command path.
-    private readonly DetachedRun _detachedCheck = new();
     private readonly UpdateCheckQueue _updateChecks = new();
+    private readonly UpdateCheckSchedule _updateSchedule = new(TimeProvider.System);
+    private readonly SemaphoreSlim _updateWake = new(0, 1);
+    private BrokerScope? _updateScope;
     private long _updateSelectionRevision;
     private long _updateOfferRevision;
 
@@ -3360,13 +3361,17 @@ internal class AgentStatusBroker(
         if (key is SettingKeys.UpdateSource or SettingKeys.UpdateChannel or SettingKeys.TestUpdateUrl or "allow-prerelease")
         {
             logger.LogInformation("set setting {Key}", key);
+            var scope = CurrentScope;
             lock (_updateStateGate)
             {
                 _updateSelectionRevision++;
+                Volatile.Write(ref _updateScope, scope);
+                if (_updateWake.CurrentCount == 0)
+                {
+                    _updateWake.Release();
+                }
             }
 
-            var request = _updateChecks.Request();
-            _ = Task.Run(() => CheckDetachedAsync(ct, request), CancellationToken.None);
             return new IpcAck(true, $"set {key}");
         }
 
@@ -3480,37 +3485,51 @@ internal class AgentStatusBroker(
 
     private async Task<IpcAck> CheckUpdateAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
-        // A silent check (the UI's automatic on-open / hourly check, #22) refreshes the update banner without
-        // driving the checking state, so it never triggers the tray's "Checking…" item or up-to-date notice.
         var silent = args.Count > 0 && string.Equals(args[0], "silent", StringComparison.Ordinal);
+        var scope = CurrentScope;
         if (silent && args.Count > 1 && string.Equals(args[1], IpcContract.CheckUpdateDetached, StringComparison.Ordinal))
         {
-            _detachedCheck.Start(() => CheckDetachedAsync(ct));
+            Volatile.Write(ref _updateScope, scope);
+            scope.UpdateCheck.Start(() => CheckDetachedAsync(scope, ct));
             return new IpcAck(true, string.Empty);
         }
 
-        return await _updateChecks.RunAsync(0, () => CheckUpdateCoreAsync(silent, ct), ct).ConfigureAwait(false)
-            ?? new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+        var result = await _updateChecks.RunAsync(0, () => CheckUpdateCoreAsync(silent, scope, null, ct), ct)
+            .ConfigureAwait(false);
+        var busy = IpcMessage.Key("Agent_UpdateOperationRunning");
+        return result?.ToAck() ?? new IpcAck(false, busy);
     }
 
-    private async Task<IpcAck> CheckUpdateCoreAsync(bool silent, CancellationToken ct)
+    private sealed record UpdateCheckResult(bool Ok, string Message, TimeSpan Delay)
+    {
+        public IpcAck ToAck() => new(Ok, Message);
+    }
+
+    private async Task<UpdateCheckResult> CheckUpdateCoreAsync(
+        bool silent,
+        BrokerScope scope,
+        TimeSpan? maxAge,
+        CancellationToken ct)
     {
         var selectionRevision = Volatile.Read(ref _updateSelectionRevision);
         var settings = await settingsStore.LoadAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(settings.EffectiveUpdateUrl))
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateUrlNotSet"));
+            var missing = IpcMessage.Key("Agent_UpdateUrlNotSet");
+            return new UpdateCheckResult(false, missing, UpdateCheckSchedule.Interval);
         }
 
         lock (_updateStateGate)
         {
             if (!updateState.TryBeginCheck(silent))
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+                var busy = IpcMessage.Key("Agent_UpdateOperationRunning");
+                return new UpdateCheckResult(false, busy, UpdateCheckSchedule.RetryDelay);
             }
         }
 
-        var result = default((UpdateRoute Selection, UpdateAttempt<UpdateInfo> Attempt, int Count)?);
+        var target = default(UpdateCheckTarget);
+        var attempt = default(UpdateAttempt<UpdateInfo>);
         var superseded = false;
         try
         {
@@ -3519,7 +3538,25 @@ internal class AgentStatusBroker(
                 await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
             }
 
-            result = await FindUpdateAsync(settings, CurrentScope, ct).ConfigureAwait(false);
+            target = await ResolveUpdateTargetAsync(settings, scope, selectionRevision, ct).ConfigureAwait(false);
+            if (maxAge is { } age)
+            {
+                var remaining = _updateSchedule.Remaining(target, age);
+                if (remaining > TimeSpan.Zero)
+                {
+                    return new UpdateCheckResult(true, string.Empty, remaining);
+                }
+            }
+
+            var version = Version();
+            var buildTarget = AppSettings.BuildTarget;
+            attempt = await UpdateSources.CheckAvailableAsync(
+                target.Routes,
+                target.Channel,
+                (route, token) => updateChecker.CheckAsync(route, target.Channel, version, buildTarget, token),
+                info => info.Compatible ? info.Version : string.Empty,
+                NoteUpdateFailure,
+                ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -3530,10 +3567,12 @@ internal class AgentStatusBroker(
             lock (_updateStateGate)
             {
                 superseded = selectionRevision != _updateSelectionRevision;
-                updateState.EndCheck(!superseded && result?.Attempt.Succeeded != true);
-                if (!superseded && result is { } finished)
+                updateState.EndCheck(!superseded && attempt?.Succeeded != true);
+                if (!superseded && target is not null && attempt is not null && !ct.IsCancellationRequested)
                 {
-                    ApplyUpdateCheck(finished.Selection, finished.Attempt, finished.Count, settings.UpdateChannel, selectionRevision);
+                    _updateSchedule.Complete(target, attempt.Succeeded);
+                    var count = target.Routes.Count;
+                    ApplyUpdateCheck(target.Selection, attempt, count, target.Channel, selectionRevision);
                 }
             }
         }
@@ -3541,38 +3580,48 @@ internal class AgentStatusBroker(
         await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
         if (superseded)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
+            var changed = IpcMessage.Key("Agent_UpdateOfferChanged");
+            return new UpdateCheckResult(false, changed, UpdateCheckSchedule.RetryDelay);
         }
 
-        if (result is not { } checkedSources)
+        if (target is null || attempt is null || !attempt.Succeeded)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_UpdateServerUnavailable"));
+            var key = attempt is null ? "Agent_UpdateServerUnavailable"
+                : target?.Routes.Count > 1 ? "Agent_UpdateSourcesUnavailable"
+                : attempt.Error is null ? "Agent_UpdateCheckFailed" : "Agent_UpdateServerUnavailable";
+            var failed = IpcMessage.Key(key);
+            return new UpdateCheckResult(false, failed, UpdateCheckSchedule.Interval);
         }
 
-        if (!checkedSources.Attempt.Succeeded)
-        {
-            var key = checkedSources.Count > 1 ? "Agent_UpdateSourcesUnavailable"
-                : checkedSources.Attempt.Error is null ? "Agent_UpdateCheckFailed" : "Agent_UpdateServerUnavailable";
-            return new IpcAck(false, IpcMessage.Key(key));
-        }
-
-        var info = checkedSources.Attempt.Offer;
-        return new IpcAck(true, info is null ? IpcMessage.Key("Agent_NoUpdates")
+        var info = attempt.Offer;
+        var message = info is null ? IpcMessage.Key("Agent_NoUpdates")
             : info.Available ? IpcMessage.Key("Agent_UpdateAvailable", info.Version)
-            : IpcMessage.Key("Agent_UpToDate"));
+            : IpcMessage.Key("Agent_UpToDate");
+        return new UpdateCheckResult(true, message, UpdateCheckSchedule.Interval);
     }
+
+    internal Task WaitForUpdateCheckAsync(TimeSpan delay, CancellationToken ct) => _updateWake.WaitAsync(delay, ct);
 
     /// <summary>
-    /// Checks the source of the releases on the timer of the service and offers what it found.
+    /// Checks for updates when due and returns the delay until the next check.
     /// </summary>
-    public async Task CheckUpdateOnTimerAsync(CancellationToken ct)
+    public async Task<TimeSpan> CheckScheduledUpdateAsync(CancellationToken ct)
     {
-        await CheckUpdateAsync(["silent"], ct).ConfigureAwait(false);
+        var result = await _updateChecks.RunAsync(0, CheckAsync, ct, wait: true).ConfigureAwait(false);
+        return result?.Delay ?? UpdateCheckSchedule.RetryDelay;
+
+        Task<UpdateCheckResult> CheckAsync()
+        {
+            var scope = Volatile.Read(ref _updateScope) ?? CurrentScope;
+            return CheckUpdateCoreAsync(true, scope, UpdateCheckSchedule.Interval, ct);
+        }
     }
 
-    // Finds the newest compatible update in the source list.
-    private async Task<(UpdateRoute Selection, UpdateAttempt<UpdateInfo> Attempt, int Count)> FindUpdateAsync(
-        AppSettings settings, BrokerScope scope, CancellationToken ct)
+    private async Task<UpdateCheckTarget> ResolveUpdateTargetAsync(
+        AppSettings settings,
+        BrokerScope scope,
+        long revision,
+        CancellationToken ct)
     {
         var channel = settings.UpdateChannel;
         var origin = await SettledOriginAsync(settings, ct).ConfigureAwait(false);
@@ -3581,10 +3630,7 @@ internal class AgentStatusBroker(
             ? TestUpdateFeed.Route(settings.TestUpdateUrl)
             : UpdateSources.Pick(settings.UpdateUrl, origin, settings.UpdateSource, servers);
         var routes = UpdateSources.Candidates(settings.UpdateUrl, origin, servers, channel, settings.TestUpdateUrl);
-        var attempt = await UpdateSources.CheckAvailableAsync(routes, channel,
-            (route, token) => updateChecker.CheckAsync(route, channel, Version(), AppSettings.BuildTarget, token),
-            info => info.Compatible ? info.Version : string.Empty, NoteUpdateFailure, ct).ConfigureAwait(false);
-        return (selection, attempt, routes.Count);
+        return new UpdateCheckTarget(channel, selection, routes, revision);
     }
 
     private void ApplyUpdateCheck(UpdateRoute selection, UpdateAttempt<UpdateInfo> attempt, int count, string channel, long revision)
@@ -3666,15 +3712,19 @@ internal class AgentStatusBroker(
     }
 
     // Checks for an update silently off the command path.
-    private async Task CheckDetachedAsync(CancellationToken ct, long request = 0)
+    private async Task CheckDetachedAsync(BrokerScope scope, CancellationToken ct)
     {
         try
         {
-            await _updateChecks.RunAsync(request, () => CheckUpdateCoreAsync(true, ct), ct).ConfigureAwait(false);
+            await _updateChecks.RunAsync(
+                0,
+                () => CheckUpdateCoreAsync(true, scope, UpdateCheckSchedule.WindowMaxAge, ct),
+                ct,
+                wait: true).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "the update check of the window failed; the update banner stays as it was");
+            logger.LogWarning(ex, "the background update check failed");
         }
     }
 

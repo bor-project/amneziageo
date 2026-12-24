@@ -120,8 +120,6 @@ public sealed partial class App : Application
                 }
 
                 ShowMainWindow();
-                // Check for updates on open and once an hour; a found update surfaces as the floating banner (#22).
-                viewModel.General.BeginAutoUpdateChecks();
                 // A tray connect refused as a non-owner opened this window to confirm the takeover.
                 if (Array.IndexOf(args, "--takeover") >= 0)
                 {
@@ -146,6 +144,7 @@ public sealed partial class App : Application
         if (!connected)
         {
             _startupSnapshot = null;
+            _general?.ResetUpdateConnection();
         }
 
         _viewModel?.SetAgentConnected(connected);
@@ -306,14 +305,12 @@ public sealed partial class App : Application
     }
 
     // A windowless update worker ended without installing: bring up the interactive window so the outcome is not
-    // lost. Land on the settings General section (the update status line lives there) and arm the auto-checks the
-    // headless launch never started (#22).
+    // lost. Land on the settings General section.
     private void ResurfaceAfterUpdate()
     {
         var viewModel = GetWindowModel();
         viewModel.ShowUpdateStatus();
         ShowMainWindow();
-        viewModel.General.BeginAutoUpdateChecks();
     }
 
     // The single window: home connect screen + settings console. A direct launch and a tray open both land here.
@@ -365,6 +362,7 @@ public sealed partial class App : Application
         }
 
         ForegroundWindow.Raise(window);
+        viewModel.General.BeginAutoUpdateChecks();
     }
 
     // Persist window geometry and stop the create-form camera as the window closes.

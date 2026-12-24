@@ -262,9 +262,14 @@ public sealed class UpdateCheckQueue
     /// <summary>
     /// Runs a check, waiting for the active check when it follows a source selection.
     /// </summary>
-    public async Task<T?> RunAsync<T>(long request, Func<Task<T>> check, CancellationToken ct) where T : class
+    public async Task<T?> RunAsync<T>(
+        long request,
+        Func<Task<T>> check,
+        CancellationToken ct,
+        bool wait = false) where T : class
     {
-        if (!await _checks.WaitAsync(request == 0 ? 0 : Timeout.Infinite, ct).ConfigureAwait(false))
+        var timeout = request == 0 && !wait ? 0 : Timeout.Infinite;
+        if (!await _checks.WaitAsync(timeout, ct).ConfigureAwait(false))
         {
             return null;
         }

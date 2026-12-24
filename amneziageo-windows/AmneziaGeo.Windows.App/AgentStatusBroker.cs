@@ -601,13 +601,22 @@ internal class AgentStatusBroker(
     /// <summary>
     /// Watches each user library for changes on linked subscription servers.
     /// </summary>
-    public Task WatchLinkedChangesAsync(CancellationToken ct)
+    public Task<DateTimeOffset?> WatchLinkedChangesAsync(CancellationToken changed, CancellationToken ct)
     {
-        var pending = SubscriptionScopes().Select(scope => WatchScopeAsync(scope, ct));
-        return Task.WhenAll(pending);
+        return storeFactory.WatchSubscriptionRoundAsync(WatchScopesAsync);
+
+        async Task<DateTimeOffset?> WatchScopesAsync()
+        {
+            var pending = SubscriptionScopes().Select(scope => WatchScopeAsync(scope, changed, ct));
+            var deadlines = await Task.WhenAll(pending).ConfigureAwait(false);
+            return deadlines.Min();
+        }
     }
 
-    private async Task WatchScopeAsync(BrokerScope scope, CancellationToken ct)
+    private async Task<DateTimeOffset?> WatchScopeAsync(
+        BrokerScope scope,
+        CancellationToken changed,
+        CancellationToken ct)
     {
         var previous = _connectionScope.Value;
         try
@@ -615,8 +624,8 @@ internal class AgentStatusBroker(
             _connectionScope.Value = scope;
             var settings = new SettingsStore(scope.Store);
             var subscriptions = Subscriptions();
-            await subscriptions.WatchLinkedChangesAsync(settings.SubscriptionAutoRefreshAsync,
-                outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct).ConfigureAwait(false);
+            return await subscriptions.WatchLinkedChangesAsync(settings.SubscriptionAutoRefreshAsync,
+                outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct, changed).ConfigureAwait(false);
         }
         finally
         {

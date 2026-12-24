@@ -425,13 +425,14 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     /// <summary>
     /// Watches the original subscription and its authorized replicas.
     /// </summary>
-    public Task WatchLinkedChangesAsync(
+    public Task<DateTimeOffset?> WatchLinkedChangesAsync(
         Func<CancellationToken, Task<bool>> enabled,
         Func<SubscriptionOutcome, Task> applied,
-        CancellationToken ct)
+        CancellationToken ct,
+        CancellationToken changed = default)
     {
         var refresher = Refresher();
-        return refresher.WatchLinkedChangesAsync(enabled, Changed, ct);
+        return refresher.WatchLinkedChangesAsync(enabled, Changed, ct, changed);
 
         Task Changed(SubscriptionResult result, string name)
         {

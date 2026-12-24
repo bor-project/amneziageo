@@ -11,6 +11,8 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     // Settings keys owned by the machine store: the tunable app settings plus the internal geo counters.
     private static readonly HashSet<string> MachineSettingKeys = BuildMachineSettingKeys();
 
+    internal event Action? SubscriptionSourcesChanged;
+
     private static HashSet<string> BuildMachineSettingKeys()
     {
         var keys = new HashSet<string>(SettingsStore.Keys(), StringComparer.Ordinal)
@@ -62,22 +64,42 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     public Task<IReadOnlyList<Subscription>> ListSubscriptionsAsync(CancellationToken ct = default) => user.ListSubscriptionsAsync(ct);
 
     /// <inheritdoc/>
-    public Task SaveSubscriptionAsync(Subscription subscription, CancellationToken ct = default) => user.SaveSubscriptionAsync(subscription, ct);
+    public Task SaveSubscriptionAsync(Subscription subscription, CancellationToken ct = default)
+    {
+        var write = user.SaveSubscriptionAsync(subscription, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
-    public Task RemoveSubscriptionAsync(string name, CancellationToken ct = default) => user.RemoveSubscriptionAsync(name, ct);
+    public Task RemoveSubscriptionAsync(string name, CancellationToken ct = default)
+    {
+        var write = user.RemoveSubscriptionAsync(name, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
     public Task<IReadOnlyList<SubscriptionMember>> ListSubscriptionMembersAsync(string? subscription = null, CancellationToken ct = default) => user.ListSubscriptionMembersAsync(subscription, ct);
 
     /// <inheritdoc/>
-    public Task SaveSubscriptionMemberAsync(SubscriptionMember member, CancellationToken ct = default) => user.SaveSubscriptionMemberAsync(member, ct);
+    public Task SaveSubscriptionMemberAsync(SubscriptionMember member, CancellationToken ct = default)
+    {
+        var write = user.SaveSubscriptionMemberAsync(member, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
-    public Task RemoveSubscriptionMemberAsync(string subscription, string remark, CancellationToken ct = default) => user.RemoveSubscriptionMemberAsync(subscription, remark, ct);
+    public Task RemoveSubscriptionMemberAsync(string subscription, string remark, CancellationToken ct = default)
+    {
+        var write = user.RemoveSubscriptionMemberAsync(subscription, remark, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
-    public Task RenameSubscriptionMemberAsync(string configName, string newConfigName, CancellationToken ct = default) => user.RenameSubscriptionMemberAsync(configName, newConfigName, ct);
+    public Task RenameSubscriptionMemberAsync(string configName, string newConfigName, CancellationToken ct = default)
+    {
+        var write = user.RenameSubscriptionMemberAsync(configName, newConfigName, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
     public Task<GeoFileMetadata?> GetGeoFileAsync(string name, CancellationToken ct = default) => machine.GetGeoFileAsync(name, ct);
@@ -101,11 +123,25 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     /// <inheritdoc/>
     public Task SetSettingAsync(string key, string value, CancellationToken ct = default)
     {
-        return MachineSettingKeys.Contains(key) ? machine.SetSettingAsync(key, value, ct) : user.SetSettingAsync(key, value, ct);
+        var target = MachineSettingKeys.Contains(key) ? machine : user;
+        var write = target.SetSettingAsync(key, value, ct);
+        return key == AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal)
+            ? SignalAfterWriteAsync(write)
+            : write;
+    }
+
+    private async Task SignalAfterWriteAsync(Task write)
+    {
+        await write.ConfigureAwait(false);
+        SubscriptionSourcesChanged?.Invoke();
     }
 
     /// <inheritdoc/>
-    public Task ClearServerCacheAsync(string name, CancellationToken ct = default) => user.ClearServerCacheAsync(name, ct);
+    public Task ClearServerCacheAsync(string name, CancellationToken ct = default)
+    {
+        var write = user.ClearServerCacheAsync(name, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
     public async Task<IReadOnlyDictionary<string, string>> GetSettingsAsync(CancellationToken ct = default)
@@ -205,13 +241,25 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     public Task SetConfigOrderAsync(IReadOnlyList<string> names, CancellationToken ct = default) => user.SetConfigOrderAsync(names, ct);
 
     /// <inheritdoc/>
-    public Task SaveConfigAsync(string name, string text, CancellationToken ct = default) => user.SaveConfigAsync(name, text, ct);
+    public Task SaveConfigAsync(string name, string text, CancellationToken ct = default)
+    {
+        var write = user.SaveConfigAsync(name, text, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
-    public Task RenameConfigAsync(string oldName, string newName, CancellationToken ct = default) => user.RenameConfigAsync(oldName, newName, ct);
+    public Task RenameConfigAsync(string oldName, string newName, CancellationToken ct = default)
+    {
+        var write = user.RenameConfigAsync(oldName, newName, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
-    public Task RemoveConfigAsync(string name, CancellationToken ct = default) => user.RemoveConfigAsync(name, ct);
+    public Task RemoveConfigAsync(string name, CancellationToken ct = default)
+    {
+        var write = user.RemoveConfigAsync(name, ct);
+        return SignalAfterWriteAsync(write);
+    }
 
     /// <inheritdoc/>
     public Task SaveDomainResolutionAsync(string tunnel, DomainResolution resolution, long listId, CancellationToken ct = default)

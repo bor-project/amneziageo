@@ -165,6 +165,11 @@ public sealed partial class MainView : UserControl
             _topLevel.PropertyChanged += OnWindowChanged;
         }
 
+        if (_topLevel is Window window)
+        {
+            _vm?.WindowShown(window.WindowState != WindowState.Minimized);
+        }
+
         FocusCurrentScreen();
     }
 
@@ -190,12 +195,16 @@ public sealed partial class MainView : UserControl
         base.OnDetachedFromVisualTree(e);
     }
 
-    // Свёрнутое окно о туннеле не спрашивает.
     private void OnWindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == Window.WindowStateProperty && sender is Window window)
         {
-            _vm?.Home.Seen(window.WindowState != WindowState.Minimized);
+            var minimized = window.WindowState == WindowState.Minimized;
+            var wasMinimized = e.GetOldValue<WindowState>() == WindowState.Minimized;
+            if (minimized != wasMinimized)
+            {
+                _vm?.WindowShown(!minimized);
+            }
         }
     }
 

@@ -58,22 +58,6 @@ internal sealed partial class DomainTracker(
     private readonly HashSet<string> _listRoutes = new(stripV6 ? listRoutes.Where(c => !c.Contains(':')) : listRoutes, StringComparer.Ordinal);
 
     private long _idleTtlMs = Math.Max(routeTtlSeconds, 0) * 1000L;
-    // Sweep cadence follows the window: a short lifetime is checked more often so it is actually honoured.
-    private int _evictIntervalMs = EvictInterval(routeTtlSeconds);
-
-    private static int EvictInterval(int seconds)
-    {
-        return (int)Math.Clamp(Math.Max(seconds, 0) * 1000L / 5, 5_000, 30_000);
-    }
-
-    /// <summary>
-    /// Applies an idle window to the domains already tracked; the next sweep drops whatever it now covers.
-    /// </summary>
-    public void SetTtl(int seconds)
-    {
-        Volatile.Write(ref _idleTtlMs, Math.Max(seconds, 0) * 1000L);
-        Volatile.Write(ref _evictIntervalMs, EvictInterval(seconds));
-    }
 
     private bool _listApplied;
     private uint? _interfaceIndex;
@@ -175,6 +159,7 @@ internal sealed partial class DomainTracker(
             foreach (var ip in v4)
             {
                 set[ip] = set[ip] with { Touched = now, LastUsedAt = usedAt };
+                TouchExpiryLocked(key, ip, now);
             }
 
             return v4.Count > 0 ? v4 : null;
@@ -245,6 +230,7 @@ internal sealed partial class DomainTracker(
                 if (added.Contains(ip) || (!late && tracked.ContainsKey(ip)))
                 {
                     tracked[ip] = time;
+                    TouchExpiryLocked(key, ip, time.Touched);
                 }
             }
 
@@ -425,6 +411,11 @@ internal sealed partial class DomainTracker(
             }
 
             _current[key] = next;
+            foreach (var (ip, refreshed) in next)
+            {
+                TouchExpiryLocked(key, ip, refreshed.Touched);
+            }
+
             PersistLocked(key, _activeListId);
             if (addedCidrs.Count == 0 && next.Count == old.Count)
             {
@@ -440,6 +431,7 @@ internal sealed partial class DomainTracker(
                     continue;
                 }
 
+                RemoveExpiryLocked(key, ip);
                 if (!IsStillReferenced(ip, key))
                 {
                     (stale ??= []).Add(IPAddress.Parse(ip));
@@ -501,6 +493,7 @@ internal sealed partial class DomainTracker(
             List<IPAddress>? stale = null;
             foreach (var ip in ips.Keys)
             {
+                RemoveExpiryLocked(key, ip);
                 if (!IsStillReferenced(ip, key))
                 {
                     (stale ??= []).Add(IPAddress.Parse(ip));
@@ -592,19 +585,7 @@ internal sealed partial class DomainTracker(
             }
 
             _warmStart.TrySetResult();
-            while (true)
-            {
-                var interval = Volatile.Read(ref _evictIntervalMs);
-                await Task.Delay(interval, ct).ConfigureAwait(false);
-                try
-                {
-                    EvictIdle();
-                }
-                catch (Exception ex)
-                {
-                    logger.LogDebug(ex, "domain eviction failed for {Tunnel}", tunnelName);
-                }
-            }
+            await FollowExpirationsAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -616,82 +597,6 @@ internal sealed partial class DomainTracker(
             _warmStart.TrySetResult();
             logger.LogError(ex, "domain tracker for {Tunnel} stopped", tunnelName);
         }
-    }
-
-    // Releases idle routes and allowed IPs.
-    internal void EvictIdle()
-    {
-        var now = Environment.TickCount64;
-        var idleTtlMs = Volatile.Read(ref _idleTtlMs);
-        var domains = new List<string>();
-        var apps = new List<string>();
-        var released = new HashSet<string>(StringComparer.Ordinal);
-        List<IPAddress>? stale = null;
-        lock (_lock)
-        {
-            foreach (var (domain, addresses) in _current)
-            {
-                foreach (var (ip, time) in addresses)
-                {
-                    if (now - time.Touched < idleTtlMs)
-                    {
-                        continue;
-                    }
-
-                    var last = LastTrafficLocked(ip, time.Touched);
-                    if (now - last >= idleTtlMs)
-                    {
-                        addresses.Remove(ip);
-                        released.Add(ip);
-                    }
-                }
-
-                if (addresses.Count == 0)
-                {
-                    domains.Add(domain);
-                }
-            }
-
-            foreach (var domain in domains)
-            {
-                _current.Remove(domain);
-            }
-
-            // An app destination ages like a name: its clock is the traffic to it, whatever routed it here. A
-            // remembered one is exempt - the app dials it by address, so the attempt that would earn the route back
-            // is the very attempt that loses its answer.
-            foreach (var pair in _appIps)
-            {
-                if (now - LastTrafficLocked(pair.Key, pair.Value) > idleTtlMs && !Remembered(pair.Key))
-                {
-                    apps.Add(pair.Key);
-                }
-            }
-
-            foreach (var ip in apps)
-            {
-                _appIps.Remove(ip);
-                _udpIps.Remove(ip);
-                released.Add(ip);
-            }
-
-            foreach (var ip in released)
-            {
-                if (!IsStillReferenced(ip, string.Empty))
-                {
-                    (stale ??= []).Add(IPAddress.Parse(ip));
-                }
-            }
-        }
-
-        if (stale is null)
-        {
-            return;
-        }
-
-        WithdrawHosts(stale);
-        logger.LogInformation("{Domains} domain(s) and {Apps} app destination(s) went unused; {Routes} route(s) removed, they return to the tunnel when used again",
-            domains.Count, apps.Count, stale.Count);
     }
 
     internal bool IsLocal(IPAddress address)
@@ -718,6 +623,7 @@ internal sealed partial class DomainTracker(
 
                 _appIps.Remove(ip);
                 _udpIps.Remove(ip);
+                RemoveExpiryLocked(null, ip);
                 var cidr = Cidr(address);
                 if (!_staticRoutes.Contains(cidr) && !IsStillReferenced(ip, string.Empty))
                 {
@@ -792,6 +698,7 @@ internal sealed partial class DomainTracker(
 
             _activeListId = current.ListId;
             _listApplied = true;
+            ResetExpirationsLocked();
         }
     }
 
@@ -862,6 +769,7 @@ internal sealed partial class DomainTracker(
             {
                 remotes?.Add(ip);
                 _appIps[ip] = now;
+                TouchExpiryLocked(null, ip, now);
                 if (!datagrams)
                 {
                     _udpIps.Remove(ip);
@@ -893,6 +801,7 @@ internal sealed partial class DomainTracker(
             if (ok)
             {
                 _appIps[ip] = now;
+                TouchExpiryLocked(null, ip, now);
                 if (datagrams)
                 {
                     _udpIps.Add(ip);

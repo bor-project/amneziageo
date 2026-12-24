@@ -275,6 +275,7 @@ internal sealed partial class DomainTracker
                 }
 
                 set[ip] = new AddressTime(at, touched, usedAt);
+                TouchExpiryLocked(row.Domain, ip, touched);
                 if (previous.ResolvedAt != at)
                 {
                     changed.Add(row.Domain);

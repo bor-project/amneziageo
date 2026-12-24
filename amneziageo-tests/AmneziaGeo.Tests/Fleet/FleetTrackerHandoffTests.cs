@@ -364,6 +364,37 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         Assert.Empty(adapter.Allowed);
     }
 
+    [Fact]
+    public async Task ShorteningLifetimeWakesAnIdleTracker()
+    {
+        var withdrawal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var adapter = new Adapter { Withdrawal = withdrawal };
+        var tracker = Tracker("deadline", adapter);
+        using var lifetime = new CancellationTokenSource();
+        var loop = tracker.RunAsync(lifetime.Token);
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            await tracker.WarmStartCompleted.WaitAsync(timeout).ConfigureAwait(false);
+            var resolved = DateTimeOffset.UtcNow.AddSeconds(-40);
+            var answer = new DomainResolution(Host, [Ip], resolved);
+            var added = tracker.PrepareNames(_listId, [answer], [], []);
+            Assert.True(added);
+            Assert.True(adapter.Carries);
+
+            tracker.SetTtl(1);
+            await withdrawal.Task.WaitAsync(timeout).ConfigureAwait(false);
+            Assert.False(tracker.IsTracked(Host));
+            Assert.Empty(adapter.Routes);
+            Assert.Empty(adapter.Allowed);
+        }
+        finally
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            await loop.ConfigureAwait(false);
+        }
+    }
+
     private static async Task RestoreAsync(DomainTracker tracker)
     {
         using var lifetime = new CancellationTokenSource();
@@ -531,6 +562,7 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         public HashSet<string> Allowed { get; } = [];
         public bool RejectAllowed { get; set; }
         public bool RejectRoute { get; set; }
+        public TaskCompletionSource? Withdrawal { get; init; }
         public bool Carries => Routes.Contains(Prefix) && Allowed.Contains(Prefix);
 
         public uint? FindTunnelIndex(string tunnelName) => 11;
@@ -595,6 +627,10 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
         public void QueueRemoveAllowedIps(string tunnelName, string peerPublicKeyBase64, IReadOnlyList<string> cidrs)
         {
             Allowed.ExceptWith(cidrs);
+            if (cidrs.Count > 0)
+            {
+                Withdrawal?.TrySetResult();
+            }
         }
     }
 }

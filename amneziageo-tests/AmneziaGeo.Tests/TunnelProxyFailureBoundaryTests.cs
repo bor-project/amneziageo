@@ -110,7 +110,7 @@ public sealed class TunnelProxyFailureBoundaryTests
         }
     }
 
-    internal static TunnelRunner Runner(IStateStore store) => new(store, null!, null!, null!, null!, null!, null!, null!, null!, null!,
+    internal static TunnelRunner Runner(IStateStore store) => new(store, null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
         NullLoggerFactory.Instance, NullLogger<TunnelRunner>.Instance);
 
     internal static Task InvokeAsync(TunnelRunner runner, string method, object?[] arguments) =>

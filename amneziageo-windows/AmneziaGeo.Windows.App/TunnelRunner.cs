@@ -28,6 +28,7 @@ internal sealed partial class TunnelRunner(
     LiveSession session,
     RuntimeInspector inspector,
     RecentLog recent,
+    LogLevelWatcher logSettings,
     ILoggerFactory loggerFactory,
     ILogger<TunnelRunner> logger)
 {
@@ -768,6 +769,11 @@ internal sealed partial class TunnelRunner(
         var gatewayDecided = false;
         Task<string> HandleRuntimeAsync(string op, CancellationToken ct)
         {
+            if (op == RuntimeSnapshotPipe.OpLogSettings)
+            {
+                return logSettings.ReplyAsync(ct);
+            }
+
             if (op == RuntimeSnapshotPipe.OpPrepareHotspot)
             {
                 var decided = Volatile.Read(ref gatewayDecided);

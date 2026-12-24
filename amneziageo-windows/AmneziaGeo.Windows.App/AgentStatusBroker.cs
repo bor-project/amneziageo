@@ -14,7 +14,30 @@ namespace AmneziaGeo.Windows.App;
 /// <summary>
 /// Status snapshots broker for UI clients.
 /// </summary>
-internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker geoUpdateChecker, AgentControl control, SettingsStore settingsStore, UpdateChecker updateChecker, UpdateState updateState, RouteManager routes, LogLevelController logLevel, DiagnosticsCollector diagnostics, SqliteLogStore logStore, ScopedStoreFactory storeFactory, IGeoFileStore geoFiles, ServiceManager serviceManager, UserStoreRegistry registry, ActiveTunnelScope activeScope, RuntimeInspector inspector, CheckService checks, LocalProxyService proxy, WindowsHotspotService hotspot, GeoHttp geoHttp, TunnelDutyRoster roster, ILogger<AgentStatusBroker> logger)
+internal class AgentStatusBroker(
+    GeoFileUpdater geoFileUpdater,
+    GeoUpdateChecker geoUpdateChecker,
+    AgentControl control,
+    SettingsStore settingsStore,
+    UpdateChecker updateChecker,
+    UpdateState updateState,
+    RouteManager routes,
+    LogLevelController logLevel,
+    LogLevelWatcher logSettings,
+    DiagnosticsCollector diagnostics,
+    SqliteLogStore logStore,
+    ScopedStoreFactory storeFactory,
+    IGeoFileStore geoFiles,
+    ServiceManager serviceManager,
+    UserStoreRegistry registry,
+    ActiveTunnelScope activeScope,
+    RuntimeInspector inspector,
+    CheckService checks,
+    LocalProxyService proxy,
+    WindowsHotspotService hotspot,
+    GeoHttp geoHttp,
+    TunnelDutyRoster roster,
+    ILogger<AgentStatusBroker> logger)
 {
     private readonly List<PipeConnection> _clients = [];
     private readonly Lock _gate = new();
@@ -2217,6 +2240,14 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
         }
     }
 
+    internal void AnnounceLogSettings()
+    {
+        foreach (var tunnel in RunningMembers())
+        {
+            _ = RuntimeSnapshotPipe.RefreshLogSettingsAsync(tunnel, logger);
+        }
+    }
+
     // Stores the order the routing-list catalogue is shown in.
     private async Task<IpcAck> ReorderRoutingListsAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
@@ -3142,20 +3173,25 @@ internal class AgentStatusBroker(GeoFileUpdater geoFileUpdater, GeoUpdateChecker
             return new IpcAck(false, $"invalid setting or value; keys: {string.Join(", ", SettingsStore.Keys())}");
         }
 
-        // Log level applies live; push to this process's switch now.
-        if (key == LogLevelWatcher.SettingKey)
+        if (LogLevelWatcher.HandlesSetting(key))
         {
-            logLevel.Set(args[1]);
-            logger.LogInformation("log level set to {Level}", logLevel.Current);
-            return new IpcAck(true, $"log level = {logLevel.Current}");
-        }
+            var (loaded, _) = await logSettings.ApplyAsync().ConfigureAwait(false);
+            AnnounceLogSettings();
+            if (!loaded)
+            {
+                return new IpcAck(true, $"set {key}");
+            }
 
-        // Routing log toggle applies live; flip this process's switch now.
-        if (key == RouteLog.SettingKey)
-        {
-            RouteLog.Enabled = args[1].Trim().ToLowerInvariant() is "true" or "on" or "1" or "yes";
-            logger.LogInformation("routing log {State}", RouteLog.Enabled ? "on" : "off");
-            return new IpcAck(true, RouteLog.Enabled ? "routing log on" : "routing log off");
+            if (key == LogLevelWatcher.SettingKey)
+            {
+                var level = logLevel.Current;
+                logger.LogInformation("log level set to {Level}", level);
+                return new IpcAck(true, $"log level = {level}");
+            }
+
+            var routing = RouteLog.Enabled ? "on" : "off";
+            logger.LogInformation("routing log {State}", routing);
+            return new IpcAck(true, $"routing log {routing}");
         }
 
         // The route lifetime applies live; the running tunnel adopts it for what it already holds.

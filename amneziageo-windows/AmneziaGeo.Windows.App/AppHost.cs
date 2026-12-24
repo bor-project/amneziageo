@@ -100,6 +100,7 @@ internal static class AppHost
         // Default composite store for this process: the machine store paired with this session's user library.
         services.AddSingleton<IStateStore>(sp => sp.GetRequiredService<ScopedStoreFactory>().For(userRoot));
         services.AddSingleton<AgentControl>();
+        services.AddSingleton<LogLevelWatcher>();
         services.AddSingleton<SessionBook>();
         // Single tunnel: it holds every duty. The agent replaces this with the set's own arbiter when the mode is on.
         services.AddSingleton<TunnelDutyRoster>();

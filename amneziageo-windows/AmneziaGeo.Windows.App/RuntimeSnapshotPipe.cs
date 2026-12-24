@@ -17,6 +17,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpPrepareHotspot = "prepare-hotspot";
     public const string OpProtection = "protection";
     public const string OpDnsListener = "dns-listener";
+    public const string OpLogSettings = "log-settings";
     public const string OpVpnPeer = "vpn-peer";
 
     internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
@@ -148,7 +149,7 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                if (op is OpKnownNames or OpGateway or OpPrepareHotspot)
+                if (op is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings)
                 {
                     using var service = WindowsIdentity.GetCurrent();
                     var allowed = false;
@@ -235,6 +236,11 @@ internal static class RuntimeSnapshotPipe
         CancellationToken ct) =>
         ReadAsync<ProtectionSignal>(tunnel, OpProtection, logger, ct);
 
+    internal static Task<string?> RefreshLogSettingsAsync(string tunnel, ILogger logger)
+    {
+        return ReadAsync<string>(tunnel, OpLogSettings, logger, CancellationToken.None);
+    }
+
     public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
         ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);
 
@@ -273,7 +279,7 @@ internal static class RuntimeSnapshotPipe
         {
             var path = Name(tunnel);
             var options = PipeOptions.Asynchronous;
-            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot)
+            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings)
             {
                 options |= PipeOptions.CurrentUserOnly;
             }

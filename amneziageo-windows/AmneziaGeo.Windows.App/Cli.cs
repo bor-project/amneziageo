@@ -23,7 +23,7 @@ internal sealed class Cli(
     BackupService backupService,
     GeoConfigurator geoConfigurator,
     IGeoFileStore geoFiles,
-    LogLevelController logLevel)
+    LogLevelWatcher logSettings)
 {
     /// <summary>
     /// Runs the subcommand matching the given arguments.
@@ -33,25 +33,18 @@ internal sealed class Cli(
         switch (args)
         {
             case ["--service", var name, ..]:
-                // Per-tunnel service process: apply the persisted level before bring-up, then poll so a live change takes hold without reconnect.
-                await LogLevelWatcher.ApplyAsync(store, logLevel);
+                var (loaded, _) = await logSettings.ApplyAsync().ConfigureAwait(false);
                 using (var levelCts = new CancellationTokenSource())
                 {
-                    var levelPoll = Task.Run(() => LogLevelWatcher.RunAsync(store, logLevel, levelCts.Token));
+                    var reconcile = logSettings.ReconcileTunnelAsync(loaded, levelCts.Token);
                     try
                     {
-                        await tunnelRunner.RunAsync(name);
+                        await tunnelRunner.RunAsync(name).ConfigureAwait(false);
                     }
                     finally
                     {
                         levelCts.Cancel();
-                        try
-                        {
-                            await levelPoll;
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
+                        await reconcile.ConfigureAwait(false);
                     }
                 }
 
@@ -327,6 +320,10 @@ internal sealed class Cli(
         else if (WindowsHotspotService.HandlesSetting(key))
         {
             SettingChangeSignal.Notify(signalName ?? WindowsHotspotService.ChangeName);
+        }
+        else if (LogLevelWatcher.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? LogLevelWatcher.ChangeName);
         }
 
         Console.WriteLine($"set {key} = {value}");

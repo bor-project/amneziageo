@@ -1144,7 +1144,7 @@ internal sealed partial class TunnelRunner(
         if (stripV6 && redirectServers.Count > 0)
         {
             // Set a v4 resolver on the v4-only adapter.
-            _ = Task.Run(() => ConfigureTunnelAdapterDnsAsync(name, redirectServers));
+            _ = Task.Run(() => ConfigureTunnelAdapterDnsAsync(name, redirectServers, sessionCts.Token));
         }
 
         // Exclude wstunnel's real server IP, not the loopback endpoint.
@@ -1905,18 +1905,21 @@ internal sealed partial class TunnelRunner(
         return networks;
     }
 
-    private async Task ConfigureTunnelAdapterDnsAsync(string name, IReadOnlyList<string> servers)
+    private async Task ConfigureTunnelAdapterDnsAsync(
+        string name,
+        IReadOnlyList<string> servers,
+        CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (DateTimeOffset.UtcNow < deadline)
+        try
         {
-            if (routes.FindTunnelIndex(name) is { } index)
+            if (await WaitForAdapterAsync(name, ct).ConfigureAwait(false) is { } index)
             {
+                ct.ThrowIfCancellationRequested();
                 dns.SetAdapter(index, servers);
-                return;
             }
-
-            await Task.Delay(500);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
     }
 
@@ -1924,23 +1927,17 @@ internal sealed partial class TunnelRunner(
     {
         try
         {
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-            while (DateTimeOffset.UtcNow < deadline)
+            if (await WaitForAdapterAsync(name, ct).ConfigureAwait(false) is null)
             {
-                ct.ThrowIfCancellationRequested();
-                if (routes.FindTunnelIndex(name) is not null)
-                {
-                    // Clear the proxy cache too - bring-up-window poison lingers here.
-                    proxy?.ClearCache();
-                    dns.FlushCache();
-                    await Task.Delay(2000, ct);
-                    proxy?.ClearCache();
-                    dns.FlushCache();
-                    return;
-                }
-
-                await Task.Delay(500, ct);
+                return;
             }
+
+            ct.ThrowIfCancellationRequested();
+            proxy?.ClearCache();
+            dns.FlushCache();
+            await Task.Delay(2000, ct).ConfigureAwait(false);
+            proxy?.ClearCache();
+            dns.FlushCache();
         }
         catch (OperationCanceledException)
         {
@@ -1950,7 +1947,6 @@ internal sealed partial class TunnelRunner(
     // How long the proxy has to answer its own health query, and how often the answer is asked for again.
     private const int DnsProbeTimeoutMs = 2000;
     private static readonly TimeSpan AddressSettleLimit = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan AddressSettleStep = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan DnsProbeRetryDelay = TimeSpan.FromSeconds(15);
     // How often the proxy the adapters point at is asked, and how many silent answers in a row give them back.
     private static readonly TimeSpan DnsWatchInterval = TimeSpan.FromSeconds(10);
@@ -2793,18 +2789,23 @@ internal sealed partial class TunnelRunner(
         return armed;
     }
 
-    // Returns the tunnel interface index, or null when the adapter never appears.
+    // Waits for the tunnel adapter.
     private async Task<uint?> WaitForAdapterAsync(string name, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-        while (DateTimeOffset.UtcNow < deadline)
+        using var changes = new TunnelNetworkChanges(watchAddresses: false);
+        var watch = Stopwatch.StartNew();
+        var limit = TimeSpan.FromSeconds(30);
+        var retry = TimeSpan.FromMilliseconds(500);
+        while (watch.Elapsed < limit)
         {
+            ct.ThrowIfCancellationRequested();
             if (routes.FindTunnelIndex(name) is { } index)
             {
                 return index;
             }
 
-            await Task.Delay(500, ct);
+            var remaining = limit - watch.Elapsed;
+            await changes.WaitAsync(remaining, ct, retry).ConfigureAwait(false);
         }
 
         return null;
@@ -2813,19 +2814,28 @@ internal sealed partial class TunnelRunner(
     // Waits until the tunnel adapter's addresses leave duplicate address detection, for a few seconds at most.
     private async Task WaitForTunnelAddressAsync(string name, CancellationToken ct)
     {
+        using var changes = new TunnelNetworkChanges();
+        var adapter = TunnelDevice.NameOf(name);
         var watch = Stopwatch.StartNew();
-        while (!routes.TunnelAddressesSettled(name))
+        while (true)
         {
-            if (watch.Elapsed >= AddressSettleLimit)
+            ct.ThrowIfCancellationRequested();
+            changes.FindAdapter(adapter);
+            if (routes.TunnelAddressesSettled(name))
+            {
+                logger.LogDebug("{Name}: the tunnel's address is ready for name lookups [{Elapsed} ms]", name, watch.ElapsedMilliseconds);
+                return;
+            }
+
+            var remaining = AddressSettleLimit - watch.Elapsed;
+            if (remaining <= TimeSpan.Zero)
             {
                 logger.LogWarning("{Name}: the tunnel's address is still being checked for duplicates after {Seconds} s, so name lookups are handed to the tunnel anyway", name, AddressSettleLimit.TotalSeconds);
                 return;
             }
 
-            await Task.Delay(AddressSettleStep, ct).ConfigureAwait(false);
+            await changes.WaitAsync(remaining, ct).ConfigureAwait(false);
         }
-
-        logger.LogDebug("{Name}: the tunnel's address is ready for name lookups [{Elapsed} ms]", name, watch.ElapsedMilliseconds);
     }
 
     // Waits for the peer to answer. No deadline: the session token ends the wait when the attempt is torn down.

@@ -21,10 +21,8 @@ internal static partial class TunnelAddressCheck
     // Where the rows of an address table start: after its count, at the alignment of a row.
     private const int TableRows = 8;
 
-    private static readonly TimeSpan _look = TimeSpan.FromMilliseconds(5);
     private static readonly TimeSpan _adapterLimit = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan _addressLimit = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan _routeLook = TimeSpan.FromMilliseconds(20);
     private static readonly TimeSpan _routeLimit = TimeSpan.FromSeconds(3);
 
     // How many times one address is added again for its route.
@@ -38,8 +36,9 @@ internal static partial class TunnelAddressCheck
     {
         try
         {
+            using var changes = new TunnelNetworkChanges(watchRoutes: true);
             var watch = Stopwatch.StartNew();
-            if (await AdapterAsync(adapter, ct).ConfigureAwait(false) is not { } luid)
+            if (await AdapterAsync(adapter, changes, ct).ConfigureAwait(false) is not { } luid)
             {
                 return;
             }
@@ -52,17 +51,28 @@ internal static partial class TunnelAddressCheck
             var deadline = watch.Elapsed + _addressLimit;
             while (!ready && watch.Elapsed < deadline)
             {
+                ct.ThrowIfCancellationRequested();
                 v4 = v4 || SkipCheck(luid, AfInet);
                 v6 = v6 || SkipCheck(luid, AfInet6);
-                foreach (var address in Tentative(Present(luid), expected))
+                var present = Present(luid);
+                var repaired = 0;
+                var tentative = Tentative(present, expected);
+                foreach (var address in tentative)
                 {
-                    added += AddAgain(luid, address) ? 1 : 0;
+                    repaired += AddAgain(luid, address) ? 1 : 0;
                 }
 
-                ready = v4 && v6 && Settled(Present(luid), expected);
+                if (repaired > 0)
+                {
+                    added += repaired;
+                    present = Present(luid);
+                }
+
+                ready = v4 && v6 && Settled(present, expected);
                 if (!ready)
                 {
-                    await Task.Delay(_look, ct).ConfigureAwait(false);
+                    var remaining = deadline - watch.Elapsed;
+                    await changes.WaitAsync(remaining, ct).ConfigureAwait(false);
                 }
             }
 
@@ -74,7 +84,7 @@ internal static partial class TunnelAddressCheck
             logger.LogDebug("{Name}: the tunnel adapter skips the duplicate address check: it appeared after {Found} ms, its addresses were {State} after {Elapsed} ms",
                 name, found, ready ? "ready" : "not all ready", watch.ElapsedMilliseconds);
 
-            var routed = await KeepRoutesAsync(luid, expected, ct).ConfigureAwait(false);
+            var routed = await KeepRoutesAsync(luid, expected, changes, ct).ConfigureAwait(false);
             if (routed > 0)
             {
                 logger.LogInformation("{Name}: {Count} address(es) of the tunnel had lost the route Windows keeps to its own addresses when the adapter's routes were set, so they were added again", name, routed);
@@ -132,31 +142,43 @@ internal static partial class TunnelAddressCheck
     }
 
     // The adapter's LUID once it is there; null when it never appears.
-    private static async Task<ulong?> AdapterAsync(string adapter, CancellationToken ct)
+    private static async Task<ulong?> AdapterAsync(
+        string adapter,
+        TunnelNetworkChanges changes,
+        CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < _adapterLimit)
         {
-            if (ConvertInterfaceAliasToLuid(adapter, out var luid) == NoError)
+            ct.ThrowIfCancellationRequested();
+            if (changes.FindAdapter(adapter) is { } luid)
             {
                 return luid;
             }
 
-            await Task.Delay(_look, ct).ConfigureAwait(false);
+            var remaining = _adapterLimit - watch.Elapsed;
+            await changes.WaitAsync(remaining, ct).ConfigureAwait(false);
         }
 
         return null;
     }
 
     // Adds again the addresses whose own route went when the engine set the adapter's routes; answers how many.
-    private static async Task<int> KeepRoutesAsync(ulong luid, IReadOnlyList<IPAddress> expected, CancellationToken ct)
+    private static async Task<int> KeepRoutesAsync(
+        ulong luid,
+        IReadOnlyList<IPAddress> expected,
+        TunnelNetworkChanges changes,
+        CancellationToken ct)
     {
         var watch = Stopwatch.StartNew();
         var tries = new Dictionary<IPAddress, int>();
         var again = new HashSet<IPAddress>();
         while (watch.Elapsed < _routeLimit)
         {
-            foreach (var address in Unrouted(Present(luid), expected, address => Routed(luid, address)))
+            ct.ThrowIfCancellationRequested();
+            var present = Present(luid);
+            var unrouted = Unrouted(present, expected, address => Routed(luid, address));
+            foreach (var address in unrouted)
             {
                 var tried = tries.GetValueOrDefault(address);
                 if (tried >= RouteTries)
@@ -171,7 +193,8 @@ internal static partial class TunnelAddressCheck
                 }
             }
 
-            await Task.Delay(_routeLook, ct).ConfigureAwait(false);
+            var remaining = _routeLimit - watch.Elapsed;
+            await changes.WaitAsync(remaining, ct).ConfigureAwait(false);
         }
 
         return again.Count;
@@ -363,9 +386,6 @@ internal static partial class TunnelAddressCheck
         [FieldOffset(44)] public SOCKADDR_INET NextHop;
         [FieldOffset(92)] public byte Loopback;
     }
-
-    [LibraryImport("iphlpapi.dll", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint ConvertInterfaceAliasToLuid(string alias, out ulong luid);
 
     [LibraryImport("iphlpapi.dll")]
     private static partial uint GetIpForwardEntry2(ref MIB_IPFORWARD_ROW2 row);

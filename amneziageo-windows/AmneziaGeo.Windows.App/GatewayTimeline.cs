@@ -1,4 +1,3 @@
-using System.Globalization;
 using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Windows.App;
@@ -40,7 +39,6 @@ internal enum GatewayAlert
 
 internal sealed class GatewayTimeline
 {
-    internal const string Prefix = "info gateway counters ";
     internal const int Capacity = 6;
     private const int RepeatedHopThreshold = 64;
     private const long CooldownMs = 60_000;
@@ -55,7 +53,7 @@ internal sealed class GatewayTimeline
     private long _lastHop;
     private long _lastGrowth;
     private long _lastTick;
-    private double? _lastCpu = 0;
+    private double? _lastCpu;
     private GatewayTrafficSnapshot _previous = new();
     private GatewayAlert _saved;
     private long _nextSave;
@@ -66,36 +64,17 @@ internal sealed class GatewayTimeline
     internal GatewayTimeline(
         int pid,
         GatewayTraffic traffic,
-        long now)
+        long now,
+        double processorMilliseconds = 0)
     {
         _pid = pid;
         _traffic = traffic;
         _lastTick = now;
+        _lastCpu = processorMilliseconds;
     }
 
-    internal void ChildCounters(string line)
+    internal void CaptureCounters(long hop, long growth)
     {
-        if (!line.StartsWith(Prefix, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        var values = line.AsSpan(Prefix.Length);
-        const string separator = " limit=";
-        var split = values.IndexOf(separator, StringComparison.Ordinal);
-        if (!values.StartsWith("hop=", StringComparison.Ordinal) || split < 5)
-        {
-            return;
-        }
-
-        var left = values[4..split];
-        var right = values[(split + separator.Length)..];
-        if (!long.TryParse(left, NumberStyles.None, CultureInfo.InvariantCulture, out var hop)
-            || !long.TryParse(right, NumberStyles.None, CultureInfo.InvariantCulture, out var growth))
-        {
-            return;
-        }
-
         lock (_sync)
         {
             _hop = hop;

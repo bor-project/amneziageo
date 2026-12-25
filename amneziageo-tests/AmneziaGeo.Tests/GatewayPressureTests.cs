@@ -110,35 +110,20 @@ public sealed class GatewayPressureTests
     }
 
     [Fact]
-    public void AReplacementProcessStartsWithFreshCounters()
+    public void RestartUsesCurrentTunnelCpuAsTheBaseline()
     {
-        _pressure.Sample(5000, 22000, 8192);
-        _pressure.Sample(10000, 44000, 8192);
-        _pressure.Sample(15000, 66000, 8192);
-        _pressure.Exited(1, 20000);
-        _pressure.Started(20000);
-        _pressure.Sample(25000, 22000, 8192);
-        _pressure.Sample(30000, 44000, 8192);
-        Assert.Equal(2, _reports.Count);
-        Assert.Equal((ProtectionIssue.None, 0), _reports[1]);
-    }
-
-    [Fact]
-    public void RepeatedEarlyExitsOnlyRaiseSuspicionUntilTheNextLiveSample()
-    {
-        _pressure.Exited(1, 5000);
-        _pressure.Started(5000);
-        _pressure.Exited(0, 10000);
-        _pressure.Started(10000);
-        _pressure.Exited(1, 15000);
+        _pressure.Started(0, 100000);
+        _pressure.Sample(5000, 100001, 8192);
+        _pressure.Sample(10000, 104001, 8192);
+        _pressure.Sample(15000, 108001, 8192);
         Assert.Empty(_reports);
-        _pressure.Started(15000);
-        _pressure.Exited(1, 20000);
-        _pressure.Started(20000);
-        Assert.Single(_reports);
-        Assert.Equal((ProtectionIssue.InterferenceSuspected, 1), _reports[0]);
-        _pressure.Sample(25000, 0, 0);
-        Assert.Equal((ProtectionIssue.None, 0), _reports[1]);
+        _pressure.Sample(20000, 112001, 8192);
+        Assert.Equal((ProtectionIssue.GatewayOverload, 0), Assert.Single(_reports));
+
+        _pressure.Stopped();
+        _pressure.Started(25000, 112002);
+        _pressure.Sample(30000, 112003, 8192);
+        Assert.Equal((ProtectionIssue.None, 0), _reports[^1]);
     }
 
     [Theory]

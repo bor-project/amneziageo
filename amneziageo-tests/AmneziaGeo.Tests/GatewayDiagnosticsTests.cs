@@ -15,7 +15,7 @@ public sealed class GatewayDiagnosticsTests
     {
         var traffic = new GatewayTraffic();
         var timeline = new GatewayTimeline(12, traffic, 0);
-        timeline.ChildCounters("info gateway counters hop=0 limit=0");
+        timeline.CaptureCounters(0, 0);
         for (var period = 1; period <= 90; period++)
         {
             traffic.Opened();
@@ -72,17 +72,15 @@ public sealed class GatewayDiagnosticsTests
     {
         var traffic = new GatewayTraffic();
         var timeline = new GatewayTimeline(4321, traffic, 1);
-        timeline.ChildCounters("info gateway counters hop=-1 limit=30");
-        timeline.ChildCounters("info gateway counters hop=4 limit=2 secret");
         var missing = timeline.Snapshot();
         Assert.Null(missing.GrowthDrops);
         Assert.Null(missing.HopDrops);
-        timeline.ChildCounters("info gateway counters hop=70 limit=15");
+        timeline.CaptureCounters(70, 15);
         var guard = timeline.Observe(5001, 200, ProtectionIssue.None);
         var combined = GatewayAlert.GrowthLimited | GatewayAlert.RepeatedHop;
         Assert.Equal(combined, guard);
 
-        timeline.ChildCounters("info gateway counters hop=200 limit=100");
+        timeline.CaptureCounters(200, 100);
         var suppressed = timeline.Observe(10001, 400, ProtectionIssue.None);
         Assert.Equal(GatewayAlert.None, suppressed);
         traffic.OpenFailed(SocketError.TooManyOpenSockets);
@@ -120,7 +118,7 @@ public sealed class GatewayDiagnosticsTests
             var logger = NullLogger.Instance;
             var traffic = new GatewayTraffic();
             var timeline = new GatewayTimeline(Environment.ProcessId, traffic, 0);
-            timeline.ChildCounters("info gateway counters hop=0 limit=11");
+            timeline.CaptureCounters(0, 11);
             traffic.Opened();
             traffic.Sent(17, repeat: true);
             var alert = timeline.Observe(5000, 1000, ProtectionIssue.None);

@@ -3,7 +3,6 @@
   <!-- Native engine deps (tunnel.dll/wintun.dll): arch mapping + not-built guard. -->
   <Import Project="..\Engine.targets" />
 
-  <!-- gateway.exe: arch mapping + not-built guard. -->
   <Import Project="..\Gateway.targets" />
 
   <ItemGroup>
@@ -23,10 +22,7 @@
   <ItemGroup>
     <None Include="..\amneziawg-windows\$(TunnelArch)\tunnel.dll" Link="tunnel.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\amneziawg-windows\.deps\wintun\bin\$(WintunArch)\wintun.dll" Link="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
-    <!-- gateway.exe: the adapter and userspace stack the shared access point's clients are carried through,
-         so what they open is opened again by this machine under its own routing. Built by
-         tools\build-gateway.ps1; the $(GatewayArch) mapping and the not-built guard live in Gateway.targets. -->
-    <None Include="..\gateway\bin\$(GatewayArch)\gateway.exe" Link="gateway.exe" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\gateway\bin\$(GatewayArch)\AmneziaGeo.Gateway.dll" Link="AmneziaGeo.Gateway.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -13,7 +13,6 @@ internal sealed class GatewayPressure
     private const int MinimumCorePercent = 75;
     private const int HotIntervals = 3;
     private const int RecoveryIntervals = 2;
-    private const int EarlyExitLimit = 2;
     private const int MaximumIntervalMs = 15_000;
 
     private readonly ILogger _logger;
@@ -24,8 +23,6 @@ internal sealed class GatewayPressure
     private double _lastProcessorMs;
     private int _hot;
     private int _cool;
-    private int _earlyExits;
-    private bool _sampled;
 
     internal ProtectionIssue Issue => _issue;
 
@@ -38,18 +35,16 @@ internal sealed class GatewayPressure
         _report = report;
     }
 
-    public void Started(long now)
+    public void Started(long now, double processorMilliseconds = 0)
     {
-        _sampled = false;
         _lastSample = now;
-        _lastProcessorMs = 0;
+        _lastProcessorMs = processorMilliseconds;
         _hot = 0;
         _cool = 0;
     }
 
     public void Failed(Exception ex)
     {
-        _earlyExits = 0;
         var issue = WindowsProtection.Classify(ex, gateway: true);
         var code = WindowsProtection.Code(ex);
         Change(issue, code);
@@ -57,17 +52,7 @@ internal sealed class GatewayPressure
 
     public void Missing()
     {
-        _earlyExits = 0;
         Change(ProtectionIssue.None, 2);
-    }
-
-    public void Exited(int exitCode, long now)
-    {
-        var early = exitCode != 0 && !_sampled && now - _lastSample <= MaximumIntervalMs;
-        _earlyExits = early ? _earlyExits + 1 : 0;
-        var issue = _earlyExits >= EarlyExitLimit ? ProtectionIssue.InterferenceSuspected : ProtectionIssue.None;
-        var code = issue == ProtectionIssue.None ? 0 : exitCode;
-        Change(issue, code);
     }
 
     public void Sample(
@@ -77,8 +62,6 @@ internal sealed class GatewayPressure
         bool sendDenied = false,
         bool recurringReturns = false)
     {
-        _earlyExits = 0;
-        _sampled = true;
         var elapsed = now - _lastSample;
         var spent = processorMs - _lastProcessorMs;
         _lastSample = now;
@@ -100,7 +83,7 @@ internal sealed class GatewayPressure
         }
         else if (_hot >= HotIntervals && _issue != ProtectionIssue.GatewayOverload)
         {
-            _logger.LogError("Gateway load reached {CorePercent:F0}% of one logical CPU with {UdpFlows} UDP flows across all associations", corePercent, udpFlows);
+            _logger.LogError("Tunnel service reached {CorePercent:F0}% of one logical CPU with {UdpFlows} gateway UDP flows across all associations", corePercent, udpFlows);
             Change(ProtectionIssue.GatewayOverload);
         }
         else if (_issue != ProtectionIssue.GatewayOverload || _cool >= RecoveryIntervals)
@@ -118,7 +101,6 @@ internal sealed class GatewayPressure
 
     public void Stopped()
     {
-        _earlyExits = 0;
         Change(ProtectionIssue.None);
     }
 

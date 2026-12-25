@@ -93,7 +93,7 @@ internal static class GatewayDiagnostics
             ProcessLine(text, "tunnel", session?.TunnelPid, processes);
             if (session?.Gateway is { } gateway)
             {
-                ProcessLine(text, "gateway", gateway.Pid, processes, gateway.ObservedUtc);
+                GatewayProcessLine(text, "gateway", gateway.Pid, session.TunnelPid, processes, gateway.ObservedUtc);
                 Traffic(text, gateway);
             }
             else
@@ -103,7 +103,7 @@ internal static class GatewayDiagnostics
 
             if (session?.AppPid is { } pid)
             {
-                ProcessLine(text, "app-gateway", pid, processes);
+                GatewayProcessLine(text, "app-gateway", pid, session.TunnelPid, processes);
             }
         }
 
@@ -172,7 +172,7 @@ internal static class GatewayDiagnostics
             text.AppendLine($"app_version={item.Version} reason={item.Reason}");
             ProcessLine(text, "agent", item.AgentPid, item.Resources);
             ProcessLine(text, "tunnel", item.TunnelPid, item.Resources);
-            ProcessLine(text, "gateway", gateway.Pid, item.Resources, gateway.ObservedUtc);
+            GatewayProcessLine(text, "gateway", gateway.Pid, item.TunnelPid, item.Resources, gateway.ObservedUtc);
             Traffic(text, gateway);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -180,6 +180,23 @@ internal static class GatewayDiagnostics
             logger.LogDebug(ex, "Gateway incident unavailable");
             text.AppendLine(Unknown);
         }
+    }
+
+    private static void GatewayProcessLine(
+        StringBuilder text,
+        string role,
+        int pid,
+        int tunnelPid,
+        IReadOnlyList<GatewayProcessSample> resources,
+        DateTimeOffset? observed = null)
+    {
+        if (pid == tunnelPid)
+        {
+            text.AppendLine($"{role}=in tunnel process pid={pid}");
+            return;
+        }
+
+        ProcessLine(text, role, pid, resources, observed);
     }
 
     private static void ProcessLine(

@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -20,21 +18,19 @@ internal sealed class AppGateway : IDisposable
     private const string AdapterPrefix = "AmneziaGeo Apps";
     private const int FirstOctet = 73;
     private const int LastOctet = 99;
-    private const string GatewayExe = "gateway.exe";
-    private const int StartWaitMs = 4000;
-
-    private readonly Process _process;
+    private readonly GatewayAdapter _adapter;
     private readonly LocalProxyServer _server;
-    private readonly ILogger _logger;
     private bool _disposed;
 
-    internal int Pid => _process.Id;
+    internal int Pid => Environment.ProcessId;
 
-    private AppGateway(Process process, LocalProxyServer server, ILogger logger)
+    /// <summary>
+    /// ctor
+    /// </summary>
+    private AppGateway(GatewayAdapter adapter, LocalProxyServer server)
     {
-        _process = process;
+        _adapter = adapter;
         _server = server;
-        _logger = logger;
     }
 
     /// <summary>
@@ -64,10 +60,10 @@ internal sealed class AppGateway : IDisposable
             return null;
         }
 
-        var exe = Path.Combine(AppContext.BaseDirectory, GatewayExe);
+        var exe = Path.Combine(AppContext.BaseDirectory, GatewayAdapter.Library);
         if (!File.Exists(exe))
         {
-            logger.LogWarning("{Exe} is not next to the agent, so the applications keep being routed by address", GatewayExe);
+            logger.LogWarning("{Exe} is not next to the agent, so the applications keep being routed by address", GatewayAdapter.Library);
             return null;
         }
 
@@ -97,16 +93,9 @@ internal sealed class AppGateway : IDisposable
             return null;
         }
 
-        var process = Launch(exe, adapter, address, port, kept, mtu, logger);
-        if (process is null)
+        var gateway = StartGateway(adapter, address, port, kept, mtu, logger);
+        if (gateway is null)
         {
-            server.Dispose();
-            return null;
-        }
-
-        if (process.WaitForExit(StartWaitMs))
-        {
-            logger.LogWarning("the per-application gateway stopped at once, so the applications keep being routed by address");
             server.Dispose();
             return null;
         }
@@ -114,7 +103,7 @@ internal sealed class AppGateway : IDisposable
         logger.LogInformation("{Count} application(s) are carried by their own adapter, and every session on it is "
             + "decided knowing which program opened it; a session whose program nothing names {Verdict}",
             apps.Count, unknownRidesTunnel ? "rides the tunnel" : "leaves past it");
-        return new AppGateway(process, server, logger);
+        return new AppGateway(gateway, server);
     }
 
     /// <inheritdoc/>
@@ -128,86 +117,33 @@ internal sealed class AppGateway : IDisposable
         _disposed = true;
         try
         {
-            if (!_process.HasExited)
-            {
-                _process.Kill(entireProcessTree: true);
-                _process.WaitForExit(StartWaitMs);
-            }
+            _adapter.Dispose();
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.LogDebug(ex, "the per-application gateway did not stop cleanly");
+            _server.Dispose();
         }
-
-        _process.Dispose();
-        _server.Dispose();
     }
 
-    // Starts the adapter that takes the sessions: everything enters it except what is kept out by name.
-    private static Process? Launch(string exe, string adapter, string address, int port, IReadOnlyList<string> kept, int mtu, ILogger logger)
+    private static GatewayAdapter? StartGateway(
+        string adapter,
+        string address,
+        int port,
+        IReadOnlyList<string> kept,
+        int mtu,
+        ILogger logger)
     {
         try
         {
-            var info = new ProcessStartInfo(exe)
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            info.ArgumentList.Add("--name");
-            info.ArgumentList.Add(adapter);
-            info.ArgumentList.Add("--address");
-            info.ArgumentList.Add(address);
-            info.ArgumentList.Add("--routes");
-            info.ArgumentList.Add(Taken());
-            if (kept.Count > 0)
-            {
-                info.ArgumentList.Add("--except");
-                info.ArgumentList.Add(string.Join(",", kept));
-            }
-
-            info.ArgumentList.Add("--named");
-            info.ArgumentList.Add("--proxy");
-            info.ArgumentList.Add("127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture));
-            info.ArgumentList.Add("--mtu");
-            info.ArgumentList.Add(mtu.ToString(CultureInfo.InvariantCulture));
-            info.ArgumentList.Add("--parent");
-            info.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
-
-            var process = Process.Start(ChildOutput.Ours(info));
-            if (process is null)
-            {
-                return null;
-            }
-
-            process.OutputDataReceived += (_, line) => Note(logger, line.Data, warn: false);
-            process.ErrorDataReceived += (_, line) => Note(logger, line.Data, warn: true);
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            return process;
+            var routes = Taken();
+            var excluded = string.Join(",", kept);
+            return GatewayAdapter.Start(adapter, address, routes, excluded, mtu, port, named: true, guard: null, logger);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "the per-application gateway did not start");
             return null;
         }
-    }
-
-    private static void Note(ILogger logger, string? line, bool warn)
-    {
-        if (string.IsNullOrWhiteSpace(line))
-        {
-            return;
-        }
-
-        if (warn)
-        {
-            logger.LogWarning("apps gateway: {Line}", line);
-            return;
-        }
-
-        logger.LogDebug("apps gateway: {Line}", line);
     }
 
     // What the adapter takes. Everything by default; a narrower set is what a first run on a machine is checked

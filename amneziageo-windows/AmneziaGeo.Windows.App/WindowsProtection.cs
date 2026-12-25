@@ -210,7 +210,7 @@ internal sealed class WindowsProtection
             throw new ArgumentOutOfRangeException(nameof(component));
         }
 
-        return Path.Combine(AppContext.BaseDirectory, "gateway.exe");
+        return Path.Combine(AppContext.BaseDirectory, GatewayAdapter.Library);
     }
 
     internal static ProtectionIssue Operation(ProtectionSignal signal)

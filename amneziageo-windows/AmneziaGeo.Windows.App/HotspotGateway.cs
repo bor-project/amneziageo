@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -28,8 +27,6 @@ internal sealed class HotspotGateway
     // Address sharing hands its clients by default; it is settable, so the machine is asked instead of assumed.
     private const string DefaultScope = "192.168.137.1";
     private const string ScopeKey = @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters";
-    private const string GatewayExe = "gateway.exe";
-    private const int StopWaitMs = 5000;
     private const int PollMs = 5_000;
     private const int IdlePollMs = 60_000;
     private const int AdapterPollMs = 100;
@@ -54,7 +51,8 @@ internal sealed class HotspotGateway
     private readonly GatewayLoopGuard? _guard;
     private readonly HotspotNames _names = new();
     private HotspotProxy? _relay;
-    private Process? _process;
+    private GatewayAdapter? _adapter;
+    private GatewayDatagramGuard? _datagramGuard;
     private IPAddress? _served;
     private uint? _carried;
     private bool _reported;
@@ -177,7 +175,7 @@ internal sealed class HotspotGateway
             var use = _demand.Current(now, sharing, substitution);
             if (use == GatewayUse.None)
             {
-                if (_process is not null)
+                if (_adapter is not null)
                 {
                     Lower();
                 }
@@ -187,14 +185,7 @@ internal sealed class HotspotGateway
                 return IdlePollMs;
             }
 
-            var process = _process;
-            if (process is not null && process.HasExited)
-            {
-                Sample(process, stopped: true);
-                Lower();
-            }
-
-            if (_process is null)
+            if (_adapter is null)
             {
                 if (now < _retryAt)
                 {
@@ -203,11 +194,12 @@ internal sealed class HotspotGateway
 
                 _retryAt = now + PollMs;
                 Raise();
-                if (_process is null)
+                if (_adapter is null)
                 {
                     return PollMs;
                 }
 
+                now = Environment.TickCount64;
                 _readyBy = now + 3_000;
                 _sampleAt = now + PollMs;
             }
@@ -215,7 +207,7 @@ internal sealed class HotspotGateway
             var tick = now >= _sampleAt;
             if (tick)
             {
-                Sample(_process, stopped: false);
+                Sample();
                 _sampleAt = now + PollMs;
             }
 
@@ -300,29 +292,35 @@ internal sealed class HotspotGateway
         }
     }
 
-    private void Sample(Process process, bool stopped)
+    private void Sample()
     {
         try
         {
-            if (stopped)
-            {
-                _pressure.Exited(process.ExitCode, Environment.TickCount64);
-                return;
-            }
-
-            var processorMs = process.TotalProcessorTime.TotalMilliseconds;
+            var processorMs = ProcessorMilliseconds();
             var flows = _relay?.UdpFlows ?? 0;
             var denied = _relay?.TakeSendDenial() ?? false;
             var loop = _guard?.HasRecurringReturns() == true;
             var now = Environment.TickCount64;
             _pressure.Sample(now, processorMs, flows, denied, loop);
+            if (_datagramGuard is not null)
+            {
+                var counters = _datagramGuard.Counters;
+                _timeline?.CaptureCounters(counters.Hop, counters.Growth);
+            }
+
             Observe(now, processorMs);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            _logger.LogDebug(ex, "the gateway process sample was unavailable");
+            _logger.LogDebug(ex, "the gateway service sample was unavailable");
             Observe(Environment.TickCount64, null);
         }
+    }
+
+    private static double ProcessorMilliseconds()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.TotalProcessorTime.TotalMilliseconds;
     }
 
     private void Observe(
@@ -353,14 +351,14 @@ internal sealed class HotspotGateway
 
     private void Raise()
     {
-        var exe = Path.Combine(AppContext.BaseDirectory, GatewayExe);
-        if (!File.Exists(exe))
+        var library = Path.Combine(AppContext.BaseDirectory, GatewayAdapter.Library);
+        if (!File.Exists(library))
         {
             _pressure.Missing();
             if (!_reported)
             {
                 _reported = true;
-                _logger.LogWarning("what the clients of the access point open keeps leaving past the rules of this machine: {Exe} is not installed", exe);
+                _logger.LogWarning("what the clients of the access point open keeps leaving past the rules of this machine: {Library} is not installed", library);
             }
 
             return;
@@ -374,15 +372,30 @@ internal sealed class HotspotGateway
         }
 
         _relay = relay;
-        _process = Launch(exe, relay);
-        if (_process is null)
+        try
         {
-            Lower();
-            return;
-        }
+            _datagramGuard = _guard is null ? null : new GatewayDatagramGuard(_logger);
+            _adapter = GatewayAdapter.Start(AdapterName, AdapterAddress, HotspotNames.Prefix, string.Empty, _mtu,
+                relay.Port, named: false, _datagramGuard, _logger);
+            var processorMs = ProcessorMilliseconds();
+            var now = Environment.TickCount64;
+            var timeline = new GatewayTimeline(Environment.ProcessId, relay.Traffic, now, processorMs);
+            if (_datagramGuard is not null)
+            {
+                timeline.CaptureCounters(0, 0);
+            }
 
-        _pressure.Started(Environment.TickCount64);
-        _logger.LogInformation("Gateway started with local relay on port {Port}", relay.Port);
+            _timeline = timeline;
+            _pressure.Started(now, processorMs);
+            _reported = false;
+            _logger.LogInformation("Gateway started with local relay on port {Port}", relay.Port);
+        }
+        catch (Exception ex)
+        {
+            _pressure.Failed(ex);
+            _logger.LogWarning(ex, "Could not start the access point gateway");
+            Lower();
+        }
     }
 
     // Gives sharing a way out for everything, not just the addresses this machine hands its clients: a client that
@@ -514,26 +527,18 @@ internal sealed class HotspotGateway
         _proxy.StopServingClients();
         Uncarry();
         Release();
-        var process = _process;
-        _process = null;
-        if (process is not null)
+        var adapter = _adapter;
+        _adapter = null;
+        try
         {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(StopWaitMs);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "the gateway of the access point did not come down cleanly");
-            }
-
-            process.Dispose();
+            adapter?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "the gateway of the access point did not come down cleanly");
         }
 
+        _datagramGuard = null;
         _relay?.Dispose();
         _relay = null;
         _guard?.Reset();
@@ -543,84 +548,6 @@ internal sealed class HotspotGateway
             _served = null;
             _logger.LogInformation("the clients of the access point are no longer carried by this machine");
         }
-    }
-
-    private Process? Launch(string exe, HotspotProxy relay)
-    {
-        try
-        {
-            var info = new ProcessStartInfo(exe)
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            if (_guard is not null)
-            {
-                info.Environment["AMNEZIAGEO_HOTSPOT_GUARD"] = "1";
-            }
-
-            info.ArgumentList.Add("--name");
-            info.ArgumentList.Add(AdapterName);
-            info.ArgumentList.Add("--address");
-            info.ArgumentList.Add(AdapterAddress);
-            info.ArgumentList.Add("--routes");
-            info.ArgumentList.Add(HotspotNames.Prefix);
-            info.ArgumentList.Add("--proxy");
-            var port = relay.Port.ToString(CultureInfo.InvariantCulture);
-            var endpoint = "127.0.0.1:" + port;
-            info.ArgumentList.Add(endpoint);
-            info.ArgumentList.Add("--mtu");
-            info.ArgumentList.Add(_mtu.ToString(CultureInfo.InvariantCulture));
-            info.ArgumentList.Add("--parent");
-            info.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
-
-            var process = Process.Start(ChildOutput.Ours(info));
-            if (process is null)
-            {
-                return null;
-            }
-
-            var timeline = new GatewayTimeline(process.Id, relay.Traffic, Environment.TickCount64);
-            _timeline = timeline;
-            process.OutputDataReceived += (_, line) =>
-            {
-                if (line.Data is { } data && data.StartsWith(GatewayTimeline.Prefix, StringComparison.Ordinal))
-                {
-                    timeline.ChildCounters(data);
-                    return;
-                }
-
-                Note(line.Data, warn: false);
-            };
-            process.ErrorDataReceived += (_, line) => Note(line.Data, warn: true);
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            return process;
-        }
-        catch (Exception ex)
-        {
-            _pressure.Failed(ex);
-            _logger.LogWarning(ex, "the gateway of the access point did not start; what its clients open keeps leaving past the rules of this machine");
-            return null;
-        }
-    }
-
-    private void Note(string? line, bool warn)
-    {
-        if (string.IsNullOrWhiteSpace(line))
-        {
-            return;
-        }
-
-        if (warn || line.StartsWith("warn gateway udp growth limited ", StringComparison.Ordinal))
-        {
-            _logger.LogWarning("gateway: {Line}", line);
-            return;
-        }
-
-        _logger.LogDebug("gateway: {Line}", line);
     }
 
     // The address sharing answers its clients on, while an adapter of this machine carries it.

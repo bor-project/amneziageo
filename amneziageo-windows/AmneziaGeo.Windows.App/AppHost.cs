@@ -27,10 +27,12 @@ internal static class AppHost
         // Structured log store (ageo + routes tables in logs\log.db), shared by the agent and per-tunnel
         // processes over WAL. Registered by factory so the container owns and flushes it on shutdown; AppEntry
         // initializes it and binds the static routing-log writer to it.
+        var logWrites = new LogRetentionSignal(LogRetentionSignal.ChangeName);
+        builder.Services.AddSingleton(logWrites);
         builder.Services.AddSingleton(_ =>
         {
             var path = TunnelPaths.LogDbFile();
-            return new SqliteLogStore(path, verify: agentTarget is not null, changed: LogChangeFeed.Notify);
+            return new SqliteLogStore(path, verify: agentTarget is not null, changed: LogChangeFeed.Notify, appended: logWrites.OnAppended);
         });
 
         // Live verbosity switch: shared by both processes, kept in sync with the "log-level" setting.

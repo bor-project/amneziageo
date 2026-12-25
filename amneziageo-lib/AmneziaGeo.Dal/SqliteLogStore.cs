@@ -70,6 +70,7 @@ public sealed class SqliteLogStore : IDisposable
 
     private readonly string _databasePath;
     private readonly Action<string>? _changed;
+    private readonly Action<string, int>? _appended;
 
     private readonly ConnectionGate _gate = new();
 
@@ -93,11 +94,16 @@ public sealed class SqliteLogStore : IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public SqliteLogStore(string databasePath, bool verify = false, Action<string>? changed = null)
+    public SqliteLogStore(
+        string databasePath,
+        bool verify = false,
+        Action<string>? changed = null,
+        Action<string, int>? appended = null)
     {
         _databasePath = databasePath;
         _verify = verify;
         _changed = changed;
+        _appended = appended;
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -597,6 +603,7 @@ public sealed class SqliteLogStore : IDisposable
             var moved = await MoveRowsAsync(connection, sources, ct).ConfigureAwait(false);
             if (moved > 0)
             {
+                _appended?.Invoke(DnsTable, moved);
                 await ReleaseFreePagesAsync(connection, ct).ConfigureAwait(false);
             }
 
@@ -855,14 +862,21 @@ public sealed class SqliteLogStore : IDisposable
 
     private void NotifyWritten(IReadOnlyList<Pending> batch)
     {
-        if (_changed is null)
+        if (_changed is null && _appended is null)
         {
             return;
         }
 
-        foreach (var table in batch.Select(row => row.Table).Distinct(StringComparer.Ordinal))
+        var writes = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in batch)
         {
-            _changed(table);
+            writes[row.Table] = writes.GetValueOrDefault(row.Table) + 1;
+        }
+
+        foreach (var (table, count) in writes)
+        {
+            _changed?.Invoke(table);
+            _appended?.Invoke(table, count);
         }
     }
 

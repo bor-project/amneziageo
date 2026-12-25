@@ -288,6 +288,119 @@ public sealed class UpdateRecheckTests
         Assert.Equal(Loc.Instance.Get("Agent_UpdateOfferChanged"), general.UpdateStatus);
     }
 
+    [Fact]
+    public async Task BusyDownloadWaitsForANewerCheckSnapshot()
+    {
+        const string version = "1.11.4.8";
+        var (general, agent) = Window(false);
+        var offer = Offer(version) with { UpdateCheckCompleted = 10 };
+        general.Apply(offer);
+        var busyKey = IpcMessage.Key("Agent_UpdateOperationRunning");
+        var busy = new IpcAck(false, busyKey) { UpdateCheckAfter = 10 };
+        var accepted = new IpcAck(true, string.Empty);
+        agent.TransferReply = _ => Task.FromResult(agent.Transfers == 1 ? busy : accepted);
+        general.Fetch = (_, _, _, _) => Task.FromResult("setup.exe");
+
+        var download = general.RunBackgroundDownloadAsync();
+        general.Apply(offer with { UpdateDescription = "Unrelated snapshot" });
+        await Task.Delay(350);
+        Assert.Equal(1, agent.Transfers);
+
+        general.ResetUpdateConnection();
+        general.Apply(offer with { UpdateCheckCompleted = 11 });
+        var deadline = TimeSpan.FromSeconds(2);
+        await download.WaitAsync(deadline);
+        Assert.Equal(3, agent.Transfers);
+        Assert.True(general.UpdateDownloaded);
+    }
+
+    [Fact]
+    public async Task CheckCompletedBeforeBusyReplyStillReleasesDownload()
+    {
+        const string version = "1.11.4.8";
+        var (general, agent) = Window(false);
+        var offer = Offer(version) with { UpdateCheckCompleted = 10 };
+        var busyKey = IpcMessage.Key("Agent_UpdateOperationRunning");
+        var busy = new IpcAck(false, busyKey) { UpdateCheckAfter = 10 };
+        var accepted = new IpcAck(true, string.Empty);
+        general.Apply(offer);
+        agent.TransferReply = _ =>
+        {
+            if (agent.Transfers != 1)
+            {
+                return Task.FromResult(accepted);
+            }
+
+            general.Apply(offer with { UpdateCheckCompleted = 11 });
+            return Task.FromResult(busy);
+        };
+        general.Fetch = (_, _, _, _) => Task.FromResult("setup.exe");
+
+        var download = general.RunBackgroundDownloadAsync();
+        var deadline = TimeSpan.FromSeconds(2);
+        await download.WaitAsync(deadline);
+        Assert.True(general.UpdateDownloaded);
+    }
+
+    [Fact]
+    public async Task CancellingWhileWaitingForACheckDoesNotRetry()
+    {
+        var (general, agent) = Window(false);
+        var offer = Offer("1.11.4.8") with { UpdateCheckCompleted = 10 };
+        general.Apply(offer);
+        var busyKey = IpcMessage.Key("Agent_UpdateOperationRunning");
+        var busy = new IpcAck(false, busyKey) { UpdateCheckAfter = 10 };
+        agent.TransferReply = _ => Task.FromResult(busy);
+        var download = general.RunBackgroundDownloadAsync();
+
+        general.CancelDownloadCommand.Execute(null);
+        var deadline = TimeSpan.FromSeconds(2);
+        await download.WaitAsync(deadline);
+        general.Apply(offer with { UpdateCheckCompleted = 11 });
+        Assert.Equal(1, agent.Transfers);
+        Assert.False(general.DownloadActive);
+    }
+
+    [Fact]
+    public async Task TrayInstallDoesNotPickUpADifferentVersion()
+    {
+        var (general, agent) = Window(false);
+        var install = general.RunApplyDownloadedAsync();
+        Assert.False(install.IsCompleted);
+
+        var newer = Offer("1.11.4.9", downloaded: true);
+        general.Apply(newer);
+        var deadline = TimeSpan.FromSeconds(2);
+        await install.WaitAsync(deadline);
+        Assert.Equal(0, agent.Transfers);
+    }
+
+    [Fact]
+    public async Task TrayInstallPreparesTheRequestedVersionOnceItIsReady()
+    {
+        const string version = "1.11.4.8";
+        var (general, agent) = Window(false);
+        var preparing = default(IpcCommand);
+        var declined = new IpcAck(false, "fixture declined launch");
+        agent.TransferReply = command =>
+        {
+            preparing = command;
+            return Task.FromResult(declined);
+        };
+        var install = general.RunApplyDownloadedAsync();
+        Assert.False(install.IsCompleted);
+
+        var ready = Offer(version, downloaded: true);
+        general.Apply(ready);
+        var deadline = TimeSpan.FromSeconds(2);
+        await install.WaitAsync(deadline);
+        Assert.Equal(1, agent.Transfers);
+        Assert.NotNull(preparing);
+        Assert.Equal("preparing", preparing.Args[0]);
+        Assert.Equal(version, preparing.Args[3]);
+        Assert.False(general.InstallerLaunched);
+    }
+
     private static (GeneralViewModel General, Agent Agent) Window(bool downloaded)
     {
         var agent = new Agent();

@@ -254,4 +254,11 @@ public sealed record StatusSnapshot(
     ProtectionIssue ProtectionIssue = ProtectionIssue.None,
     string? ProtectionProduct = null,
     string? ProtectionTarget = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProbeOffer? ProbeOffer = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProbeOffer? ProbeOffer = null)
+{
+    /// <summary>
+    /// The completion time of the last Windows update check, in monotonic clock ticks.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? UpdateCheckCompleted { get; init; }
+}

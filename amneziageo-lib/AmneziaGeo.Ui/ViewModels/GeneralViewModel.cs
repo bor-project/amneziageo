@@ -27,6 +27,11 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private readonly UiPreferences _prefs;
 
     private UpdateOffer _offer = UpdateOffer.None;
+    private static readonly TimeSpan UpdateStateTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan UpdateTransferTimeout = TimeSpan.FromSeconds(30);
+    private event Action? UpdateStateChanged;
+    private bool _hasUpdateSnapshot;
+    private long? _updateCheckCompleted;
     private string? _bannerUpdateVersion;
     private string? _downloadedSetupPath;
     private string? _downloadedVersion;
@@ -441,6 +446,10 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             UpdateBannerVisible = false;
             _bannerUpdateVersion = null;
         }
+
+        _hasUpdateSnapshot = true;
+        _updateCheckCompleted = snapshot.UpdateCheckCompleted;
+        UpdateStateChanged?.Invoke();
     }
 
     // Offers the banner once per version: the mark is kept in the preferences, so a restart brings it back no more.
@@ -603,6 +612,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
     internal void ResetUpdateConnection()
     {
+        _hasUpdateSnapshot = false;
+        _updateCheckCompleted = null;
         UpdateUrl = string.Empty;
         _autoCheckArmed = _autoChecksStarted;
     }
@@ -671,6 +682,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         {
             _manualChecking = false;
             UpdateChecking = _agentChecking;
+            UpdateStateChanged?.Invoke();
         }
     }
 
@@ -769,7 +781,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         UpdateDownloadPercent = 0;
         UpdateDownloading = true;
         UpdateStatus = Loc.Instance.Get("MainVm_UpdateDownloading");
-        var started = await StartDownloadAsync(_offer.Version, new IpcCommand(IpcContract.OpDownloadUpdate, []), cts.Token);
+        var command = new IpcCommand(IpcContract.OpDownloadUpdate, []);
+        var started = await StartUpdateTransferAsync(_offer.Version, command, cts.Token);
         _downloadCts = null;
 
         if (!started)
@@ -782,15 +795,30 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         }
     }
 
-    private async Task<bool> StartDownloadAsync(string version, IpcCommand command, CancellationToken ct)
+    private async Task<bool> StartUpdateTransferAsync(
+        string version,
+        IpcCommand command,
+        CancellationToken ct,
+        bool installing = false)
     {
         const string busy = "Agent_UpdateOperationRunning";
         var waiting = Stopwatch.StartNew();
+
+        bool StillCurrent()
+        {
+            return _offer.Downloadable && _offer.Version == version
+                && (!installing || UpdateDownloaded && _downloadedVersion == version);
+        }
+
+        bool WaitSettled(long completed)
+        {
+            return _hasUpdateSnapshot && (!StillCurrent() || _updateCheckCompleted > completed);
+        }
         try
         {
-            while (!ct.IsCancellationRequested && waiting.Elapsed < TimeSpan.FromSeconds(30))
+            while (!ct.IsCancellationRequested && waiting.Elapsed < UpdateTransferTimeout)
             {
-                if (!_offer.Downloadable || _offer.Version != version)
+                if (!StillCurrent())
                 {
                     UpdateStatus = Loc.Instance.Get("Agent_UpdateOfferChanged");
                     return false;
@@ -814,7 +842,23 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                     return false;
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(250));
+                if (ack.UpdateCheckAfter is { } completed)
+                {
+                    var remaining = UpdateTransferTimeout - waiting.Elapsed;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        break;
+                    }
+
+                    if (!await WaitForUpdateStateAsync(() => WaitSettled(completed), remaining, ct))
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    await Task.Delay(250);
+                }
             }
 
             UpdateStatus = ct.IsCancellationRequested ? string.Empty : Loc.Instance.Get(busy);
@@ -822,8 +866,9 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         }
         catch (Exception ex)
         {
-            ClientLog.Error("starting update download failed", ex);
-            UpdateStatus = Loc.Instance.Get("MainVm_UpdateDownloadFailed");
+            ClientLog.Error("starting update transfer failed", ex);
+            var key = installing ? "Agent_UpdateCheckFailed" : "MainVm_UpdateDownloadFailed";
+            UpdateStatus = Loc.Instance.Get(key);
             return false;
         }
     }
@@ -849,7 +894,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         _reportedPercent = 0;
         UpdateStatus = Loc.Instance.Get("MainVm_UpdateDownloading");
         var start = new IpcCommand(IpcContract.OpReportUpdateDownload, ["downloading", "0", string.Empty, requestedVersion, "0"]);
-        if (!await StartDownloadAsync(requestedVersion, start, cts.Token))
+        if (!await StartUpdateTransferAsync(requestedVersion, start, cts.Token))
         {
             _downloadCts = null;
             UpdateDownloading = false;
@@ -1025,7 +1070,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
         _applying = true;
         UpdateInstalling = true;
-        if (!await ReportDownloadAsync("preparing", 100, setupPath, version))
+        var prepare = new IpcCommand(IpcContract.OpReportUpdateDownload, ["preparing", "100", setupPath, version, "0"]);
+        if (!await StartUpdateTransferAsync(version, prepare, CancellationToken.None, installing: true))
         {
             _applying = false;
             UpdateInstalling = false;
@@ -1046,6 +1092,16 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             UpdateDownloaded = false;
             await ReportDownloadAsync("idle", 0, string.Empty, string.Empty);
             UpdateStatus = Loc.Instance.Get("MainVm_UpdateVerifyFailed");
+            return;
+        }
+
+        if (!_hasUpdateSnapshot || !_offer.Downloadable || _offer.Version != version
+            || !UpdateDownloaded || _downloadedSetupPath != setupPath)
+        {
+            _applying = false;
+            UpdateInstalling = false;
+            await ReportDownloadAsync("idle", 0, string.Empty, string.Empty);
+            UpdateStatus = Loc.Instance.Get("Agent_UpdateOfferChanged");
             return;
         }
 
@@ -1138,17 +1194,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         // prior host cancel (#21).
         WasDownloadCancelledByHost = false;
 
-        for (var i = 0; i < 100 && !_offer.Downloadable; i++)
-        {
-            await Task.Delay(200);
-        }
-
-        if (!_offer.Downloadable)
-        {
-            return;
-        }
-
-        if (!UpdateDownloaded)
+        if (await WaitForUpdateReadyAsync(installing: false) && CanDownloadUpdate)
         {
             await DownloadCoreAsync();
         }
@@ -1160,14 +1206,72 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// </summary>
     public async Task RunApplyDownloadedAsync()
     {
-        for (var i = 0; i < 100 && !UpdateDownloaded; i++)
-        {
-            await Task.Delay(200);
-        }
-
-        if (UpdateDownloaded)
+        if (await WaitForUpdateReadyAsync(installing: true) && CanInstallUpdate)
         {
             await ApplyUpdate();
+        }
+    }
+
+    private async Task<bool> WaitForUpdateReadyAsync(bool installing)
+    {
+        var version = default(string);
+        var observed = await WaitForUpdateStateAsync(ReadyOrSuperseded, UpdateStateTimeout, CancellationToken.None);
+        return observed && _offer.Downloadable && _offer.Version == version
+            && (!installing || _downloadedVersion == version);
+
+        bool ReadyOrSuperseded()
+        {
+            if (!_hasUpdateSnapshot)
+            {
+                return false;
+            }
+
+            if (version is not null && (!_offer.Available || _offer.Version != version))
+            {
+                return true;
+            }
+
+            if (!_offer.Available || _offer.Version.Length == 0)
+            {
+                return false;
+            }
+
+            version ??= _offer.Version;
+            return installing
+                ? CanInstallUpdate && _downloadedVersion == version && !string.IsNullOrEmpty(_downloadedSetupPath)
+                : _offer.Downloadable && (CanDownloadUpdate || UpdateDownloaded);
+        }
+    }
+
+    private async Task<bool> WaitForUpdateStateAsync(Func<bool> ready, TimeSpan timeout, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || ready())
+        {
+            return !ct.IsCancellationRequested;
+        }
+
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        UpdateStateChanged += Observe;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            Observe();
+            var expiry = Task.Delay(timeout, deadline.Token);
+            var result = await Task.WhenAny(changed.Task, expiry);
+            return result == changed.Task && !ct.IsCancellationRequested && ready();
+        }
+        finally
+        {
+            UpdateStateChanged -= Observe;
+            deadline.Cancel();
+        }
+
+        void Observe()
+        {
+            if (ready())
+            {
+                changed.TrySetResult();
+            }
         }
     }
 

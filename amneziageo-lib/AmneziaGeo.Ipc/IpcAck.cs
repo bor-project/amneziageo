@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AmneziaGeo.Ipc;
 
 /// <summary>
@@ -5,4 +7,11 @@ namespace AmneziaGeo.Ipc;
 /// </summary>
 public sealed record IpcAck(
     bool Ok,
-    string Message);
+    string Message)
+{
+    /// <summary>
+    /// The last completed update check when the agent deferred the operation.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? UpdateCheckAfter { get; init; }
+}

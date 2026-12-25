@@ -3573,9 +3573,10 @@ internal class AgentStatusBroker(
                     ApplyUpdateCheck(target.Selection, attempt, count, target.Channel, selectionRevision);
                 }
             }
+
+            await BroadcastIfChangedAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
-        await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
         if (superseded)
         {
             var changed = IpcMessage.Key("Agent_UpdateOfferChanged");
@@ -3753,7 +3754,8 @@ internal class AgentStatusBroker(
         {
             if (updateState.CheckRunning && newPhase is UpdateDownloadPhase.Downloading or UpdateDownloadPhase.Installing)
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+                var busy = IpcMessage.Key("Agent_UpdateOperationRunning");
+                return new IpcAck(false, busy) { UpdateCheckAfter = updateState.CheckCompleted };
             }
 
             var starting = newPhase is UpdateDownloadPhase.Downloading or UpdateDownloadPhase.Installing
@@ -4148,12 +4150,19 @@ internal class AgentStatusBroker(
         }
 
         var updateServers = UpdateSources.Servers(offered);
-        var (updateOrigin, updateRoute, update) = CurrentUpdate(settings, updateServers);
+        var (updateOrigin, updateRoute, update, updateCheckCompleted, downloadedForCurrent, installing) = ReadUpdate();
         var updateFault = _updateFault.For(updateRoute, settings.UpdateChannel);
-        // A download only counts as ready when its version still matches the offered one, so a newer check
-        // drops a setup downloaded for the previous version.
-        var downloadedForCurrent = update is not null && updateState.ReadyFor(update.Version);
-        var installing = downloadedForCurrent && updateState.DownloadPhase == UpdateDownloadPhase.Installing;
+
+        (UpdateOrigin Origin, UpdateRoute Route, UpdateInfo? Offer, long Completed, bool Downloaded, bool Installing) ReadUpdate()
+        {
+            lock (_updateStateGate)
+            {
+                var (origin, route, offer) = CurrentUpdate(settings, updateServers);
+                var downloaded = offer is not null && updateState.ReadyFor(offer.Version);
+                var runningInstaller = downloaded && updateState.DownloadPhase == UpdateDownloadPhase.Installing;
+                return (origin, route, offer, updateState.CheckCompleted, downloaded, runningInstaller);
+            }
+        }
         var connectFailed = owned && control.ConnectFailed;
         var disconnectFailed = owned && control.DisconnectFailed;
         var dnsFailure = owned && control.Running ? control.DnsFailure : null;
@@ -4259,7 +4268,7 @@ internal class AgentStatusBroker(
         var probeConfig = probeTarget ?? string.Empty;
         var probeOffer = offered.Find(entry => entry.Config == probeConfig).Offer ?? ServerOffer.None;
         var probe = ProbeOffer.From(probeConfig, probeOffer);
-        return described with { ProbeOffer = probe };
+        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted };
     }
 
     /// <summary>

@@ -35,8 +35,6 @@ internal partial class LogsViewModel : ViewModelBase
     // Destination rows rendered at most; the rest stay behind the filters.
     private const int LiveRowLimit = 1000;
 
-    private static readonly JsonSerializerOptions LogJson = new() { PropertyNameCaseInsensitive = true };
-
     private bool _suppressSettingPush;
 
     // Current window upper bound (null = live tail) and the cursor stack that walks back toward the tail.
@@ -58,10 +56,14 @@ internal partial class LogsViewModel : ViewModelBase
     private bool _watchBusy;
     private bool _watchUnavailable;
     private int _connectionRevision;
+    private bool _supportsLogFollow;
+    private CancellationTokenSource? _logWait;
+
+    private bool CanWaitForLog => CanFollow && IsStoredLog && _supportsLogFollow && _changeSource is not null;
 
     private bool CanFollow => IsActive && !_resting && LogFollow && !IsFrozen;
 
-    private string? WantedTable => CanFollow && IsStoredLog && _changeSource is not null && !_watchUnavailable
+    private string? WantedTable => CanFollow && IsStoredLog && !CanWaitForLog && _changeSource is not null && !_watchUnavailable
         ? SelectedLogType
         : null;
 
@@ -141,7 +143,7 @@ internal partial class LogsViewModel : ViewModelBase
 
         _resting = on;
         UpdateFollow();
-        if (CanFollow && WantedTable is null)
+        if (CanFollow && WantedTable is null && !CanWaitForLog)
         {
             OnPollTick();
         }
@@ -818,7 +820,7 @@ internal partial class LogsViewModel : ViewModelBase
     partial void OnIsFrozenChanged(bool value)
     {
         UpdateFollow();
-        if (!value && WantedTable is null)
+        if (!value && WantedTable is null && !CanWaitForLog)
         {
             OnPollTick();
         }
@@ -908,7 +910,7 @@ internal partial class LogsViewModel : ViewModelBase
         }
 
         UpdateFollow();
-        if (value && WantedTable is null)
+        if (value && WantedTable is null && !CanWaitForLog)
         {
             OnPollTick();
         }
@@ -931,6 +933,12 @@ internal partial class LogsViewModel : ViewModelBase
         CaptureLevel = KnownCaptureLevel(snapshot.LogLevel);
         RouteLogEnabled = snapshot.RouteLog;
         _suppressSettingPush = false;
+        if (_supportsLogFollow != snapshot.SupportsLogFollow)
+        {
+            _supportsLogFollow = snapshot.SupportsLogFollow;
+            UpdateFollow();
+        }
+
         TunnelUp = snapshot.BoundStatus == ConnectionStatus.Connected;
         ServerPicked = !string.IsNullOrEmpty(snapshot.SelectedTarget);
         SyncProbeSource(snapshot.Configs.Count > 0);
@@ -976,6 +984,7 @@ internal partial class LogsViewModel : ViewModelBase
 
     private void ResetWatch()
     {
+        StopLogWait();
         _connectionRevision++;
         _watchedTable = null;
         _watchUnavailable = false;
@@ -1008,6 +1017,7 @@ internal partial class LogsViewModel : ViewModelBase
 
     private void ResetAndReload(bool showLoader = true)
     {
+        StopLogWait();
         _cursor = null;
         _cursorStack.Clear();
         // Re-arm follow (field, not property, to avoid re-entering ResetAndReload) on every jump to the tail.
@@ -1023,7 +1033,7 @@ internal partial class LogsViewModel : ViewModelBase
 
     private void OnPollTick()
     {
-        if (CanFollow && WantedTable is null)
+        if (CanFollow && WantedTable is null && !CanWaitForLog)
         {
             Reload(null, showLoader: false, followOnly: true);
         }
@@ -1031,7 +1041,7 @@ internal partial class LogsViewModel : ViewModelBase
 
     private void UpdateFollow()
     {
-        if (CanFollow && WantedTable is null)
+        if (CanFollow && WantedTable is null && !CanWaitForLog)
         {
             var interval = TimeSpan.FromSeconds(IsRuntimeLog ? 2 : 1);
             _pollTimer.Interval = interval;
@@ -1042,9 +1052,78 @@ internal partial class LogsViewModel : ViewModelBase
             _pollTimer.Stop();
         }
 
+        if (!CanWaitForLog)
+        {
+            StopLogWait();
+        }
+        else if (_logWait is null && !_loadBusy && !_reloadQueued && _changeSource is { } source)
+        {
+            var wait = new CancellationTokenSource();
+            _logWait = wait;
+            _ = FollowLogAsync(source, wait);
+        }
+
         if (!_watchBusy && _watchedTable != WantedTable)
         {
             _ = SyncWatchAsync();
+        }
+    }
+
+    private void StopLogWait()
+    {
+        var wait = _logWait;
+        _logWait = null;
+        wait?.Cancel();
+    }
+
+    private async Task FollowLogAsync(ILogChangeSource source, CancellationTokenSource wait)
+    {
+        var ct = wait.Token;
+        var retry = new StatusPipeRetryDelay();
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await source.OpenLogFollowAsync(ct);
+                    while (!ct.IsCancellationRequested)
+                    {
+                        var type = SelectedLogType;
+                        var level = type is "ageo" or DnsType ? CaptureLevel : string.Empty;
+                        var oldest = _rowIds.Count == 0 ? 0 : _rowIds[^1];
+                        var newest = _rowIds.Count == 0 ? 0 : _rowIds[0];
+                        var query = new LogFollowQuery(type, LogLimit, level, SearchQuery ?? string.Empty, oldest, newest);
+                        var window = await client.WaitAsync(query, ct);
+                        ct.ThrowIfCancellationRequested();
+                        if (_logWait != wait || !CanWaitForLog)
+                        {
+                            return;
+                        }
+
+                        ApplyWindow(window, beforeId: null);
+                        retry.Reset();
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException or JsonException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                    var delay = retry.Next();
+                    await Task.Delay(delay, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (_logWait == wait)
+            {
+                _logWait = null;
+            }
+
+            wait.Dispose();
         }
     }
 
@@ -1280,6 +1359,7 @@ internal partial class LogsViewModel : ViewModelBase
         {
             _loadBusy = false;
             IsLoading = false;
+            UpdateFollow();
         }
     }
 
@@ -1333,10 +1413,10 @@ internal partial class LogsViewModel : ViewModelBase
             return;
         }
 
-        LogWindowPayload? payload;
+        LogWindow? payload;
         try
         {
-            payload = JsonSerializer.Deserialize<LogWindowPayload>(ack.Message, LogJson);
+            payload = JsonSerializer.Deserialize<LogWindow>(ack.Message, IpcJson.Options);
         }
         catch (JsonException)
         {
@@ -1351,7 +1431,7 @@ internal partial class LogsViewModel : ViewModelBase
         ApplyWindow(payload, beforeId);
     }
 
-    private void ApplyWindow(LogWindowPayload payload, long? beforeId)
+    private void ApplyWindow(LogWindow payload, long? beforeId)
     {
         var lines = payload.Lines;
         var ids = payload.Ids ?? [];
@@ -1608,14 +1688,6 @@ internal partial class LogsViewModel : ViewModelBase
         };
     }
 
-    // OpReadLog ack payload: a window of rendered lines newest first, with the paging cursor and match total.
-    private sealed record LogWindowPayload(
-        IReadOnlyList<string> Lines,
-        long FirstId,
-        bool HasOlder,
-        int MatchCount,
-        IReadOnlyList<long>? Ids,
-        bool IsDelta);
 
 }
 

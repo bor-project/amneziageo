@@ -76,6 +76,8 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILo
     /// </summary>
     public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => _client.SendCommandAsync(command, _cts.Token);
 
+    public Task<LogFollowClient> OpenLogFollowAsync(CancellationToken ct) => LogFollowClient.ConnectAsync(ct);
+
     // Hands a client log row to the agent.
     private async Task<bool> SendLogAsync(ClientLogRow row)
     {

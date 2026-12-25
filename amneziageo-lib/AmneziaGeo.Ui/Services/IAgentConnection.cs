@@ -37,4 +37,6 @@ internal interface ILinkSampleSource
 internal interface ILogChangeSource
 {
     event Action? LogChanged;
+
+    Task<LogFollowClient> OpenLogFollowAsync(CancellationToken ct);
 }

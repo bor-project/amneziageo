@@ -504,6 +504,16 @@ public static class IpcContract
     public const string OpWatchLog = "watch-log";
 
     /// <summary>
+    /// Dedicated pipe for following journal changes.
+    /// </summary>
+    public const string LogFollowPipe = PipeName + ".Journal";
+
+    /// <summary>
+    /// Waits for a change to the requested journal window.
+    /// </summary>
+    public const string OpWaitLog = "wait-log";
+
+    /// <summary>
     /// Reports a committed change to the journal.
     /// </summary>
     public const string LogChangedType = "log-changed";

@@ -20,14 +20,17 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var updates = PushLoopAsync(stoppingToken);
-        var windows = AcceptLoopAsync(false, stoppingToken);
-        var tray = AcceptLoopAsync(true, stoppingToken);
-        return Task.WhenAll(updates, windows, tray);
+        var windows = AcceptLoopAsync(IpcContract.PipeName, (pipe, ct) => broker.HandleClientAsync(pipe, false, ct), stoppingToken);
+        var tray = AcceptLoopAsync(TrayPipe, (pipe, ct) => broker.HandleClientAsync(pipe, true, ct), stoppingToken);
+        var journal = AcceptLoopAsync(IpcContract.LogFollowPipe, broker.HandleLogFollowAsync, stoppingToken);
+        return Task.WhenAll(updates, windows, tray, journal);
     }
 
-    private async Task AcceptLoopAsync(bool trayOnly, CancellationToken ct)
+    private async Task AcceptLoopAsync(
+        string name,
+        Func<NamedPipeServerStream, CancellationToken, Task> handle,
+        CancellationToken ct)
     {
-        var name = trayOnly ? TrayPipe : IpcContract.PipeName;
         var retry = new StatusPipeRetryDelay();
         try
         {
@@ -49,7 +52,7 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
                     }
 
                     retry.Reset();
-                    _ = broker.HandleClientAsync(pipe, trayOnly, ct);
+                    _ = handle(pipe, ct);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {

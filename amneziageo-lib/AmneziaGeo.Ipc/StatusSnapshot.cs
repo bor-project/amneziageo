@@ -261,4 +261,9 @@ public sealed record StatusSnapshot(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? UpdateCheckCompleted { get; init; }
+    /// <summary>
+    /// Whether the agent accepts journal waits on the dedicated pipe.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsLogFollow { get; init; }
 }

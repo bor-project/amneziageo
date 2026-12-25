@@ -11,6 +11,20 @@ internal sealed class LogChangeFeed : IDisposable
 
     private readonly Channel<byte> _changes = Channel.CreateBounded<byte>(1);
     private readonly IDisposable? _signal;
+    private TaskCompletionSource? _nextChange;
+
+    internal int Followers { get; set; }
+
+    internal Task Observe()
+    {
+        if (Volatile.Read(ref _nextChange) is { } current)
+        {
+            return current.Task;
+        }
+
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (Interlocked.CompareExchange(ref _nextChange, next, null) ?? next).Task;
+    }
 
     /// <summary>
     /// ctor
@@ -64,6 +78,7 @@ internal sealed class LogChangeFeed : IDisposable
 
                 next = Environment.TickCount64 + 1000;
                 _changes.Reader.TryRead(out _);
+                Interlocked.Exchange(ref _nextChange, null)?.TrySetResult();
                 var targets = viewers();
                 foreach (var target in targets)
                 {

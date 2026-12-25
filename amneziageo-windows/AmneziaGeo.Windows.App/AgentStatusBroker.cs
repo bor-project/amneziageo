@@ -14,7 +14,7 @@ namespace AmneziaGeo.Windows.App;
 /// <summary>
 /// Status snapshots broker for UI clients.
 /// </summary>
-internal class AgentStatusBroker(
+internal partial class AgentStatusBroker(
     GeoFileUpdater geoFileUpdater,
     GeoUpdateChecker geoUpdateChecker,
     AgentControl control,
@@ -344,22 +344,30 @@ internal class AgentStatusBroker(
         lock (_gate)
         {
             var previous = connection.LogTable;
-            if (table is not null && !_logFeeds.ContainsKey(table))
+            if (table is not null && GetLogFeed(table, ct) is null)
             {
-                var name = LogChangeFeed.SignalName(table);
-                var feed = LogChangeFeed.Open(name, () => LogViewers(table), logger, ct);
-                if (feed is null)
-                {
-                    return new IpcAck(false, "log watch unavailable");
-                }
-
-                _logFeeds.Add(table, feed);
+                return new IpcAck(false, "log watch unavailable");
             }
 
             connection.LogTable = table;
             StopLogFeedIfIdle(previous);
             return new IpcAck(true, string.Empty);
         }
+    }
+
+    private LogChangeFeed? GetLogFeed(string table, CancellationToken ct)
+    {
+        if (!_logFeeds.TryGetValue(table, out var feed))
+        {
+            var name = LogChangeFeed.SignalName(table);
+            feed = LogChangeFeed.Open(name, () => LogViewers(table), logger, ct);
+            if (feed is not null)
+            {
+                _logFeeds.Add(table, feed);
+            }
+        }
+
+        return feed;
     }
 
     private PipeConnection[] LogViewers(string table)
@@ -372,8 +380,10 @@ internal class AgentStatusBroker(
 
     private void StopLogFeedIfIdle(string? table)
     {
-        if (table is not null && !_clients.Exists(client => client.LogTable == table) && _logFeeds.Remove(table, out var feed))
+        if (table is not null && _logFeeds.TryGetValue(table, out var feed)
+            && feed.Followers == 0 && !_clients.Exists(client => client.LogTable == table))
         {
+            _logFeeds.Remove(table);
             feed.Dispose();
         }
     }
@@ -3415,41 +3425,73 @@ internal class AgentStatusBroker(
 
     // Reads a window of one log table for the in-app viewer (OpReadLog), newest first. The agent queries the
     // DB as SYSTEM so an unprivileged UI can view logs it cannot open directly.
-    private async Task<IpcAck> ReadLogAsync(IReadOnlyList<string> args, CancellationToken ct)
+    private readonly record struct LogReadOptions(
+        string Table,
+        long? BeforeId,
+        int Limit,
+        int? Level,
+        string? Search,
+        LogTail? Tail);
+
+    private static bool TryReadLogOptions(IReadOnlyList<string> args, out LogReadOptions query)
     {
         if (args.Count < 1 || !IsKnownTable(args[0]))
         {
-            return new IpcAck(false, "read-log requires a known table (ageo|routes)");
+            query = default;
+            return false;
         }
 
         var table = args[0];
         var limit = args.Count > 1 && int.TryParse(args[1], out var l) ? Math.Clamp(l, 1, 2000) : 400;
         long? beforeId = args.Count > 2 && long.TryParse(args[2], out var b) && b > 0 ? b : null;
-        var minLevelId = SqliteLogStore.IsLeveled(table) && args.Count > 3 ? LogLevels.MinId(args[3]) : null;
+        var level = SqliteLogStore.IsLeveled(table) && args.Count > 3 ? LogLevels.MinId(args[3]) : null;
         var search = args.Count > 4 && args[4].Length > 0 ? args[4] : null;
-
         var tail = args.Count > 6 && long.TryParse(args[5], out var oldest) && oldest > 0
             && long.TryParse(args[6], out var newest) && newest >= oldest
             ? new LogTail(oldest, newest)
             : default(LogTail?);
-        var page = await logStore.QueryAsync(table, beforeId, limit, minLevelId, search, ct, tail);
-        var lines = page.Rows.Select(LogFormat.Render).ToList();
-        var ids = page.Rows.Select(row => row.Id).ToArray();
-        var firstId = page.Rows.Count > 0 ? page.Rows[^1].Id : 0L;
-        var matchCount = search is null ? 0 : await logStore.CountAsync(table, minLevelId, search, ct);
-
-        return new IpcAck(true, JsonSerializer.Serialize(new
-        {
-            lines,
-            firstId,
-            ids,
-            isDelta = page.IsDelta,
-            hasOlder = page.HasOlder,
-            matchCount,
-        }));
+        query = new LogReadOptions(table, beforeId, limit, level, search, tail);
+        return true;
     }
 
-    // Clears one log table (OpClearLog); other logs are left untouched.
+    private async Task<IpcAck> ReadLogAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (!TryReadLogOptions(args, out var query))
+        {
+            return new IpcAck(false, "read-log requires a known table (ageo|routes)");
+        }
+
+        var window = await QueryLogWindowAsync(query, ct).ConfigureAwait(false);
+        return EncodeLogWindow(window);
+    }
+
+    private static IpcAck EncodeLogWindow(LogWindow window)
+    {
+        var json = JsonSerializer.Serialize(window, IpcJson.Options);
+        return new IpcAck(true, json);
+    }
+
+    private async Task<LogWindow> QueryLogWindowAsync(LogReadOptions query, CancellationToken ct)
+    {
+        var page = await logStore.QueryAsync(query.Table, query.BeforeId, query.Limit, query.Level, query.Search, ct, query.Tail)
+            .ConfigureAwait(false);
+        var rows = page.Rows;
+        var lines = rows.Select(LogFormat.Render).ToList();
+        var ids = rows.Select(row => row.Id).ToArray();
+        var firstId = rows.Count > 0 ? rows[^1].Id : 0L;
+        var matchCount = query.Search is null ? 0
+            : await logStore.CountAsync(query.Table, query.Level, query.Search, ct).ConfigureAwait(false);
+        return new LogWindow
+        {
+            Lines = lines,
+            Ids = ids,
+            FirstId = firstId,
+            IsDelta = page.IsDelta,
+            HasOlder = page.HasOlder,
+            MatchCount = matchCount
+        };
+    }
+
     private async Task<IpcAck> ClearLogAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
         if (args.Count < 1 || !IsKnownTable(args[0]))
@@ -4268,7 +4310,7 @@ internal class AgentStatusBroker(
         var probeConfig = probeTarget ?? string.Empty;
         var probeOffer = offered.Find(entry => entry.Config == probeConfig).Offer ?? ServerOffer.None;
         var probe = ProbeOffer.From(probeConfig, probeOffer);
-        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted };
+        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted, SupportsLogFollow = true };
     }
 
     /// <summary>

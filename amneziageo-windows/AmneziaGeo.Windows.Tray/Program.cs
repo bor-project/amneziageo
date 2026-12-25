@@ -241,10 +241,12 @@ internal static unsafe class Program
                 var ev = (uint)(lParam & 0xFFFF);
                 if (ev == Native.WM_LBUTTONUP)
                 {
+                    AgentLink.RetryNow();
                     LaunchUi("tray click");
                 }
                 else if (ev == Native.WM_RBUTTONUP)
                 {
+                    AgentLink.RetryNow();
                     ShowMenuAtCursor();
                 }
                 else if (ev == Native.NIN_BALLOONUSERCLICK)
@@ -386,6 +388,7 @@ internal static unsafe class Program
 
     private static void OnCommand(int id, nint hWnd)
     {
+        AgentLink.RetryNow();
         switch (id)
         {
             case Native.ID_OPEN:

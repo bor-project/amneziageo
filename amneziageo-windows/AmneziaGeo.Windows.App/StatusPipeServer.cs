@@ -28,55 +28,49 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
     private async Task AcceptLoopAsync(bool trayOnly, CancellationToken ct)
     {
         var name = trayOnly ? TrayPipe : IpcContract.PipeName;
-        while (!ct.IsCancellationRequested)
+        var retry = new StatusPipeRetryDelay();
+        try
         {
-            NamedPipeServerStream pipe;
-            try
+            while (!ct.IsCancellationRequested)
             {
-                pipe = CreatePipe(name);
-            }
-            catch (Exception ex)
-            {
-                // Held pipe is expected and recoverable: back off without flooding the journal.
-                var taken = ex is UnauthorizedAccessException or IOException;
-                if (taken)
-                {
-                    logger.LogWarning("the channel the app talks over is still held by another copy ({Reason}); the window will not show a status until it is free, retrying every 5 s", ex.GetType().Name);
-                }
-                else
-                {
-                    logger.LogError(ex, "the channel the app talks over could not be opened; the window will show no status until this succeeds, retrying every second");
-                }
-
+                var opening = true;
                 try
                 {
-                    await Task.Delay(taken ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(1), ct);
+                    var pipe = CreatePipe(name);
+                    opening = false;
+                    try
+                    {
+                        await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        await pipe.DisposeAsync().ConfigureAwait(false);
+                        throw;
+                    }
+
+                    retry.Reset();
+                    _ = broker.HandleClientAsync(pipe, trayOnly, ct);
                 }
-                catch (OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
-                    return;
+                    var taken = opening && ex is (UnauthorizedAccessException or IOException);
+                    var delay = retry.Next(taken ? 5 : 1);
+                    var seconds = delay.TotalSeconds;
+                    if (taken || !opening && ex is IOException)
+                    {
+                        logger.LogWarning(ex, "the app status channel is temporarily unavailable; retrying in {Seconds} s", seconds);
+                    }
+                    else
+                    {
+                        logger.LogError(ex, "the app status channel could not be opened; retrying in {Seconds} s", seconds);
+                    }
+
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
                 }
-
-                continue;
             }
-
-            try
-            {
-                await pipe.WaitForConnectionAsync(ct);
-            }
-            catch (OperationCanceledException)
-            {
-                await pipe.DisposeAsync();
-                return;
-            }
-            catch (IOException ex)
-            {
-                logger.LogWarning(ex, "waiting for the app to connect failed; the channel is reopened, the window reconnects by itself");
-                await pipe.DisposeAsync();
-                continue;
-            }
-
-            _ = broker.HandleClientAsync(pipe, trayOnly, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
     }
 

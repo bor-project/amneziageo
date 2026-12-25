@@ -17,7 +17,25 @@ public sealed class StatusPipeClient
     // Serializes the request->ack cycle: only one command may be in flight at a time.
     private readonly SemaphoreSlim _commandLock = new(1, 1);
     private readonly AckTurns _turns = new();
-    private StreamWriter? _writer;
+    private readonly SemaphoreSlim? _retryNow;
+    private readonly Lock _retrySignal = new();
+    private StatusPipeRetryDelay _retryDelay;
+    private volatile StreamWriter? _writer;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public StatusPipeClient() : this(false)
+    {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public StatusPipeClient(bool backoffOnUnavailable)
+    {
+        _retryNow = backoffOnUnavailable ? new SemaphoreSlim(0, 1) : null;
+    }
 
     /// <summary>
     /// Raised when the client connects to the agent.
@@ -62,6 +80,25 @@ public sealed class StatusPipeClient
     public TimeSpan CommandTimeout { get; init; } = _defaultCommandTimeout;
 
     /// <summary>
+    /// Requests an immediate connection attempt.
+    /// </summary>
+    public void RetryNow()
+    {
+        if (_retryNow is not { } signal)
+        {
+            return;
+        }
+
+        lock (_retrySignal)
+        {
+            if (_writer is null && signal.CurrentCount == 0)
+            {
+                signal.Release();
+            }
+        }
+    }
+
+    /// <summary>
     /// Connects and reads messages until cancellation, reconnecting after drops.
     /// </summary>
     public async Task RunAsync(CancellationToken ct)
@@ -84,7 +121,15 @@ public sealed class StatusPipeClient
             Disconnected?.Invoke();
             try
             {
-                await Task.Delay(_reconnectDelay, ct).ConfigureAwait(false);
+                if (_retryNow is { } signal)
+                {
+                    var delay = _retryDelay.Next();
+                    await signal.WaitAsync(delay, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Delay(_reconnectDelay, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -101,6 +146,7 @@ public sealed class StatusPipeClient
         var writer = _writer;
         if (writer is null)
         {
+            RetryNow();
             return new IpcAck(false, "not connected to agent");
         }
 
@@ -155,13 +201,21 @@ public sealed class StatusPipeClient
         using (var pipe = new NamedPipeClientStream(
                    ".", IpcContract.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation))
         {
-            await pipe.ConnectAsync(ct).ConfigureAwait(false);
+            if (_retryNow is null)
+            {
+                await pipe.ConnectAsync(ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await pipe.ConnectAsync(0, ct).ConfigureAwait(false);
+            }
 
             var encoding = new UTF8Encoding(false);
             using (var writer = new StreamWriter(pipe, encoding, 1024, leaveOpen: true) { AutoFlush = true })
             using (var reader = new StreamReader(pipe, encoding, false, 1024, leaveOpen: true))
             {
                 _writer = writer;
+                _retryNow?.Wait(0);
 
                 // Announce presence through the correlated command path (fire-and-forget) so its ack is
                 // matched to its own waiter. Written out of band, its ack could be consumed by a real
@@ -217,6 +271,7 @@ public sealed class StatusPipeClient
         var envelope = JsonSerializer.Deserialize<IpcEnvelope>(line, IpcJson.Options);
         if (envelope is { Type: IpcContract.SnapshotType, Snapshot: not null })
         {
+            _retryDelay.Reset();
             SnapshotReceived?.Invoke(envelope.Snapshot);
         }
         else if (envelope is { Type: IpcContract.AckType, Ack: not null })

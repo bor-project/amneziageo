@@ -333,6 +333,7 @@ public sealed partial class App : Application
             Height = _prefs.Height,
         };
         _window = window;
+        window.Activated += (_, _) => _connection?.RetryNow();
         window.Closing += OnMainWindowClosing;
         window.Closed += (_, _) =>
         {

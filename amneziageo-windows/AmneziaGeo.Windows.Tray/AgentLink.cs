@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 
 using AmneziaGeo.Dal;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Windows.Tray;
 
@@ -29,7 +30,8 @@ internal static class AgentLink
 
     private static readonly UTF8Encoding _utf8 = new(false);
     private static readonly Lock _writeGate = new();
-    private static readonly TimeSpan _trayRetryInterval = TimeSpan.FromSeconds(2);
+    private static readonly AutoResetEvent _retryNow = new(false);
+    private static StatusPipeRetryDelay _retryDelay;
     private static Link? _link;
     private static TaskCompletionSource? _downloadStopped;
     private static Action<int, bool, bool, bool, bool>? _onState;
@@ -155,6 +157,20 @@ internal static class AgentLink
     }
 
     /// <summary>
+    /// Requests an immediate connection attempt.
+    /// </summary>
+    public static void RetryNow()
+    {
+        lock (_writeGate)
+        {
+            if (_link is null)
+            {
+                _retryNow.Set();
+            }
+        }
+    }
+
+    /// <summary>
     /// Tells the agent to bring the tunnel up (best-effort; ignored when the link is down).
     /// </summary>
     public static void SendConnect()
@@ -276,11 +292,11 @@ internal static class AgentLink
     {
         try
         {
-            return Open(PipeName + ".Tray", 300, fallback: false);
+            return Open(PipeName + ".Tray", 0, fallback: false);
         }
         catch (TimeoutException)
         {
-            return Open(PipeName, 3000, fallback: true);
+            return Open(PipeName, 0, fallback: true);
         }
     }
 
@@ -379,7 +395,8 @@ internal static class AgentLink
             DownloadPercent = 0;
             CheckInProgress = false;
             _onState?.Invoke(0, false, false, false, true);
-            Thread.Sleep(2000);
+            var delay = _retryDelay.Next();
+            _retryNow.WaitOne(delay);
         }
     }
 
@@ -394,6 +411,7 @@ internal static class AgentLink
         lock (_writeGate)
         {
             _link = link;
+            _retryNow.Reset();
         }
 
         ClientLog.Attach(SendLog);
@@ -422,6 +440,7 @@ internal static class AgentLink
         {
             if (line.Length > 0 && TryReadState(line, out var state, out var connectFailed, out var disconnecting, out var disconnectFailed))
             {
+                _retryDelay.Reset();
                 _onState?.Invoke(state, connectFailed, disconnecting, disconnectFailed, false);
                 if (UpdateAvailable != prevUpdateAvail || !string.Equals(UpdateVersion, prevUpdateVer, StringComparison.Ordinal))
                 {
@@ -489,7 +508,8 @@ internal static class AgentLink
     private static async Task<Link?> ReadLinkAsync(Link current, Action<string> receive)
     {
         using var lifetime = new CancellationTokenSource();
-        var probe = current.Fallback ? Task.Delay(_trayRetryInterval, lifetime.Token) : null;
+        var upgradeRetry = new StatusPipeRetryDelay();
+        var probe = current.Fallback ? ScheduleUpgrade() : null;
         while (true)
         {
             var read = current.Reader.ReadLineAsync(lifetime.Token).AsTask();
@@ -516,7 +536,7 @@ internal static class AgentLink
                     return next;
                 }
 
-                probe = Task.Delay(_trayRetryInterval, lifetime.Token);
+                probe = ScheduleUpgrade();
             }
 
             var line = await read.ConfigureAwait(false);
@@ -546,8 +566,14 @@ internal static class AgentLink
                     return next;
                 }
 
-                probe = Task.Delay(_trayRetryInterval, lifetime.Token);
+                probe = ScheduleUpgrade();
             }
+        }
+
+        Task ScheduleUpgrade()
+        {
+            var delay = upgradeRetry.Next();
+            return Task.Delay(delay, lifetime.Token);
         }
     }
 

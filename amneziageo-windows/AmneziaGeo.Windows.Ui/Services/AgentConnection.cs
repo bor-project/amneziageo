@@ -11,7 +11,7 @@ namespace AmneziaGeo.Windows.Ui.Services;
 internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILogChangeSource
 {
     // Real UI presence; the agent keeps the tunnel up only while a UI is attached.
-    private readonly StatusPipeClient _client = new() { AnnounceUi = true };
+    private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
     private bool _disposed;
@@ -50,6 +50,14 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILo
         _client.Connected += () => ClientLog.Attach(SendLogAsync);
         _client.Disconnected += ClientLog.Detach;
         _loop = _client.RunAsync(_cts.Token);
+    }
+
+    /// <summary>
+    /// Requests an immediate connection attempt.
+    /// </summary>
+    public void RetryNow()
+    {
+        _client.RetryNow();
     }
 
     /// <summary>

@@ -200,7 +200,7 @@ internal sealed class WindowsProtection
 
     internal static string Executable(ProtectedComponent component)
     {
-        if (component == ProtectedComponent.Tunnel)
+        if (component is ProtectedComponent.Tunnel or ProtectedComponent.WebSocket)
         {
             return ServiceManager.ServiceHost();
         }
@@ -208,7 +208,6 @@ internal sealed class WindowsProtection
         var file = component switch
         {
             ProtectedComponent.Gateway => "gateway.exe",
-            ProtectedComponent.WebSocket => "wstunnel.exe",
             ProtectedComponent.HttpProxy => "http-get-proxy.exe",
             _ => throw new ArgumentOutOfRangeException(nameof(component))
         };

@@ -7,6 +7,7 @@ using System.Text;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -78,8 +79,9 @@ public sealed class WebSocketFallbackProbeTests
             if (windows)
             {
                 var runner = TunnelProxyFailureBoundaryTests.Runner(null!);
-                var error = await Assert.ThrowsAsync<ConnectFailureException>(() => TunnelProxyFailureBoundaryTests.InvokeAsync(runner, "StartCarrierAsync",
-                    ["qa", selected, WsEndpoint.From(selected), IPAddress.Loopback, false, "", "", CancellationToken.None])).ConfigureAwait(false);
+                var transport = WindowsProxyTransport.For("websocket")!;
+                var start = new ProxyTransportStart(selected, IPAddress.Loopback, "qa", "", null!, NullLogger.Instance);
+                var error = await Assert.ThrowsAsync<ConnectFailureException>(() => runner.StartCarrierAsync(transport, start, CancellationToken.None)).ConfigureAwait(false);
                 Assert.Equal(ConnectFailureReason.UnderlayUnreachable, error.Reason);
             }
             else

@@ -421,7 +421,7 @@ internal partial class AgentStatusBroker(
         try
         {
             if (await TransportProxyCommands.TryExecuteAsync(store, command, ct,
-                probe: (record, token) => WindowsTransportProxyProbe.CheckAsync(record, store, token), running: RunningMembers(), changed: config =>
+                probe: (record, token) => WindowsProxyTransport.ProbeAsync(record, store, token), running: RunningMembers(), changed: config =>
                 {
                     if (IsRunningMember(config))
                     {

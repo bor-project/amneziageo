@@ -72,7 +72,7 @@ public sealed class WsCarrier : IDisposable
     private const int RetryGapMs = 1000;
     private const int LoopbackProbeMs = 300;
 
-    // How long the carrier waits between two questions to the server about where its front stands.
+    private const int RefreshGapMs = 10000;
 
     // How long one write to the front may take before the websocket counts as gone.
     private const int WriteTimeoutMs = 15000;
@@ -106,6 +106,7 @@ public sealed class WsCarrier : IDisposable
     private static readonly byte[] Secret = RandomNumberGenerator.GetBytes(32);
 
     private readonly Action? _gone;
+    private readonly Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? _refreshLegacy;
     private readonly IPAddress _address;
     private readonly int _targetPort;
     private readonly Func<string>? _token;
@@ -122,6 +123,8 @@ public sealed class WsCarrier : IDisposable
     private Stream? _retiring;
     private SocketAddress? _engine;
     private long _attempted;
+    private long _refreshed = -RefreshGapMs;
+    private int _refreshing;
     private long _heard;
     private long _answered;
     private long _answers;
@@ -145,9 +148,10 @@ public sealed class WsCarrier : IDisposable
         Func<string>? token,
         Func<Socket, bool>? bypass,
         Action<string, Exception?>? note,
-        Func<CancellationToken, Task<WsEndpoint?>>? ask,
-        Action? gone)
+        Action? gone,
+        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy)
     {
+        _refreshLegacy = refreshLegacy;
         _held = new StrongBox<WsEndpoint>(front);
         _gone = gone;
         _address = address;
@@ -210,9 +214,10 @@ public sealed class WsCarrier : IDisposable
         Func<Socket, bool>? bypass,
         Action<string, Exception?>? note,
         Func<CancellationToken, Task<WsEndpoint?>>? ask = null,
-        Action? gone = null)
+        Action? gone = null,
+        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy = null)
     {
-        var carrier = new WsCarrier(front, address, targetPort, token, bypass, note, ask, gone);
+        var carrier = new WsCarrier(front, address, targetPort, token, bypass, note, gone, refreshLegacy);
         Run(carrier.Pump, "ws carrier out");
         return carrier;
     }
@@ -938,7 +943,14 @@ public sealed class WsCarrier : IDisposable
     private Stream? Open(bool beside)
     {
         var dialled = Front;
-        var dial = Dial(dialled, _address, _targetPort, _token, _bypass, _cts.Token);
+        var ct = _cts.Token;
+        var dial = Dial(dialled, _address, _targetPort, _token, _bypass, ct);
+        if (dial.Outcome is WsFrontOutcome.Refused or WsFrontOutcome.NoAnswer && RefreshLegacy(dialled, ct) is { } moved)
+        {
+            dialled = moved;
+            dial = Dial(dialled, _address, _targetPort, _token, _bypass, ct);
+        }
+
         var front = $"{dialled.Host}:{dialled.Port}";
         switch (dial.Outcome)
         {
@@ -964,6 +976,50 @@ public sealed class WsCarrier : IDisposable
                     ? $"the websocket front at {front} did not answer in time"
                     : $"the websocket front at {front} could not be opened", dial.Error);
                 return null;
+        }
+    }
+
+    private WsEndpoint? RefreshLegacy(WsEndpoint dialled, CancellationToken ct)
+    {
+        var now = Environment.TickCount64;
+        if (_refreshLegacy is null || !dialled.Legacy || !dialled.Offered || ct.IsCancellationRequested
+            || now - Volatile.Read(ref _refreshed) < RefreshGapMs || Interlocked.CompareExchange(ref _refreshing, 1, 0) != 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var current = Front;
+            if (current != dialled)
+            {
+                return current;
+            }
+
+            Volatile.Write(ref _refreshed, now);
+            var front = _refreshLegacy(dialled, ct).GetAwaiter().GetResult();
+            if (ct.IsCancellationRequested || !FrontRedial.Moved(dialled, front) || front is not { } moved)
+            {
+                return null;
+            }
+
+            var replacement = new StrongBox<WsEndpoint>(moved);
+            Volatile.Write(ref _held, replacement);
+            _note?.Invoke($"the server moved its websocket front to {moved.Host}:{moved.Port}", null);
+            return moved;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _note?.Invoke("the server's websocket front could not be refreshed", ex);
+            return null;
+        }
+        finally
+        {
+            Volatile.Write(ref _refreshing, 0);
         }
     }
 

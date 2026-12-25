@@ -24,8 +24,6 @@
   <ItemGroup>
     <None Include="..\amneziawg-windows\$(TunnelArch)\tunnel.dll" Link="tunnel.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\amneziawg-windows\.deps\wintun\bin\$(WintunArch)\wintun.dll" Link="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Bundles the legacy WebSocket client for x64. -->
-    <None Include="tools\wstunnel.exe" Link="wstunnel.exe" CopyToOutputDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' != 'win-arm64'" />
     <!-- gateway.exe: the adapter and userspace stack the shared access point's clients are carried through,
          so what they open is opened again by this machine under its own routing. Built by
          tools\build-gateway.ps1; the $(GatewayArch) mapping and the not-built guard live in Gateway.targets. -->

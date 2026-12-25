@@ -455,6 +455,52 @@ public sealed class WsCarrierRenewTests : IDisposable
         Assert.False(Noted("another front"), Notes());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALegacyCarrierMovesOnlyWithinTheSamePublishedFront(bool sameHost)
+    {
+        using var moved = new Front();
+        var original = _front.Endpoint("old").Normalize();
+        var replacement = moved.Endpoint("new").Normalize();
+        if (!sameHost)
+        {
+            replacement = replacement with { Host = "different.test" };
+        }
+
+        using var refreshed = new ManualResetEventSlim();
+        using var carrier = WsCarrier.Start(
+            original, IPAddress.Loopback, 51820, () => "token", null,
+            (message, _) => _notes.Enqueue(message),
+            refreshLegacy: (_, _) =>
+            {
+                refreshed.Set();
+                return Task.FromResult<WsEndpoint?>(replacement);
+            });
+
+        SayTo(carrier, "before");
+        var first = _front.Await(0);
+        Assert.Equal("before", first.Take(WaitMs));
+        Assert.Equal("before", Hear(WaitMs));
+
+        _front.Refuses = true;
+        first.Close();
+        Flow(carrier, WaitMs, () => refreshed.IsSet);
+        Assert.True(refreshed.IsSet, Notes());
+
+        if (sameHost)
+        {
+            var next = moved.Await(0);
+            SayTo(carrier, "after");
+            Assert.Equal("after", Until(next, "after", WaitMs));
+        }
+        else
+        {
+            Flow(carrier, 500);
+            Assert.Equal(0, moved.Count);
+        }
+    }
+
     // Keeps the engine sending to a carrier for the time given or until the condition holds.
     private void Flow(WsCarrier carrier, int ms, Func<bool>? until = null)
     {

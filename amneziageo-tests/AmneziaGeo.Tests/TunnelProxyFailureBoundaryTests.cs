@@ -54,8 +54,9 @@ public sealed class TunnelProxyFailureBoundaryTests
         var selected = new ResolvedTransportProxy(new CatalogTransportProxy(new(Guid.NewGuid().ToString("D"), proxy.Id), proxy), "qa", "udp.example", 51820);
         var serving = mode == "schema" ? Task.CompletedTask : ResetAsync(listener, certificate, deadline.Token);
         var runner = Runner(null!);
-        var error = await Assert.ThrowsAsync<ConnectFailureException>(() => InvokeAsync(runner, "StartCarrierAsync",
-            ["qa", selected, null, IPAddress.Loopback, false, "", "", deadline.Token])).ConfigureAwait(false);
+        var transport = WindowsProxyTransport.For(proxy.Transport)!;
+        var start = new ProxyTransportStart(selected, IPAddress.Loopback, "qa", "", null!, NullLogger.Instance);
+        var error = await Assert.ThrowsAsync<ConnectFailureException>(() => runner.StartCarrierAsync(transport, start, deadline.Token)).ConfigureAwait(false);
         Assert.Equal(reason, error.Reason);
         var fault = Assert.IsType<TransportProxyFault>(error.InnerException);
         Assert.Equal(code, fault.Code);

@@ -31,7 +31,7 @@
 
   NOTE: tunnel.dll and wintun.dll are published per arch, so a bundle only runs on the architecture it
   was built for - the x64 build installs on an arm64 machine but never raises a tunnel there, which is
-  why the BA refuses that pairing. The legacy wstunnel.exe client ships only in the x64 build.
+  why the BA refuses that pairing.
 
   The Version comes from -Version (the release tag), else 0.0.1.<git-commit-count>, and is stamped on
   both the bundle and the MSI; combined with the MSI MajorUpgrade/@AllowDowngrades this makes

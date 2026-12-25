@@ -239,11 +239,13 @@ internal sealed partial class TunnelRunner(
             : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
         var selectedProxy = linked ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
         await RunningTransportState.WriteAsync(store, name, RunningTransportProxy.From(selectedProxy, original), logger).ConfigureAwait(false);
+        var proxyTransport = selectedProxy is null ? null : WindowsProxyTransport.For(selectedProxy.Record.Proxy.Transport);
         var useCarrier = selectedProxy is not null;
-        var front = selectedProxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy) : default(WsEndpoint?);
-        var legacyCarrier = front is not null && selectedProxy!.Record.Legacy && front.Value.Pin.Length == 0
-            && (front.Value.ServerName.Length == 0 || string.Equals(front.Value.ServerName, front.Value.Host, StringComparison.OrdinalIgnoreCase))
-            && File.Exists(TunnelPaths.WsTunnelExe());
+        if (selectedProxy is not null && proxyTransport is null)
+        {
+            throw new ConnectFailureException(ConnectFailureReason.TransportRejected, "proxy-platform-unsupported");
+        }
+
         var wsServerIp = useCarrier
             ? await DialAddressAsync(selectedProxy!.Record.Proxy.Host, dial).ConfigureAwait(false)
                 ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The selected proxy has no reachable address.")
@@ -360,7 +362,6 @@ internal sealed partial class TunnelRunner(
 
         var services = PlanServices(offer);
         var configDns = services.Servers;
-        var echoes = services.Echoes;
         var tunnelResolver = services.Resolvers;
         var routedResolvers = services.Routed;
         var signal = services.Signal;
@@ -1181,9 +1182,7 @@ internal sealed partial class TunnelRunner(
         // The signal of the server reaches the port the agent listens on, from the server alone.
         signalOpened = signal is not null && InboundFirewall.AllowSignal(name, signal, logger);
 
-        // Permits the selected carrier executable.
-        var underlayAppPath = selectedProxy?.Record.Proxy.Transport is "http" or "xhttp" or "quic" ? XHttpProcess.ExecutablePath
-            : legacyCarrier ? TunnelPaths.WsTunnelExe() : useCarrier ? Environment.ProcessPath : null;
+        var underlayAppPath = proxyTransport?.UnderlayExecutable;
         var dualStack = !stripV6;
         var blockInbound = inboundRoutes.Count == 0;
         var armToken = sessionCts.Token;
@@ -1219,7 +1218,7 @@ internal sealed partial class TunnelRunner(
             _ = Task.Run(() => flowTracker.RunAsync(sessionCts.Token));
         }
 
-        var carrier = default(TransportCarrier);
+        var carrier = default(IWindowsProxySession);
         var blockRefresh = Task.CompletedTask;
         var appMemoryTask = Task.CompletedTask;
         try
@@ -1242,16 +1241,19 @@ internal sealed partial class TunnelRunner(
 
             applicationBlocks.Install();
             blockRefresh = applicationBlocks.RunAsync(sessionCts.Token);
-            carrier = await StartCarrierAsync(name, selectedProxy, front, wsServerIp, legacyCarrier, config, original, sessionCts.Token).ConfigureAwait(false);
-            _protection.StartingCarrier = false;
-            var wsTransport = carrier?.Legacy;
+            if (selectedProxy is not null && proxyTransport is not null && wsServerIp is not null)
+            {
+                var start = new ProxyTransportStart(selectedProxy, wsServerIp, name, original, store, logger);
+                carrier = await StartCarrierAsync(proxyTransport, start, sessionCts.Token).ConfigureAwait(false);
+                _protection.StartingCarrier = false;
+            }
             if (carrier is not null)
             {
                 config = WgConfigEditor.SetEndpoint(config, $"127.0.0.1:{carrier.LocalPort}");
                 logger.LogInformation("{Name}: the transport carrier listens locally on port {Port}", name, carrier.LocalPort);
-                if (carrier.XHttp is { } xhttp)
+                if (carrier.Exit is { } exit)
                 {
-                    _ = WatchXHttpAsync(name, xhttp, sessionCts.Token);
+                    _ = WatchCarrierAsync(name, exit, sessionCts.Token);
                 }
             }
 
@@ -1266,18 +1268,6 @@ internal sealed partial class TunnelRunner(
             if (unknown.Count > 0)
             {
                 logger.LogWarning("{Name}: the tunnel engine of this build does not know {Fields}, so they were left out of the config it is given; a server that requires them will not answer", name, string.Join(", ", unknown));
-            }
-
-            // A carrier that stops carrying leaves the session standing, so the link is measured from inside the tunnel
-            // and the carrier re-dialled on what the echoes say - the tunnel, its routes and its DNS all stay up.
-            if (wsTransport is not null)
-            {
-                // The config's own DNS is gone from it by now, so the resolvers come from what was read out of it
-                // earlier: those are the addresses the tunnel is given routes to, and an echo needs one of them.
-                var probe = new LinkLossProbe(LinkLossProbe.Targets(WgConfigEditor.GetAddresses(config), echoes), CarrierWatchdog.EchoIntervalMs, echo: TunnelEcho.From(WgConfigEditor.GetAddresses(config)));
-                var watchdog = new CarrierWatchdog(wsTransport, uapi, probe, name, loggerFactory.CreateLogger<CarrierWatchdog>());
-                _ = Task.Run(() => probe.RunAsync(sessionCts.Token));
-                _ = Task.Run(() => watchdog.RunAsync(sessionCts.Token));
             }
 
             logger.LogInformation("{Name}: everything is prepared in {Elapsed} ms, starting the tunnel", name, connectSw.ElapsedMilliseconds);
@@ -1446,117 +1436,50 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    private async Task<TransportCarrier?> StartCarrierAsync(string name, ResolvedTransportProxy? selected, WsEndpoint? front,
-        IPAddress? address, bool legacy, string config, string original, CancellationToken ct)
+    internal async Task<IWindowsProxySession> StartCarrierAsync(
+        IWindowsProxyTransport transport,
+        ProxyTransportStart start,
+        CancellationToken ct)
     {
-        if (selected is null)
-        {
-            return null;
-        }
-
-        if (address is null)
-        {
-            throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The proxy address is missing.");
-        }
-
         if (!WsCarrier.LoopbackCarries())
         {
             throw new ConnectFailureException(ConnectFailureReason.LoopbackBlocked, "The local UDP carrier is blocked.");
         }
 
-        if (selected.Record.Proxy.Transport is not ("websocket" or "http" or "xhttp" or "quic"))
-        {
-            throw new ConnectFailureException(ConnectFailureReason.TransportRejected, "proxy-platform-unsupported");
-        }
-
         try
         {
-            await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
+            await TransportProxyProbes.EnsureTargetAsync(start.Proxy, start.Address, ct).ConfigureAwait(false);
+            _protection.Carrier = transport.Component;
+            _protection.StartingCarrier = true;
+            return await transport.StartAsync(start, ct).ConfigureAwait(false);
         }
         catch (TransportProxyFault ex)
         {
             throw new ConnectFailureException(ProxyFailureReason(ex.Code), ex.Message, ex);
         }
-
-        if (selected.Record.Proxy.Transport is "http" or "xhttp" or "quic")
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
         {
-            try
-            {
-                _protection.Carrier = ProtectedComponent.HttpProxy;
-                _protection.StartingCarrier = true;
-                var process = await XHttpProcess.StartTransportAsync(selected, address, ct, Note, Pressure).ConfigureAwait(false);
-                return new TransportCarrier(xhttp: process);
-            }
-            catch (TransportProxyFault ex)
-            {
-                throw new ConnectFailureException(ProxyFailureReason(ex.Code), ex.Message, ex);
-            }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
-            {
-                throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The transport proxy carrier did not start.", ex);
-            }
-        }
-
-        if (front is not { } named)
-        {
-            throw new ConnectFailureException(ConnectFailureReason.TransportRejected, "The selected proxy transport is unsupported.");
-        }
-
-        var token = named.Offered ? ServiceToken.HeaderOf(config) : null;
-        if (legacy)
-        {
-            _protection.Carrier = ProtectedComponent.WebSocket;
-            _protection.StartingCarrier = true;
-            var headers = TunnelPaths.WsHeadersFile(name);
-            var wsLogger = loggerFactory.CreateLogger<WsTunnelTransport>();
-            var carried = await WsTunnelTransport.StartAsync(named.Host, named.Port, selected.TargetPort, named.PathPrefix, named.Credentials,
-                token, headers, line => RecordRejection(name, line),
-                (dialed, stop) => MovedFrontAsync(name, original, dialed, stop), wsLogger, ct, address, _protection.WebSocket).ConfigureAwait(false);
-            return carried is null
-                ? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The WebSocket carrier did not start.")
-                : new TransportCarrier(legacy: carried);
-        }
-
-        var probe = await WsCarrier.ProbeAsync(named, address, selected.TargetPort, token, null, ct).ConfigureAwait(false);
-        if (probe.Outcome != WsFrontOutcome.Ok)
-        {
-            var reason = probe.Outcome == WsFrontOutcome.Tls ? ConnectFailureReason.TransportRejected
-                : probe.Outcome == WsFrontOutcome.Refused ? ProxyFailureReason(WsCarrier.RefusalFault(probe.Detail))
-                : ConnectFailureReason.UnderlayUnreachable;
-            throw new ConnectFailureException(reason, $"The WebSocket carrier did not connect: {probe.Outcome}.");
-        }
-
-        return new TransportCarrier(websocket: WsCarrier.Start(named, address, selected.TargetPort, token, null, Note));
-
-        void Note(string message, Exception? error)
-        {
-            if (error is not null)
-            {
-                logger.LogWarning(error, "{Name}: {Message}", name, message);
-            }
-            else
-            {
-                logger.LogDebug("{Name}: {Message}", name, message);
-            }
-        }
-
-        void Pressure(XHttpPressure value)
-        {
-            logger.LogWarning("{Name}: Transport proxy UDP {Stage} queue discarded {Packets} packets ({Bytes} bytes); totals {TotalPackets} packets ({TotalBytes} bytes).",
-                name, value.Stage, value.DroppedPackets, value.DroppedBytes, value.TotalPackets, value.TotalBytes);
+            throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The transport proxy carrier did not start.", ex);
         }
     }
 
     internal static ConnectFailureReason ProxyFailureReason(string code) => TransportProxyProbes.FailureReason(code);
 
-    private async Task WatchXHttpAsync(string name, XHttpProcess process, CancellationToken ct)
+    private async Task WatchCarrierAsync(
+        string name,
+        Task<ProxyTransportExit> exit,
+        CancellationToken ct)
     {
         try
         {
-            var code = await process.Completion.WaitAsync(ct).ConfigureAwait(false);
+            var failure = await exit.WaitAsync(ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
-            await store.SetSettingAsync(TunnelPaths.ConnectMessageKey(name), $"The transport proxy carrier stopped with exit code {code}.", ct).ConfigureAwait(false);
-            await store.SetSettingAsync(TunnelPaths.ConnectReasonKey(name), ProxyFailureReason(process.FailureCode).ToString(), ct).ConfigureAwait(false);
+            var messageKey = TunnelPaths.ConnectMessageKey(name);
+            var reasonKey = TunnelPaths.ConnectReasonKey(name);
+            var reason = ProxyFailureReason(failure.Fault);
+            await store.SetSettingAsync(messageKey, $"The transport proxy carrier stopped with exit code {failure.Code}.", ct).ConfigureAwait(false);
+            var reasonText = reason.ToString();
+            await store.SetSettingAsync(reasonKey, reasonText, ct).ConfigureAwait(false);
             var manager = new ServiceManager();
             for (var attempt = 0; attempt < 10 && manager.QueryState(name) is not ("STOPPED" or "ABSENT"); attempt++)
             {
@@ -1571,49 +1494,6 @@ internal sealed partial class TunnelRunner(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Name}: the stopped transport proxy could not end its tunnel", name);
-        }
-    }
-
-    private sealed class TransportCarrier : IAsyncDisposable
-    {
-        private readonly WsCarrier? _websocket;
-        private readonly object _gate = new();
-        private Task? _stopping;
-        public WsTunnelTransport? Legacy { get; }
-        public XHttpProcess? XHttp { get; }
-        public int LocalPort => Legacy?.LocalPort ?? _websocket?.LocalPort ?? XHttp!.LocalPort;
-
-        /// <summary>
-        /// ctor
-        /// </summary>
-        public TransportCarrier(WsTunnelTransport? legacy = null, WsCarrier? websocket = null, XHttpProcess? xhttp = null)
-        {
-            Legacy = legacy;
-            _websocket = websocket;
-            XHttp = xhttp;
-        }
-
-        /// <inheritdoc/>
-        public ValueTask DisposeAsync()
-        {
-            lock (_gate)
-            {
-                return new ValueTask(_stopping ??= StopAsync());
-            }
-        }
-
-        private async Task StopAsync()
-        {
-            _websocket?.Dispose();
-            if (Legacy is not null)
-            {
-                await Legacy.DisposeAsync().ConfigureAwait(false);
-            }
-
-            if (XHttp is not null)
-            {
-                await XHttp.DisposeAsync().ConfigureAwait(false);
-            }
         }
     }
 
@@ -1636,30 +1516,6 @@ internal sealed partial class TunnelRunner(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Name}: the error of the engine could not be saved, so the next attempt may be reported as an unreachable server", name);
-        }
-    }
-
-    // Asks the server of a tunnel where its websocket front stands now and returns the front its carrier moves to,
-    // null while the one it dials holds.
-    private async Task<WsEndpoint?> MovedFrontAsync(string name, string text, WsEndpoint dialed, CancellationToken ct)
-    {
-        var named = await new ServerOffers(store).FrontAsync(name, text, ct).ConfigureAwait(false);
-
-        return FrontRedial.Moved(dialed, named) ? named : null;
-    }
-
-    // Records a permanent carrier rejection: the session is already up, so the agent reads the cause from the
-    // store instead of inferring a retryable no-handshake.
-    private void RecordRejection(string name, string line)
-    {
-        try
-        {
-            store.SetSettingAsync(TunnelPaths.ConnectMessageKey(name), line).GetAwaiter().GetResult();
-            store.SetSettingAsync(TunnelPaths.ConnectReasonKey(name), nameof(ConnectFailureReason.TransportRejected)).GetAwaiter().GetResult();
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "{Name}: the carrier's rejection could not be saved, so the next attempt may be reported as an unreachable server instead of a refusal", name);
         }
     }
 

@@ -14,7 +14,7 @@
       It is a pure named-pipe client (the pipe ACL already allows Authenticated Users), so there is
       no UAC prompt on launch.
     * everything else from the self-contained publish (the .NET runtime, tunnel.dll, wintun.dll,
-      wstunnel.exe, Avalonia natives, ...) is harvested verbatim from the staged publish directory.
+      Avalonia natives, ...) is harvested verbatim from the staged publish directory.
 
   Per-tunnel work runs as transient "AmneziaGeo$<name>" services the agent creates on connect and
   deletes on disconnect (the upstream wireguard-windows model); they are not laid down by the MSI,

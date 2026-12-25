@@ -107,14 +107,6 @@ internal static class TunnelPaths
     }
 
     /// <summary>
-    /// Path to the bundled wstunnel client executable.
-    /// </summary>
-    public static string WsTunnelExe()
-    {
-        return Path.Combine(AppContext.BaseDirectory, "wstunnel.exe");
-    }
-
-    /// <summary>
     /// Path to the shared SQLite state database.
     /// </summary>
     public static string StateDbFile()
@@ -152,14 +144,6 @@ internal static class TunnelPaths
     public static IEnumerable<string> DnsStateFiles()
     {
         return EnumerateState("dns-state*.txt");
-    }
-
-    /// <summary>
-    /// Path to the headers a tunnel's websocket carrier proves the keys of its configuration with.
-    /// </summary>
-    public static string WsHeadersFile(string name)
-    {
-        return Path.Combine(MachineRoot(), $"ws-headers-{Sanitize(name)}.txt");
     }
 
     /// <summary>

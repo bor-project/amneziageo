@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -46,6 +47,20 @@ public sealed partial class MainView : UserControl
         HomeRestartHint.FocusFallback = HomePowerButton;
         DataContextChanged += OnDataContextChanged;
         SizeChanged += OnViewSizeChanged;
+    }
+
+    private async void OnCopyInitialStatusDetails(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { InitialStatusTimedOut: true } vm)
+        {
+            return;
+        }
+
+        var version = Assembly.GetEntryAssembly()?.GetName().Version;
+        var pipe = vm.Home.IsConnected ? "connected" : "disconnected";
+        var details = $"AmneziaGeo {version}; Windows {Environment.OSVersion.Version}" + Environment.NewLine
+            + $"No initial agent status in {MainWindowViewModel.InitialStatusTimeoutSeconds} s. Agent pipe: {pipe}.";
+        await ExportActions.CopyToClipboardAsync(this, details).ConfigureAwait(false);
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)

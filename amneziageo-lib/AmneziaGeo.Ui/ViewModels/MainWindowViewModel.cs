@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using Avalonia.Threading;
 using AmneziaGeo.Ipc;
@@ -16,8 +17,14 @@ namespace AmneziaGeo.Ui.ViewModels;
 /// </summary>
 internal sealed partial class MainWindowViewModel : ViewModelBase
 {
+    internal const int InitialStatusTimeoutSeconds = 10;
+
     private readonly IAgentConnection _connection;
     private readonly UiPreferences _prefs;
+    private IDisposable? _initialStatusTimer;
+
+    [ObservableProperty]
+    private bool _initialStatusTimedOut;
 
     // The footer reconnect prompt was put off; a new restart requirement or the next section save brings it back.
     private bool _reconnectDeferred;
@@ -1105,6 +1112,33 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         RefreshSettingsActivity();
     }
 
+    internal void StartInitialStatusWait(Func<Action, TimeSpan, IDisposable>? schedule = null)
+    {
+        if (Home.IsReady || InitialStatusTimedOut || _initialStatusTimer is not null)
+        {
+            return;
+        }
+
+        var delay = TimeSpan.FromSeconds(InitialStatusTimeoutSeconds);
+        _initialStatusTimer = schedule?.Invoke(OnInitialStatusTimeout, delay) ?? DispatcherTimer.RunOnce(OnInitialStatusTimeout, delay);
+    }
+
+    internal void StopInitialStatusWait()
+    {
+        _initialStatusTimer?.Dispose();
+        _initialStatusTimer = null;
+    }
+
+    private void OnInitialStatusTimeout()
+    {
+        StopInitialStatusWait();
+        if (!Home.IsReady)
+        {
+            InitialStatusTimedOut = true;
+            ClientLog.Warning($"No initial agent status in {InitialStatusTimeoutSeconds} s; pipe connected: {Home.IsConnected}");
+        }
+    }
+
     private void OnConnected()
     {
         Dispatcher.UIThread.Post(() => SetAgentConnected(true));
@@ -1152,6 +1186,13 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         // The connection card matches the agent's target against the freshly-reconciled config rows, so it
         // runs after Config.Apply.
         Home.Apply(snapshot);
+        StopInitialStatusWait();
+        if (InitialStatusTimedOut)
+        {
+            InitialStatusTimedOut = false;
+            ClientLog.Info("Initial agent status recovered");
+        }
+
         Connections.Apply(snapshot);
         if (updateGeneral)
         {

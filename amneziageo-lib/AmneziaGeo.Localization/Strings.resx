@@ -817,6 +817,12 @@
   <data name="Main_RoutingLoading" xml:space="preserve">
     <value>Loading…</value>
   </data>
+  <data name="Main_InitialAgentTimeout" xml:space="preserve">
+    <value>No status received from the AmneziaGeo service. Check that the service is running.</value>
+  </data>
+  <data name="Main_CopyAgentDetails" xml:space="preserve">
+    <value>Copy details</value>
+  </data>
   <data name="Main_ConfirmDeleteButton" xml:space="preserve">
     <value>Delete</value>
   </data>

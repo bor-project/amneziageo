@@ -419,13 +419,27 @@
               </ScrollViewer>
           </Grid>
 
-          <!-- Loader until the first snapshot. -->
-          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16"
-                      IsVisible="{Binding !Home.IsReady}">
-            <ProgressBar IsIndeterminate="{Binding !Home.IsReady}" Width="150" HorizontalAlignment="Center" />
-            <TextBlock Text="{l:Tr Main_RoutingLoading}" Classes="muted" FontSize="13"
-                       HorizontalAlignment="Center" />
-          </StackPanel>
+          <Panel IsVisible="{Binding !Home.IsReady}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16"
+                        IsVisible="{Binding !InitialStatusTimedOut}">
+              <ProgressBar Width="150" HorizontalAlignment="Center">
+                <ProgressBar.IsIndeterminate>
+                  <MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding Path="!Home.IsReady" />
+                    <Binding Path="!InitialStatusTimedOut" />
+                  </MultiBinding>
+                </ProgressBar.IsIndeterminate>
+              </ProgressBar>
+              <TextBlock Text="{l:Tr Main_RoutingLoading}" Classes="muted" FontSize="13"
+                         HorizontalAlignment="Center" />
+            </StackPanel>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Margin="16"
+                        MaxWidth="360" IsVisible="{Binding InitialStatusTimedOut}">
+              <TextBlock Text="{l:Tr Main_InitialAgentTimeout}" TextWrapping="Wrap" TextAlignment="Center" />
+              <Button Classes="linkbtn" Content="{l:Tr Main_CopyAgentDetails}" HorizontalAlignment="Center"
+                      Click="OnCopyInitialStatusDetails" />
+            </StackPanel>
+          </Panel>
         </Panel>
 
       </DockPanel>

@@ -817,6 +817,12 @@
   <data name="Main_RoutingLoading" xml:space="preserve">
     <value>Загрузка…</value>
   </data>
+  <data name="Main_InitialAgentTimeout" xml:space="preserve">
+    <value>Не получено состояние от службы AmneziaGeo. Проверьте, запущена ли служба.</value>
+  </data>
+  <data name="Main_CopyAgentDetails" xml:space="preserve">
+    <value>Скопировать подробности</value>
+  </data>
   <data name="Main_ConfirmDeleteButton" xml:space="preserve">
     <value>Удалить</value>
   </data>

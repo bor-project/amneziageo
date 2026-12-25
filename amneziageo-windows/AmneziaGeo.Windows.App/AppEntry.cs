@@ -44,6 +44,8 @@ public static class AppEntry
                 return 0;
         }
 
+        SqliteCompatibility.Initialize();
+
         // "--agent <name>" seeds a launch target; bare "--agent" idles with no target and picks up the persisted selection.
         var agentTarget = args switch
         {

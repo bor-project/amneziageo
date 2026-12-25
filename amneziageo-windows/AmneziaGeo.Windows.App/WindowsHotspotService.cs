@@ -74,6 +74,7 @@ internal sealed class WindowsHotspotService : BackgroundService
     private const int SettleTicks = 3;
 
     private static readonly HotspotOptions Disabled = new();
+    private static readonly bool PlatformSupported = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
     private readonly Lock _refreshLock = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
     private Refresh _pending;
@@ -170,7 +171,7 @@ internal sealed class WindowsHotspotService : BackgroundService
     /// <summary>
     /// What stands in the way; empty while nothing does.
     /// </summary>
-    public string Reason { get; private set; } = HotspotReasons.Ready;
+    public string Reason { get; private set; } = PlatformSupported ? HotspotReasons.Ready : HotspotReasons.NoPlatform;
 
     /// <summary>
     /// Band the access point took.
@@ -190,6 +191,11 @@ internal sealed class WindowsHotspotService : BackgroundService
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!PlatformSupported)
+        {
+            return;
+        }
+
         using var listener = SettingChangeSignal.Listen(ChangeName, RequestSettingsRefresh, _logger);
         _control.NetworkChanged += OnNetworkChanged;
         try

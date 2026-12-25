@@ -341,6 +341,7 @@ public sealed partial class App : Application
             {
                 _window = null;
                 viewModel.Config.SetSubscriptionReadsEnabled(false);
+                viewModel.StopInitialStatusWait();
                 viewModel.WindowShown(false);
                 DemoteSurfaceIfDismissed();
             }
@@ -364,6 +365,7 @@ public sealed partial class App : Application
             viewModel.Apply(snapshot, updateGeneral: false);
         }
 
+        viewModel.StartInitialStatusWait();
         viewModel.ProbeWindowShown(true);
         ForegroundWindow.Raise(window);
         viewModel.General.BeginAutoUpdateChecks();

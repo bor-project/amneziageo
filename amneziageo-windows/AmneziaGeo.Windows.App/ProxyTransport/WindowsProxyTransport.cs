@@ -45,12 +45,13 @@ internal sealed record ProxyTransportStart(
     }
 }
 
-internal sealed record ProxyTransportExit(int Code, string Fault);
+internal sealed record ProxyTransportExit(int? Code, string Fault);
 
 internal static class WindowsProxyTransport
 {
     private static readonly WebSocketProxyTransport WebSocket = new();
-    private static readonly ProcessProxyTransport Process = new();
+    private static readonly HttpProxyTransport Http = new();
+    private static readonly ProcessProxyTransport Quic = new();
 
     internal static Task<TransportProxyProbeResult> ProbeAsync(
         CatalogTransportProxy record,
@@ -66,7 +67,8 @@ internal static class WindowsProxyTransport
     internal static IWindowsProxyTransport? For(string transport) => transport switch
     {
         "websocket" => WebSocket,
-        "http" or "xhttp" or "quic" => Process,
+        "http" or "xhttp" => Http,
+        "quic" => Quic,
         _ => null,
     };
 }

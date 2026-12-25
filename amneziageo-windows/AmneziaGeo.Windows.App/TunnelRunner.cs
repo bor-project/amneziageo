@@ -1477,7 +1477,9 @@ internal sealed partial class TunnelRunner(
             var messageKey = TunnelPaths.ConnectMessageKey(name);
             var reasonKey = TunnelPaths.ConnectReasonKey(name);
             var reason = ProxyFailureReason(failure.Fault);
-            await store.SetSettingAsync(messageKey, $"The transport proxy carrier stopped with exit code {failure.Code}.", ct).ConfigureAwait(false);
+            var message = failure.Code is { } code ? $"The transport proxy carrier stopped with exit code {code}."
+                : "The transport proxy session stopped.";
+            await store.SetSettingAsync(messageKey, message, ct).ConfigureAwait(false);
             var reasonText = reason.ToString();
             await store.SetSettingAsync(reasonKey, reasonText, ct).ConfigureAwait(false);
             var manager = new ServiceManager();

@@ -427,10 +427,11 @@ function Build-Variant {
     dotnet publish $trayProj -c $Configuration -r $rid -p:Version=$version $iconProps -o $stage
     if ($LASTEXITCODE -ne 0) { throw "Tray publish failed ($LASTEXITCODE)" }
 
-    # The console client, into the same stage: it talks to the agent over the pipe and ships beside it.
-    Write-Host "== publish console (AmneziaGeo.Windows.Cli, $rid) =="
-    dotnet publish $cliProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version -o $stage
-    if ($LASTEXITCODE -ne 0) { throw "Console publish failed ($LASTEXITCODE)" }
+    if ($releaseChannel -eq 'test') {
+        Write-Host "== publish console (AmneziaGeo.Windows.Cli, $rid) =="
+        dotnet publish $cliProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version -o $stage
+        if ($LASTEXITCODE -ne 0) { throw "Console publish failed ($LASTEXITCODE)" }
+    }
 
     # Sign our libraries/exes in the stage BEFORE the MSI packs them, so the installed files are signed.
     Invoke-SignLibraries $stage

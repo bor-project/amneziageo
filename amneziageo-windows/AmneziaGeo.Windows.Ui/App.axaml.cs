@@ -364,6 +364,7 @@ public sealed partial class App : Application
             viewModel.Apply(snapshot, updateGeneral: false);
         }
 
+        viewModel.ProbeWindowShown(true);
         ForegroundWindow.Raise(window);
         viewModel.General.BeginAutoUpdateChecks();
     }

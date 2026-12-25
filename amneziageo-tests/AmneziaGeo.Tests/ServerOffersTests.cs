@@ -730,6 +730,38 @@ public sealed class ServerOffersTests : IAsyncLifetime
         Assert.Null(off);
     }
 
+    [Fact]
+    public async Task AChangedUploadAuthorityNotifiesTheProbeScreen()
+    {
+        var expires = DateTimeOffset.UtcNow.AddMinutes(5);
+        var first = Offer(8446, expires);
+        var firstPayload = first.ToPayload();
+        var nextPayload = firstPayload.Replace("vpn.example:8446/api/speed/", "vpn.example:9443/api/speed/", StringComparison.Ordinal);
+        var next = ServerOffer.Parse(nextPayload);
+        var renewedPayload = nextPayload.Replace("ticket=t", "ticket=new", StringComparison.Ordinal);
+        var renewed = ServerOffer.Parse(renewedPayload);
+        var replies = new Queue<ServerOffer>([first, next, renewed]);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(new HelloReply(replies.Dequeue(), true)));
+        var events = new List<string>();
+        Task Changed(string config)
+        {
+            events.Add(config);
+            return Task.CompletedTask;
+        }
+
+        Assert.True(first.Settles(next));
+        await offers.AskEachAsync([("office", Text)], Changed, CancellationToken.None).ConfigureAwait(false);
+        events.Clear();
+        await offers.AskEachAsync([("office", Text)], Changed, CancellationToken.None).ConfigureAwait(false);
+        Assert.Equal(["office"], events);
+        var held = await offers.OfferAsync("office", Text, CancellationToken.None).ConfigureAwait(false);
+        Assert.Equal("vpn.example:9443", ProbeOffer.ReadUploadAuthority(held));
+
+        events.Clear();
+        await offers.AskEachAsync([("office", Text)], Changed, CancellationToken.None).ConfigureAwait(false);
+        Assert.Empty(events);
+    }
+
     private static ServerOffer Fronted(int port, string path)
     {
         var websocket = port > 0

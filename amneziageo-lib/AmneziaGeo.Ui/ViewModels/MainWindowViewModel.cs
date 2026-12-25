@@ -49,6 +49,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(ShowReconnectBar))]
     private string _nav = "home";
 
+    private bool _probeWindowShown = true;
+
     /// <summary>
     /// Current window width, fed from the view; drives the compact / wide layout switch.
     /// </summary>
@@ -423,7 +425,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Routing.AbandonCreate();
         Routing.LeaveSection();
         Proxies.LeaveSection();
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     // Back arrow: сначала шаг внутри открытого раздела, затем в компакте к списку разделов, иначе домой.
@@ -439,7 +441,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         if (IsSettings && IsSettingsSources)
         {
             SettingsSection = "routing";
-            RefreshLogsActive();
+            RefreshSettingsActivity();
             return;
         }
 
@@ -447,7 +449,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         if (IsSettings && IsSettingsProbe)
         {
             SettingsSection = "logs";
-            RefreshLogsActive();
+            RefreshSettingsActivity();
             return;
         }
 
@@ -455,14 +457,14 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         if (IsSettings && IsSettingsLegal)
         {
             SettingsSection = "general";
-            RefreshLogsActive();
+            RefreshSettingsActivity();
             return;
         }
 
         if (IsCompact && SettingsDetailOpen)
         {
             SettingsDetailOpen = false;
-            RefreshLogsActive();
+            RefreshSettingsActivity();
             return;
         }
 
@@ -535,7 +537,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         SettingsDetailOpen = true;
         Nav = "settings";
         SelectSectionDefault(SettingsSection);
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -557,7 +559,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Nav = "settings";
         SettingsSection = "sources";
         SettingsDetailOpen = true;
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -569,7 +571,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         SettingsSection = "routing";
         SettingsDetailOpen = true;
         Routing.EnterSection();
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -589,8 +591,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Nav = "settings";
         SettingsSection = "probe";
         SettingsDetailOpen = true;
-        Probe.EnterSection();
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -602,7 +603,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Nav = "settings";
         SettingsSection = "legal";
         SettingsDetailOpen = true;
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     // Закрывает оболочку. Туннель не трогаем: он живёт своим сервисом и переживает закрытие интерфейса.
@@ -648,7 +649,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         SettingsSection = "config";
         SettingsDetailOpen = true;
         Config.EnterSection();
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -661,7 +662,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         SettingsSection = "config";
         SettingsDetailOpen = true;
         Config.EnterImportSection();
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -698,7 +699,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         SettingsSection = "config";
         SettingsDetailOpen = true;
         Config.ImportFromOutside(text);
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     // Сбрасывает несохранённое всех разделов и открывает пришедший текст.
@@ -812,7 +813,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         // Re-entering settings lands on the persisted section without a section-change event, so seed its
         // selection here too.
         SelectSectionDefault(SettingsSection);
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     [RelayCommand]
@@ -916,7 +917,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             if (!SectionSteppedBack() && IsCompact)
             {
                 SettingsDetailOpen = false;
-                RefreshLogsActive();
+                RefreshSettingsActivity();
             }
 
             return;
@@ -926,7 +927,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         // Compact mode drills into the section detail; wide mode ignores this and swaps content in place.
         SettingsDetailOpen = true;
         // Reselecting the already-selected section fires no section-change event, so activate here too.
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     /// <summary>
@@ -934,6 +935,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     public void WindowShown(bool shown)
     {
+        ProbeWindowShown(shown);
         Home.Seen(shown);
         Home.WatchNetwork(shown);
         Diagnostics.Logs.Rest(!shown);
@@ -966,9 +968,21 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     // shown: its section is selected in settings, and in compact mode only once drilled into the detail (the
     // rail hides the content). Recompute after every entry that lands there, including those with no
     // section-change event: a restored section on open, or reselecting the already-selected section.
-    private void RefreshLogsActive()
+    private void RefreshSettingsActivity()
     {
         Diagnostics.SetActive(Nav == "settings" && SettingsSection == "logs" && (!IsCompact || SettingsDetailOpen));
+        RefreshProbeActive();
+    }
+
+    private void RefreshProbeActive()
+    {
+        Probe.SetActive(_probeWindowShown && ShowContent && SettingsSection == "probe");
+    }
+
+    internal void ProbeWindowShown(bool shown)
+    {
+        _probeWindowShown = shown;
+        RefreshProbeActive();
     }
 
     // Opening settings re-reads the source state: the agent keeps it in the store, not on its heap.
@@ -979,11 +993,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             _ = _connection.SendCommandAsync(new IpcCommand(IpcContract.OpRefreshSources, []));
         }
 
-        // Settings reopen on the section they were left on, which fires no section change of its own.
-        if (value == "settings" && SettingsSection == "probe")
-        {
-            Probe.EnterSection();
-        }
+        RefreshProbeActive();
     }
 
     // Persist the selected settings section (#51) whenever it changes.
@@ -1025,14 +1035,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             Proxies.LeaveSection();
         }
 
-        // Entering the probe section asks where the speed is measured; the answer lands after the screen is up.
-        if (value == "probe")
-        {
-            Probe.EnterSection();
-        }
-
         // Opening the log section loads the on-disk files at once, rather than waiting for the next heartbeat.
-        RefreshLogsActive();
+        RefreshSettingsActivity();
 
         // Nothing open in the section being entered: fall back to the first available list / config.
         SelectSectionDefault(value);
@@ -1098,7 +1102,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         General.IsCompact = compact;
 
         // A width flip can reveal or hide the logs content (compact rail vs wide content), so re-evaluate.
-        RefreshLogsActive();
+        RefreshSettingsActivity();
     }
 
     private void OnConnected()
@@ -1116,11 +1120,12 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         if (connected)
         {
             Home.SetConnected();
-            RefreshLogsActive();
+            RefreshSettingsActivity();
             return;
         }
 
         Home.Reset();
+        Probe.Reset();
         Config.Reset();
         Routing.Reset();
         Proxies.Reset();
@@ -1154,6 +1159,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         }
 
         Diagnostics.Apply(snapshot);
+        Probe.Apply(snapshot);
         OfferConfigurationUpdates(snapshot.Configs);
     }
 }

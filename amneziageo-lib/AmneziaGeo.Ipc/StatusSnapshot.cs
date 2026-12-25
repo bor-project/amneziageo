@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AmneziaGeo.Ipc.Fleet;
 
 namespace AmneziaGeo.Ipc;
@@ -252,4 +253,5 @@ public sealed record StatusSnapshot(
     string? RetryPathTarget = null,
     ProtectionIssue ProtectionIssue = ProtectionIssue.None,
     string? ProtectionProduct = null,
-    string? ProtectionTarget = null);
+    string? ProtectionTarget = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProbeOffer? ProbeOffer = null);

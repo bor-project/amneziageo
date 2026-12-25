@@ -234,7 +234,8 @@ public sealed class ServerOffers
                 {
                     var before = await OfferAsync(target.Config, target.Text, deadline.Token).ConfigureAwait(false);
                     var (after, bound) = await AskBindingAsync(target.Config, target.Text, true, deadline.Token, manual: true, received: Received).ConfigureAwait(false);
-                    if (changed is not null && (bound || !before.Settles(after)))
+                    if (changed is not null && (bound || !before.Settles(after)
+                        || ProbeOffer.ReadUploadAuthority(before) != ProbeOffer.ReadUploadAuthority(after)))
                     {
                         await changed(target.Config).ConfigureAwait(false);
                     }
@@ -828,7 +829,8 @@ public sealed class ServerOffers
             var revision = after.Subscription()?.ConfigurationRevision;
             var configChanged = revision is { Length: > 0 }
                 && !string.Equals(before.Subscription()?.ConfigurationRevision, revision, StringComparison.Ordinal);
-            if (changed is not null && (bound || !before.Settles(after) || routingChanged || configChanged))
+            if (changed is not null && (bound || !before.Settles(after) || routingChanged || configChanged
+                || ProbeOffer.ReadUploadAuthority(before) != ProbeOffer.ReadUploadAuthority(after)))
             {
                 await changed(config).ConfigureAwait(false);
             }

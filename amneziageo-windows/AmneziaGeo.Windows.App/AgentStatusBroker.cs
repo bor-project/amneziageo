@@ -4254,7 +4254,12 @@ internal class AgentStatusBroker(
             TransportProxies: transportProxies,
             TestUpdateAvailable: settings.TestUpdateAvailable,
             TestUpdateUrl: settings.TestUpdateAvailable ? settings.TestUpdateUrl : string.Empty);
-        return Describe(snapshot, scope, states, settings);
+        var described = Describe(snapshot, scope, states, settings);
+        var probeTarget = described.MultiServer ? described.SelectedTarget : running ? boundTarget : selectedTarget;
+        var probeConfig = probeTarget ?? string.Empty;
+        var probeOffer = offered.Find(entry => entry.Config == probeConfig).Offer ?? ServerOffer.None;
+        var probe = ProbeOffer.From(probeConfig, probeOffer);
+        return described with { ProbeOffer = probe };
     }
 
     /// <summary>

@@ -16,8 +16,16 @@ public sealed class PipeAgentLink : IAgentLink, IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public PipeAgentLink(TimeSpan commandTimeout, CancellationToken ct)
+    public PipeAgentLink(TimeSpan commandTimeout, CancellationToken ct) : this(commandTimeout, ct, preferLogEvents: false)
     {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public PipeAgentLink(TimeSpan commandTimeout, CancellationToken ct, bool preferLogEvents)
+    {
+        PreferLogEvents = preferLogEvents;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _client = new StatusPipeClient { CommandTimeout = commandTimeout };
         _client.SnapshotReceived += Accept;
@@ -55,6 +63,24 @@ public sealed class PipeAgentLink : IAgentLink, IDisposable
         _client.SnapshotReceived -= Accept;
         _cts.Cancel();
         _cts.Dispose();
+    }
+
+    internal bool PreferLogEvents { get; }
+
+    internal int ConnectionId => _client.ConnectionId;
+
+    internal event Action? LogActivity
+    {
+        add
+        {
+            _client.Connected += value;
+            _client.LogChanged += value;
+        }
+        remove
+        {
+            _client.Connected -= value;
+            _client.LogChanged -= value;
+        }
     }
 
     private void Accept(StatusSnapshot snapshot)

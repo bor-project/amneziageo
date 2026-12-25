@@ -210,6 +210,7 @@ public static class CliRunner
             logs and diagnostics
               log tail [--table ageo|dns|routes|checks] [--limit <n>] [--level <token>] [--search <text>]
               log follow [--table ...] [--level ...] [--search ...] [--interval <sec>]
+                --interval sets the polling delay when log events are unavailable
               log clear [--table ageo|dns|routes|checks]
               log export [--table ageo|dns|routes|checks] [--out <path>]
               log say <text>                    mark the agent log from a test script

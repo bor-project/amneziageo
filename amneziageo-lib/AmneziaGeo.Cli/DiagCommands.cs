@@ -200,23 +200,23 @@ internal static class DiagCommands
     private static async Task<int> TailAsync(IAgentLink agent, ICliHost host, string table, Flags flags)
     {
         var page = await ReadAsync(agent, table, flags).ConfigureAwait(false);
-        if (page.Ack is { Ok: false })
+        if (!page.Ack.Ok)
         {
             return Reply.Report(page.Ack);
         }
 
         if (Output.Json)
         {
-            Output.Line(page.Ack!.Message);
+            Output.Line(page.Ack.Message);
             return Exit.Ok;
         }
 
-        foreach (var line in page.Lines.Reverse())
+        foreach (var line in page.Log.Lines.Reverse())
         {
             Output.Line(line);
         }
 
-        if (page.Lines.Count == 0)
+        if (page.Log.Lines.Count == 0)
         {
             Output.Info($"the {table} log is empty; raise the level with '{host.ExeName} settings set log-level info'");
         }
@@ -224,43 +224,176 @@ internal static class DiagCommands
         return Exit.Ok;
     }
 
-    private static async Task<int> FollowAsync(IAgentLink agent, string table, Flags flags, CancellationToken ct)
+    private static async Task<int> FollowAsync(
+        IAgentLink agent,
+        string table,
+        Flags flags,
+        CancellationToken ct)
     {
         var interval = int.TryParse(flags.Value("interval"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
             ? Math.Clamp(parsed, 1, 60)
             : 2;
-
+        var delay = TimeSpan.FromSeconds(interval);
+        var eventPipe = agent as PipeAgentLink;
+        var configuredLimit = flags.Value("limit") ?? "200";
+        var pageSize = int.TryParse(configuredLimit, out var limit) ? Math.Clamp(limit, 1, 2000) : 400;
         var newest = default(string);
+        var newestId = default(long?);
+
         try
         {
+            if (eventPipe is { PreferLogEvents: true })
+            {
+                var result = await FollowEventsAsync(eventPipe, table, () => ReadAndWriteAsync(followEvents: true), ct).ConfigureAwait(false);
+                if (result is { } exit)
+                {
+                    return exit;
+                }
+            }
+
             while (!ct.IsCancellationRequested)
             {
-                var page = await ReadAsync(agent, table, flags).ConfigureAwait(false);
-                if (page.Ack is { Ok: false })
+                var ack = await ReadAndWriteAsync(followEvents: false).ConfigureAwait(false);
+                if (!ack.Ok)
                 {
-                    return Reply.Report(page.Ack);
+                    return Reply.Report(ack);
                 }
 
-                var fresh = newest is null ? page.Lines : Above(page.Lines, newest);
-                foreach (var line in fresh.Reverse())
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+
+        return Exit.Ok;
+
+        async Task<IpcAck> ReadAndWriteAsync(bool followEvents)
+        {
+            var anchor = followEvents ? newestId : null;
+            var (ack, log) = await ReadAsync(agent, table, flags, anchor: anchor).ConfigureAwait(false);
+            if (!ack.Ok)
+            {
+                return ack;
+            }
+
+            var latestLines = log.Lines;
+            if (followEvents && log.Ids is { } ids)
+            {
+                var upper = ids.Count > 0 ? ids[0] : newestId.GetValueOrDefault();
+                var lower = newestId.GetValueOrDefault();
+                var reset = upper < lower;
+                if (reset)
+                {
+                    lower = 0;
+                }
+
+                var lines = new List<string>();
+                while (log.Ids is { Count: > 0 } pageIds)
+                {
+                    for (var index = 0; index < pageIds.Count && pageIds[index] > lower; index++)
+                    {
+                        lines.Add(log.Lines[index]);
+                    }
+
+                    var oldest = pageIds[^1];
+                    if (newestId is null || reset || !log.HasOlder || oldest - lower <= 1
+                        || (log.IsDelta && pageIds.Count < pageSize))
+                    {
+                        break;
+                    }
+
+                    (ack, log) = await ReadAsync(agent, table, flags, oldest).ConfigureAwait(false);
+                    if (!ack.Ok)
+                    {
+                        return ack;
+                    }
+                }
+
+                lines.Reverse();
+                foreach (var line in lines)
                 {
                     Output.Line(line);
                 }
 
-                if (page.Lines.Count > 0)
+                newestId = upper;
+            }
+            else
+            {
+                var fresh = newest is null ? log.Lines : Above(log.Lines, newest);
+                foreach (var line in fresh.Reverse())
                 {
-                    newest = page.Lines[0];
+                    Output.Line(line);
+                }
+            }
+
+            if (latestLines.Count > 0)
+            {
+                newest = latestLines[0];
+            }
+
+            return ack;
+        }
+    }
+
+    private static async Task<int?> FollowEventsAsync(
+        PipeAgentLink pipe,
+        string table,
+        Func<Task<IpcAck>> read,
+        CancellationToken ct)
+    {
+        var changes = System.Threading.Channels.Channel.CreateBounded<byte>(1);
+        void Wake() => changes.Writer.TryWrite(0);
+
+        pipe.LogActivity += Wake;
+        Wake();
+        var watched = 0;
+        try
+        {
+            while (await changes.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+            {
+                changes.Reader.TryRead(out _);
+                var connection = pipe.ConnectionId;
+                if (connection == 0)
+                {
+                    continue;
                 }
 
-                await Task.Delay(TimeSpan.FromSeconds(interval), ct).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
+                if (watched != connection)
+                {
+                    var watch = await pipe.SendAsync(IpcContract.OpWatchLog, table).ConfigureAwait(false);
+                    if (PipeDropped(pipe, connection, watch))
+                    {
+                        continue;
+                    }
 
-        return Exit.Ok;
+                    if (!watch.Ok)
+                    {
+                        return null;
+                    }
+
+                    watched = connection;
+                }
+
+                var ack = await read().ConfigureAwait(false);
+                if (!ack.Ok && !PipeDropped(pipe, connection, ack))
+                {
+                    return Reply.Report(ack);
+                }
+            }
+
+            return Exit.Ok;
+        }
+        finally
+        {
+            pipe.LogActivity -= Wake;
+        }
     }
+
+    private static bool PipeDropped(PipeAgentLink pipe, int connection, IpcAck ack) =>
+        pipe.ConnectionId != connection || (!ack.Ok && (ack.Message is "disconnected" or "not connected to agent"
+            || ack.Message.StartsWith("send failed: ", StringComparison.Ordinal)));
 
     private static async Task<int> ExportAsync(IAgentLink agent, string table, Flags flags)
     {
@@ -387,23 +520,27 @@ internal static class DiagCommands
             : new("auto reconnect", false, "off: a dropped tunnel stays down");
     }
 
-    private static async Task<(IpcAck? Ack, IReadOnlyList<string> Lines)> ReadAsync(IAgentLink agent, string table, Flags flags)
+    private static async Task<(IpcAck Ack, LogPage Log)> ReadAsync(
+        IAgentLink agent,
+        string table,
+        Flags flags,
+        long beforeId = 0,
+        long? anchor = null)
     {
-        var ack = await agent.SendAsync(
-            IpcContract.OpReadLog,
-            table,
-            flags.Value("limit") ?? "200",
-            "0",
-            flags.Value("level") ?? string.Empty,
-            flags.Value("search") ?? string.Empty).ConfigureAwait(false);
-
-        if (!ack.Ok)
+        var limit = flags.Value("limit") ?? "200";
+        var cursor = beforeId.ToString(CultureInfo.InvariantCulture);
+        var level = flags.Value("level") ?? string.Empty;
+        var search = flags.Value("search") ?? string.Empty;
+        var args = new[] { table, limit, cursor, level, search };
+        if (anchor is > 0)
         {
-            return (ack, []);
+            var id = anchor.Value.ToString(CultureInfo.InvariantCulture);
+            args = [.. args, id, id];
         }
 
-        var page = JsonSerializer.Deserialize<LogPage>(ack.Message, IpcJson.Options);
-        return (ack, page?.Lines ?? []);
+        var ack = await agent.SendAsync(IpcContract.OpReadLog, args).ConfigureAwait(false);
+        var page = ack.Ok ? JsonSerializer.Deserialize<LogPage>(ack.Message, IpcJson.Options) : null;
+        return (ack, page ?? LogPage.Empty);
     }
 
     // Lines arrive newest first; everything before the previous newest is new.
@@ -416,6 +553,9 @@ internal static class DiagCommands
     /// <summary>
     /// One page of a log table.
     /// </summary>
-    private sealed record LogPage(IReadOnlyList<string> Lines, long FirstId, bool HasOlder, int MatchCount);
+    private sealed record LogPage(IReadOnlyList<string> Lines, IReadOnlyList<long>? Ids, bool HasOlder, bool IsDelta)
+    {
+        internal static readonly LogPage Empty = new([], null, false, false);
+    }
 
 }

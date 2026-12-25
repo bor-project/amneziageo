@@ -21,6 +21,7 @@ public sealed class StatusPipeClient
     private readonly Lock _retrySignal = new();
     private StatusPipeRetryDelay _retryDelay;
     private volatile StreamWriter? _writer;
+    private int _connectionId;
 
     /// <summary>
     /// ctor
@@ -61,6 +62,11 @@ public sealed class StatusPipeClient
     /// Raised when the journal changes.
     /// </summary>
     public event Action? LogChanged;
+
+    /// <summary>
+    /// Identifies the current pipe connection, or zero when disconnected.
+    /// </summary>
+    public int ConnectionId => _writer is null ? 0 : Volatile.Read(ref _connectionId);
 
     /// <summary>
     /// Whether the client is currently connected to the agent.
@@ -214,6 +220,7 @@ public sealed class StatusPipeClient
             using (var writer = new StreamWriter(pipe, encoding, 1024, leaveOpen: true) { AutoFlush = true })
             using (var reader = new StreamReader(pipe, encoding, false, 1024, leaveOpen: true))
             {
+                Interlocked.Increment(ref _connectionId);
                 _writer = writer;
                 _retryNow?.Wait(0);
 

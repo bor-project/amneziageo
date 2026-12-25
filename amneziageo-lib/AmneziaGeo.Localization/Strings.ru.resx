@@ -3163,6 +3163,7 @@
   <data name="Proxies_NotLocal" xml:space="preserve"><value>Изменять можно только локальные прокси.</value></data>
   <data name="Proxies_LegacyTarget" xml:space="preserve"><value>Этот прокси привязан к другому назначению VPN.</value></data>
   <data name="Proxies_Busy" xml:space="preserve"><value>Каталог прокси занят. Повторите сохранение.</value></data>
+  <data name="Proxies_PlatformUnsupported" xml:space="preserve"><value>Это устройство не поддерживает этот протокол прокси.</value></data>
   <data name="Proxies_Unsupported" xml:space="preserve"><value>Этот прокси не поддерживает проверку доступности.</value></data>
   <data name="Proxies_IdentityFault" xml:space="preserve"><value>Не удалось подтвердить источник прокси.</value></data>
   <data name="Proxies_AuthFault" xml:space="preserve"><value>Прокси отклонил авторизацию.</value></data>

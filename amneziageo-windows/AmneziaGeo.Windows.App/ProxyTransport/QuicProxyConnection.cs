@@ -28,6 +28,11 @@ internal sealed class QuicProxyConnection : IAsyncDisposable
             throw new TransportProxyFault("bad-proxy");
         }
 
+        if (!QuicProxyRuntime.IsAvailable)
+        {
+            throw new TransportProxyFault("proxy-platform-unsupported");
+        }
+
         var tls = ProxyTls.Options(proxy.Tls.ServerName, proxy.Tls.Pin);
         tls.EnabledSslProtocols = SslProtocols.Tls13;
         tls.ApplicationProtocols = [new SslApplicationProtocol("h3")];

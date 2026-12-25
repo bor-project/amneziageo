@@ -116,7 +116,7 @@ public sealed class XHttpRuntimeFactAttribute : FactAttribute
     {
         if (!File.Exists(XHttpProcess.ExecutablePath))
         {
-            Skip = "needs the HTTP GET runtime from build-http-get.ps1";
+            Skip = "needs the standalone HTTP GET runtime";
         }
     }
 }

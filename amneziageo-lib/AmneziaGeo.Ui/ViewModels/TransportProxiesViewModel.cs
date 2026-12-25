@@ -72,9 +72,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     public bool HasUnsavedChanges => Editor?.IsDirty == true;
     public string UnsavedName => Editor?.Name ?? string.Empty;
     public bool ShowSaveBar => IsActiveSection && Editor?.Editable == true;
-    public bool CanSave => Editor is { Editable: true, IsVerified: true } && !IsSaving;
+    public bool CanSave => Editor is { Editable: true, IsVerified: true, CanUseTransport: true } && !IsSaving;
     public bool CanDelete => Editor is { Editable: true, IsNew: false };
-    public bool CanProbe => Editor is not null && ConfigurationName.Length > 0 && !IsProbing && !IsRefreshing && !IsCheckingAll;
+    public bool CanProbe => Editor is { CanUseTransport: true } && ConfigurationName.Length > 0 && !IsProbing && !IsRefreshing && !IsCheckingAll;
     public bool IsEmpty => IsCatalogue && !IsCatalogueLoading && !IsCheckingAll && CatalogueError.Length == 0 && Items.Count == 0;
     public int CatalogColumns => IsCompact ? 1 : 2;
 
@@ -168,7 +168,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private void OnDirtyChanged(object? sender, EventArgs e) => RefreshEditBar();
     private void OnEditorPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(TransportProxyEditorViewModel.IsVerified))
+        if (e.PropertyName is nameof(TransportProxyEditorViewModel.IsVerified) or nameof(TransportProxyEditorViewModel.CanUseTransport))
         {
             RefreshEditBar();
         }
@@ -326,9 +326,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             _unavailableProxies = summaries.Where(one => one.Reference != used?.Reference && context.AllowsProxy(one)
                 && _scopedProbes.TryGetValue(one.Reference, out var probe) && !TransportProxyWords.Verified(probe.Result)).ToArray();
             var selected = context.SelectedProxyReferences.ToHashSet();
-            summaries = summaries.Where(one => one.Reference == used?.Reference || selected.Contains(one.Reference) || IsVerifiedFor(one, context))
+            summaries = summaries.Where(one => one.Reference == used?.Reference || selected.Contains(one.Reference)
+                    || one.Transport == "quic" && one.Fault == "proxy-platform-unsupported" || IsVerifiedFor(one, context))
                 .Select(one => one.Reference == used?.Reference ? DescribeUsedProxy(one, context)
-                    : selected.Contains(one.Reference) && !IsVerifiedFor(one, context) ? one with { Fault = string.Empty } : one).ToArray();
+                    : selected.Contains(one.Reference) && one.Fault != "proxy-platform-unsupported" && !IsVerifiedFor(one, context)
+                        ? one with { Fault = string.Empty } : one).ToArray();
             var presentReferences = summaries.Select(one => one.Reference).ToHashSet();
             summaries = [.. summaries, .. selected.Except(presentReferences).Select(one =>
                 MissingProxy(one, one == used?.Reference ? context.RunningProxy?.Front : null))];
@@ -447,9 +449,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         _prefs.Save();
     }
 
-    private TransportProxySummary WithScopedProbe(TransportProxySummary summary) => _scopedProbes.TryGetValue(summary.Reference, out var probe)
-        ? summary with { Availability = probe.Result.Availability, Fault = probe.Result.Fault, Checked = probe.Result.Checked, Diagnostic = probe.Result.Diagnostic }
-        : summary;
+    private TransportProxySummary WithScopedProbe(TransportProxySummary summary)
+    {
+        if (!summary.Missing && summary.Transport == "quic" && _connection is IQuicCapabilitySource { QuicSupported: false })
+        {
+            return summary with { Availability = TransportProxyAvailability.Unavailable, Fault = "proxy-platform-unsupported", Checked = null, Diagnostic = null };
+        }
+
+        return _scopedProbes.TryGetValue(summary.Reference, out var probe)
+            ? summary with { Availability = probe.Result.Availability, Fault = probe.Result.Fault, Checked = probe.Result.Checked, Diagnostic = probe.Result.Diagnostic }
+            : summary;
+    }
 
     private void KeepScopedProbe(TransportProxySummary summary, TransportProxyProbeResult result, int generation, string target)
     {
@@ -644,6 +654,17 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         CatalogueError = string.Empty;
         try
         {
+            if (_connection is IQuicCapabilitySource { QuicSupported: null } capabilities)
+            {
+                await capabilities.CheckQuicSupportAsync();
+            }
+
+            if (generation != _loadGeneration)
+            {
+                return;
+            }
+
+            Editor?.RefreshQuicSupport();
             var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpListTransportProxies, []));
             if (generation != _loadGeneration)
             {

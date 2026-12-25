@@ -12,9 +12,7 @@ internal static class QuicProxyRuntime
     private const byte DatagramReceiveFlag = 1 << 3;
     private static readonly Lazy<bool> Available = new(Initialize);
 
-    internal static bool IsAvailable => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)
-        && RuntimeInformation.ProcessArchitecture == Architecture.X64
-        && Available.Value;
+    internal static bool IsAvailable => Available.Value;
 
     private static unsafe bool Initialize()
     {

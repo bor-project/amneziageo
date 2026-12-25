@@ -200,18 +200,17 @@ internal sealed class WindowsProtection
 
     internal static string Executable(ProtectedComponent component)
     {
-        if (component is ProtectedComponent.Tunnel or ProtectedComponent.WebSocket)
+        if (component is ProtectedComponent.Tunnel or ProtectedComponent.WebSocket or ProtectedComponent.HttpProxy)
         {
             return ServiceManager.ServiceHost();
         }
 
-        var file = component switch
+        if (component != ProtectedComponent.Gateway)
         {
-            ProtectedComponent.Gateway => "gateway.exe",
-            ProtectedComponent.HttpProxy => "http-get-proxy.exe",
-            _ => throw new ArgumentOutOfRangeException(nameof(component))
-        };
-        return Path.Combine(AppContext.BaseDirectory, file);
+            throw new ArgumentOutOfRangeException(nameof(component));
+        }
+
+        return Path.Combine(AppContext.BaseDirectory, "gateway.exe");
     }
 
     internal static ProtectionIssue Operation(ProtectionSignal signal)

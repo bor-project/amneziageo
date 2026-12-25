@@ -93,6 +93,14 @@ internal sealed partial class TransportProxiesView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
+    private async void OnTransportChoiceOpened(object? sender, EventArgs e)
+    {
+        if (sender is Control { DataContext: TransportProxyEditorViewModel editor })
+        {
+            await editor.CheckQuicSupportAsync();
+        }
+    }
+
     private void OnBodyKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Handled || e.Key != Key.Up || TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is not Visual focused

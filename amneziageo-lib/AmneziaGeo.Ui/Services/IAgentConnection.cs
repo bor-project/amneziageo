@@ -29,6 +29,13 @@ internal interface IAgentConnection : IDisposable
     }
 }
 
+internal interface IQuicCapabilitySource
+{
+    bool? QuicSupported { get; }
+
+    Task<bool?> CheckQuicSupportAsync();
+}
+
 internal interface ILinkSampleSource
 {
     event Action<LinkUpdate>? LinkSampleReceived;

@@ -53,6 +53,7 @@ public static class IpcContract
     /// Lists the common transport proxy catalog.
     /// </summary>
     public const string OpListTransportProxies = "list-transport-proxies";
+    public const string OpCheckQuicSupport = "check-quic-support";
 
     /// <summary>
     /// Reads a local transport proxy definition.

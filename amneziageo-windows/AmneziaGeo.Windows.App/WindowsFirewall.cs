@@ -715,12 +715,6 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         {
             CreateSublayer(engine);
             PermitApp(engine);
-            var path = XHttpProcess.ExecutablePath;
-            if (File.Exists(path))
-            {
-                PermitExe(engine, path, "Permit VPN transport");
-            }
-
             PermitLoopback(engine);
             PermitDhcpV4(engine);
             PermitNeighborDiscovery(engine);

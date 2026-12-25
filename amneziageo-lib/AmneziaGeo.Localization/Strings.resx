@@ -3163,6 +3163,7 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Proxies_NotLocal" xml:space="preserve"><value>Only local proxies can be edited.</value></data>
   <data name="Proxies_LegacyTarget" xml:space="preserve"><value>This proxy belongs to another VPN destination.</value></data>
   <data name="Proxies_Busy" xml:space="preserve"><value>The proxy catalog is busy. Try saving again.</value></data>
+  <data name="Proxies_PlatformUnsupported" xml:space="preserve"><value>This device does not support this proxy protocol.</value></data>
   <data name="Proxies_Unsupported" xml:space="preserve"><value>Availability checks are not supported by this proxy.</value></data>
   <data name="Proxies_IdentityFault" xml:space="preserve"><value>The proxy source identity could not be verified.</value></data>
   <data name="Proxies_AuthFault" xml:space="preserve"><value>The proxy rejected authorization.</value></data>

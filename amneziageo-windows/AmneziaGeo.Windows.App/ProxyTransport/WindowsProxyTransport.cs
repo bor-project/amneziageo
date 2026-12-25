@@ -52,7 +52,6 @@ internal static class WindowsProxyTransport
     private static readonly WebSocketProxyTransport WebSocket = new();
     private static readonly HttpProxyTransport Http = new();
     private static readonly QuicProxyTransport Quic = new();
-    private static readonly ProcessProxyTransport QuicFallback = new();
 
     internal static Task<TransportProxyProbeResult> ProbeAsync(
         CatalogTransportProxy record,
@@ -69,7 +68,7 @@ internal static class WindowsProxyTransport
     {
         "websocket" => WebSocket,
         "http" or "xhttp" => Http,
-        "quic" => QuicProxyRuntime.IsAvailable ? Quic : QuicFallback,
+        "quic" => Quic,
         _ => null,
     };
 }

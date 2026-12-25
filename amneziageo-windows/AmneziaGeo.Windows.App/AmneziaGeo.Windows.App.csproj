@@ -5,7 +5,6 @@
 
   <!-- gateway.exe: arch mapping + not-built guard. -->
   <Import Project="..\Gateway.targets" />
-  <Import Project="..\XHttp.targets" />
 
   <ItemGroup>
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Decl\AmneziaGeo.Decl.csproj" />
@@ -138,8 +137,12 @@
   </PropertyGroup>
 
   <Target Name="StageOpenSslMsQuic" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_OpenSslMsQuic>$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/build/native/bin/$(TunnelArch)/msquic.dll</_OpenSslMsQuic>
+    </PropertyGroup>
     <ItemGroup>
-      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/build/native/bin/$(TunnelArch)/msquic.dll" Link="native/quic/msquic.dll" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(_OpenSslMsQuic)" Link="msquic.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+      <None Include="$(_OpenSslMsQuic)" Link="native/quic/msquic.dll" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
       <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/LICENSE" Link="licenses/msquic/LICENSE" CopyToPublishDirectory="PreserveNewest" />
       <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/THIRD-PARTY-NOTICES" Link="licenses/msquic/THIRD-PARTY-NOTICES" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>

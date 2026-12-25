@@ -416,6 +416,13 @@ internal partial class AgentStatusBroker(
         return new IpcAck(true, string.Empty);
     }
 
+    private static Task<IpcAck> CheckQuicSupportAsync(CancellationToken ct) =>
+        Task.Run(() =>
+        {
+            var supported = QuicProxyRuntime.IsAvailable;
+            return new IpcAck(true, supported ? "true" : "false");
+        }, ct);
+
     private async Task<IpcAck> ExecuteCommandAsync(IpcCommand command, CancellationToken ct)
     {
         try
@@ -438,6 +445,7 @@ internal partial class AgentStatusBroker(
             {
                 IpcContract.OpAddConfig => await AskServersAsync(await AddConfigAsync(command.Args, ct), ct),
                 IpcContract.OpServerOffer => await ServerOfferAsync(ct),
+                IpcContract.OpCheckQuicSupport when command.Args.Count == 0 => await CheckQuicSupportAsync(ct).ConfigureAwait(false),
                 IpcContract.OpAskServers => await RefreshProxyCatalogAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpSetGeo => await SetGeoAsync(command.Args, ct),
                 IpcContract.OpSetWebSocket => await SetWebSocketAsync(command.Args, ct),

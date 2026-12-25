@@ -195,8 +195,8 @@ public sealed class TransportProxyUiTests
         editor.PropertyChanged += (_, change) => notices.Add(change.PropertyName);
         editor.ApplySummary(summary with { Transport = "xhttp" });
         Assert.False(editor.Editable);
-        Assert.Equal("XHTTP", editor.Transports[editor.TransportIndex]);
-        Assert.Contains(nameof(editor.Transports), notices);
+        Assert.True(editor.ShowLegacyTransport);
+        Assert.Contains(nameof(editor.ShowLegacyTransport), notices);
         Assert.False(editor.IsDirty);
     }
 
@@ -758,8 +758,8 @@ public sealed class TransportProxyUiTests
         Assert.Equal(First, editor.SelectedProxyChoice!.Reference);
         Assert.False(editor.SelectedProxyChoice.IsSelectable);
         Assert.False(editor.SelectedProxyAvailable);
-        Assert.Equal(Loc.Instance.Get("Proxies_Unsupported"), editor.SelectedProxyFault);
-        Assert.Contains(Loc.Instance.Get("Proxies_Unsupported"), editor.SelectedProxyChoice.Label, StringComparison.Ordinal);
+        Assert.Equal(Loc.Instance.Get("Proxies_PlatformUnsupported"), editor.SelectedProxyFault);
+        Assert.Contains(Loc.Instance.Get("Proxies_PlatformUnsupported"), editor.SelectedProxyChoice.Label, StringComparison.Ordinal);
         Assert.False(editor.IsDirty);
     }
 
@@ -1390,7 +1390,45 @@ public sealed class TransportProxyUiTests
         Name = "front", Host = "cdn.example", Path = "vpn", Credential = "secret-token",
     };
 
-    private sealed class Agent : IAgentConnection
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuicChoiceWaitsForCapabilityAndRejectsUnsupportedSelection(bool supported)
+    {
+        var agent = new QuicAgent();
+        var editor = new TransportProxyEditorViewModel(agent);
+
+        Assert.Equal(0, agent.Checks);
+        var check = editor.CheckQuicSupportAsync();
+        Assert.False(check.IsCompleted);
+        Assert.False(editor.QuicSelectable);
+        editor.TransportIndex = 2;
+        Assert.Equal(0, editor.TransportIndex);
+
+        agent.Complete.SetResult(supported);
+        await check;
+        await editor.CheckQuicSupportAsync();
+        Assert.Equal(1, agent.Checks);
+        Assert.Equal(supported, editor.QuicSelectable);
+        editor.TransportIndex = 2;
+        Assert.Equal(supported ? 2 : 0, editor.TransportIndex);
+    }
+
+    private sealed class QuicAgent : Agent, IQuicCapabilitySource
+    {
+        public TaskCompletionSource<bool?> Complete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool? QuicSupported { get; private set; }
+        public int Checks { get; private set; }
+
+        public async Task<bool?> CheckQuicSupportAsync()
+        {
+            Checks++;
+            QuicSupported = await Complete.Task.ConfigureAwait(false);
+            return QuicSupported;
+        }
+    }
+
+    private class Agent : IAgentConnection
     {
         public List<IpcCommand> Commands { get; } = [];
         public CatalogTransportProxy? Local { get; init; }

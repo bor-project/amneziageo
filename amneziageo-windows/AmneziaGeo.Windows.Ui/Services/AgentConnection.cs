@@ -8,11 +8,13 @@ namespace AmneziaGeo.Windows.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILogChangeSource
+internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource, ILinkSampleSource, ILogChangeSource
 {
     // Real UI presence; the agent keeps the tunnel up only while a UI is attached.
     private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
     private readonly CancellationTokenSource _cts = new();
+    private readonly Lock _quicCheckGate = new();
+    private Task<bool?>? _quicCheck;
     private Task? _loop;
     private bool _disposed;
 
@@ -75,6 +77,43 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILo
     /// Sends a command and returns the raw reply, keeping its localization key so the caller can branch on it.
     /// </summary>
     public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => _client.SendCommandAsync(command, _cts.Token);
+
+    public bool? QuicSupported => Volatile.Read(ref _quicCheck) is { IsCompletedSuccessfully: true } check ? check.Result : null;
+
+    public Task<bool?> CheckQuicSupportAsync()
+    {
+        lock (_quicCheckGate)
+        {
+            if (_quicCheck is { IsCompleted: false } pending)
+            {
+                return pending;
+            }
+
+            if (QuicSupported is bool supported)
+            {
+                return Task.FromResult<bool?>(supported);
+            }
+
+            var check = QueryQuicSupportAsync();
+            Volatile.Write(ref _quicCheck, check);
+            return check;
+        }
+    }
+
+    private async Task<bool?> QueryQuicSupportAsync()
+    {
+        try
+        {
+            var command = new IpcCommand(IpcContract.OpCheckQuicSupport, []);
+            var ack = await SendCommandRawAsync(command).ConfigureAwait(false);
+            return ack.Ok && bool.TryParse(ack.Message, out var supported) ? supported : null;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("{0}", ex);
+            return null;
+        }
+    }
 
     public Task<LogFollowClient> OpenLogFollowAsync(CancellationToken ct) => LogFollowClient.ConnectAsync(ct);
 

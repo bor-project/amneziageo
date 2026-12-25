@@ -43,10 +43,11 @@ public sealed class XHttpProcessTests
         Assert.Equal("xhttp-runtime-missing", fault.Code);
     }
 
-    [WindowsFact("the system executable rejects the HTTP GET version request")]
+    [WindowsFact("whoami rejects the HTTP GET version argument")]
     public async Task ADifferentExecutable_CannotReplaceThePinnedRuntime()
     {
-        var other = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "where.exe");
+        var systemDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var other = Path.Combine(systemDirectory, "whoami.exe");
 
         var fault = await Assert.ThrowsAsync<TransportProxyFault>(() => XHttpProcess.CheckVersionAsync(other, CancellationToken.None));
 

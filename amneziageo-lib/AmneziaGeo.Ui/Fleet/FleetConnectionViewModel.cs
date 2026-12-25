@@ -236,8 +236,10 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
                 return;
             }
 
-            card.Mark(ConnectionStatus.Disconnecting);
-            await WaitForMemberDownAsync(card);
+            if (!await WaitForDisconnectAsync(card.Name, fleetMember: true))
+            {
+                return;
+            }
         }
 
         await DialAsync(row);
@@ -285,20 +287,15 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
             return;
         }
 
-        await WaitForMemberDownAsync(item);
+        if (!await WaitForDisconnectAsync(item.Name, fleetMember: true))
+        {
+            return;
+        }
+
         ack = await _link.SendCommandAsync(new IpcCommand(FleetOps.Connect, [item.Name]));
         if (!ack.Ok)
         {
             ShowNotice(FleetNotice.Of(ack));
-        }
-    }
-
-    // Ждёт ухода сервера, но не дольше пятнадцати секунд.
-    private static async Task WaitForMemberDownAsync(ConfigItemViewModel item)
-    {
-        for (var at = 0; at < 75 && item.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting; at++)
-        {
-            await Task.Delay(200);
         }
     }
 

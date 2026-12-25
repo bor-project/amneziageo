@@ -42,6 +42,9 @@ internal partial class ConnectionViewModel : ViewModelBase
     // The configuration a dial is heading for, until the tunnel binds it.
     private string? _dialTarget;
     private int _connectionRequest;
+    private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
+    private StatusSnapshot? _disconnectSnapshot;
+    private event Action<StatusSnapshot>? DisconnectSnapshotChanged;
     private CancellationTokenSource? _probeCts;
     private bool _probedOnce;
     private string? _lastNotice;
@@ -742,6 +745,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public void Reset()
     {
+        _disconnectSnapshot = null;
         IsConnected = false;
         BoundStatus = ConnectionStatus.Disconnected;
         // The catalogue rows were dropped by Config.Reset, so the combo re-mirrors to «- не выбрано -» and
@@ -778,6 +782,8 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public virtual void Apply(StatusSnapshot snapshot)
     {
+        _disconnectSnapshot = snapshot;
+        DisconnectSnapshotChanged?.Invoke(snapshot);
         // First snapshot: the card leaves the loading state for the real connection UI.
         IsReady = true;
         BoundTarget = snapshot.BoundTarget;
@@ -1228,8 +1234,7 @@ internal partial class ConnectionViewModel : ViewModelBase
             return false;
         }
 
-        await WaitForDisconnectAsync();
-        return true;
+        return await WaitForDisconnectAsync(name, fleetMember: false);
     }
 
     /// <summary>
@@ -1888,7 +1893,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// Reconnects the tunnel from the notice banner: disconnect, wait for teardown, then connect the active config.
     /// </summary>
     [RelayCommand]
-    private async Task Reconnect()
+    private async Task Reconnect(CancellationToken cancellationToken)
     {
         // A takeover prompt reuses this banner action: switch the tunnel to this account instead of reconnecting.
         if (TakeoverPending)
@@ -1914,13 +1919,22 @@ internal partial class ConnectionViewModel : ViewModelBase
             // A live tunnel is torn down first; a failed connect (#11) is already down, so skip straight to the dial.
             if (ConnState != 0)
             {
+                var target = _dialTarget ?? BoundTarget;
                 var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpSetConnection, ["disconnect"]));
                 if (!ack.Ok)
                 {
                     return;
                 }
 
-                await WaitForDisconnectAsync();
+                if (!await WaitForDisconnectAsync(target, fleetMember: false, cancellationToken))
+                {
+                    return;
+                }
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
             }
 
             if (ActiveConfig is not null)
@@ -1936,32 +1950,78 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
     }
 
-    // Waits for the snapshot-driven state to reach disconnected, bounded to 15s so a stuck teardown still dials.
-    private async Task WaitForDisconnectAsync()
+    /// <summary>
+    /// Waits for the agent to confirm that the tunnel or the named fleet member stopped.
+    /// </summary>
+    internal async Task<bool> WaitForDisconnectAsync(
+        string? target,
+        bool fleetMember,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
-        for (var i = 0; i < 75 && ConnState != 0; i++)
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DisconnectSnapshotChanged += Observe;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
         {
-            await Task.Delay(200);
+            if (_disconnectSnapshot is { } snapshot)
+            {
+                Observe(snapshot);
+            }
+
+            var expiry = Task.Delay(timeout ?? DisconnectTimeout, deadline.Token);
+            var completed = await Task.WhenAny(stopped.Task, expiry);
+            return completed == stopped.Task && !cancellationToken.IsCancellationRequested;
+        }
+        finally
+        {
+            DisconnectSnapshotChanged -= Observe;
+            deadline.Cancel();
+        }
+
+        void Observe(StatusSnapshot snapshot)
+        {
+            if (fleetMember)
+            {
+                var member = snapshot.Configs.FirstOrDefault(entry => string.Equals(entry.Name, target, StringComparison.Ordinal));
+                if (snapshot.Fleet is { } fleet
+                    && member is { Status: ConnectionStatus.Disconnected or ConnectionStatus.Idle }
+                    && !fleet.Servers.Any(entry => entry.Wanted && string.Equals(entry.Name, target, StringComparison.Ordinal)))
+                {
+                    stopped.TrySetResult();
+                }
+
+                return;
+            }
+
+            var targetStillUp = target is not null && snapshot.Configs.Any(entry =>
+                string.Equals(entry.Name, target, StringComparison.Ordinal)
+                && entry.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting);
+            if (!snapshot.Active && !targetStillUp
+                && snapshot.BoundStatus is not (ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting))
+            {
+                stopped.TrySetResult();
+            }
         }
     }
 
     /// <summary>
     /// Takes the running tunnel down and waits for the teardown, for an operation the agent refuses while it runs.
     /// </summary>
-    public async Task<bool> StopTunnelAsync()
+    public async Task<bool> StopTunnelAsync(CancellationToken cancellationToken = default)
     {
         if (ConnState == 0)
         {
             return true;
         }
 
-        if (!await DisconnectAsync())
+        var target = _dialTarget ?? BoundTarget;
+        if (cancellationToken.IsCancellationRequested || !await DisconnectAsync())
         {
             return false;
         }
 
-        await WaitForDisconnectAsync();
-        return ConnState == 0;
+        return await WaitForDisconnectAsync(target, fleetMember: false, cancellationToken);
     }
 
     // Switches the single machine-wide tunnel to this account after the owned-by-other prompt is accepted.

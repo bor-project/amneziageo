@@ -412,12 +412,18 @@ function Build-Variant {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
+    $managedPublishArgs = @()
+    if ($SelfContained -and $releaseChannel -ne 'test') {
+        $managedArtifacts = Join-Path $bundleDir 'obj\without-createdump'
+        $managedPublishArgs = @('-p:ExcludeCreatedump=true', '--artifacts-path', $managedArtifacts)
+    }
+
     Write-Host "== publish backend (AmneziaGeo.Windows.App, $rid, $kind) =="
-    dotnet publish $appProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version "-p:BuildTarget=$buildTarget" $updateProps $channelProps $engineProps -o $stage
+    dotnet publish $appProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version "-p:BuildTarget=$buildTarget" $updateProps $channelProps $engineProps @managedPublishArgs -o $stage
     if ($LASTEXITCODE -ne 0) { throw "App publish failed ($LASTEXITCODE)" }
 
     Write-Host "== publish GUI (AmneziaGeo.Windows.Ui, $rid, $kind) =="
-    dotnet publish $uiProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version $iconProps -o $stage
+    dotnet publish $uiProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version $iconProps @managedPublishArgs -o $stage
     if ($LASTEXITCODE -ne 0) { throw "UI publish failed ($LASTEXITCODE)" }
 
     # The resident tray anchor, NativeAOT (self-contained native regardless of the App/Ui payload kind), into the
@@ -458,7 +464,7 @@ function Build-Variant {
     # ---- 3. publish the bootstrapper application ----
     if (Test-Path $baPublish) { Remove-Item -Recurse -Force $baPublish }
     Write-Host "== publish bootstrapper application ($rid, $kind) =="
-    dotnet publish $baProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -o $baPublish
+    dotnet publish $baProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false @managedPublishArgs -o $baPublish
     if ($LASTEXITCODE -ne 0) { throw "BA publish failed ($LASTEXITCODE)" }
 
     $baExe = Join-Path $baPublish $baExeName

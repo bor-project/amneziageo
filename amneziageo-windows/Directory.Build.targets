@@ -1,0 +1,11 @@
+<Project>
+  <Target Name="ExcludeWindowsCreatedump" AfterTargets="ResolveRuntimePackAssets"
+          Condition="'$(ExcludeCreatedump)' == 'true'">
+    <ItemGroup>
+      <RuntimePackAsset Remove="@(RuntimePackAsset)"
+                        Condition="'%(RuntimePackAsset.Filename)%(RuntimePackAsset.Extension)' == 'createdump.exe'" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+                               Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'createdump.exe'" />
+    </ItemGroup>
+  </Target>
+</Project>

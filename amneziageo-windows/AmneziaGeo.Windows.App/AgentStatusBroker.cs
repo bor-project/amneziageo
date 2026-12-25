@@ -115,11 +115,9 @@ internal class AgentStatusBroker(
         return ScopeFor(resolved?.Root ?? AppDataRoot.Base(), resolved?.Sid);
     }
 
-    // Per-source progress: 0-100 while downloading, -1 while re-materializing. Presence means "updating".
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _updating = new(StringComparer.Ordinal);
-
-    // Per-source download volume: bytes taken and the announced size, while a download is in flight.
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, GeoDownload> _updatingBytes = new(StringComparer.Ordinal);
+    // Tracks progress and completion for each active source.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (GeoDownload Download, bool Finished)> _updating = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _geoDownloadGate = new(1, 1);
 
     // Per-source "update available" flag; surfaced on SourceEntry.
 
@@ -3022,7 +3020,15 @@ internal class AgentStatusBroker(
         {
             try
             {
-                await RunGeoSessionAsync(sources, forceResolve);
+                await _geoDownloadGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    await RunGeoSessionAsync(sources, forceResolve).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _geoDownloadGate.Release();
+                }
             }
             catch (Exception ex)
             {
@@ -3071,23 +3077,26 @@ internal class AgentStatusBroker(
             sources.Count, string.Join(",", sources.Select(source => source.Name)), forceResolve);
 
         // Claim only sources not already in flight.
-        var pending = sources.Where(source => _updating.TryAdd(source.Name, 0)).ToList();
+        var pending = sources.Where(source => _updating.TryAdd(source.Name, default)).ToList();
         var changed = false;
         var rebuilt = false;
         if (pending.Count > 0)
         {
-            var pump = new CancellationTokenSource();
-            var ticker = ProgressPumpAsync(pump.Token);
+            var progress = CreateGeoProgressPublisher();
+            using var stopProgress = new CancellationTokenSource();
+            var reporting = progress.RunAsync(stopProgress.Token);
+            progress.Notify();
             try
             {
                 // Download sources concurrently; slow ones don't block the others.
-                await Task.WhenAll(pending.Select(async source =>
+                var downloads = pending.Select(async source =>
                 {
                     try
                     {
                         var srcSw = System.Diagnostics.Stopwatch.StartNew();
-                        var before = await store.GetGeoFileAsync(source.Name);
-                        var after = await geoFileUpdater.UpdateAsync(source, new SourceProgress(_updating, _updatingBytes, source.Name));
+                        var before = await store.GetGeoFileAsync(source.Name).ConfigureAwait(false);
+                        var reporter = new SourceProgress(_updating, source.Name, progress);
+                        var after = await geoFileUpdater.UpdateAsync(source, reporter).ConfigureAwait(false);
                         // Compare by content hash, not timestamp; 304 leaves the hash equal.
                         var srcChanged = before is null || !string.Equals(before.Sha256, after.Sha256, StringComparison.Ordinal);
                         if (srcChanged)
@@ -3101,21 +3110,22 @@ internal class AgentStatusBroker(
                         // Downloaded: the store drops the update flag, the prior failure goes here.
                         _lastError.TryRemove(source.Name, out _);
                         // Indeterminate while re-materializing.
-                        _updating[source.Name] = -1;
+                        var volume = _updating[source.Name].Download;
+                        _updating[source.Name] = (volume with { Percent = -1 }, true);
                     }
                     catch (Exception ex)
                     {
                         logger.LogWarning(ex, "the rule database {Name} could not be downloaded; the copy already on disk stays in use, rules do not change", source.Name);
                         _lastError[source.Name] = ShortError(ex);
                         _updating.TryRemove(source.Name, out _);
-                        _updatingBytes.TryRemove(source.Name, out _);
                     }
-                }));
 
-                // Stop the progress pump before re-materializing.
-                pump.Cancel();
-                await ticker;
-                await BroadcastIfChangedAsync(CancellationToken.None);
+                    await progress.PublishAsync().ConfigureAwait(false);
+                });
+                await Task.WhenAll(downloads).ConfigureAwait(false);
+
+                stopProgress.Cancel();
+                await reporting.ConfigureAwait(false);
 
                 try
                 {
@@ -3134,13 +3144,11 @@ internal class AgentStatusBroker(
                 foreach (var source in pending)
                 {
                     _updating.TryRemove(source.Name, out _);
-                    _updatingBytes.TryRemove(source.Name, out _);
                 }
 
-                pump.Cancel();
-                await ticker;
-                pump.Dispose();
-                await BroadcastIfChangedAsync(CancellationToken.None);
+                stopProgress.Cancel();
+                await reporting.ConfigureAwait(false);
+                await progress.PublishAsync().ConfigureAwait(false);
             }
         }
 
@@ -3256,38 +3264,35 @@ internal class AgentStatusBroker(
         EnqueueGeoRefresh(sources, forceResolve: true);
     }
 
-    private async Task ProgressPumpAsync(CancellationToken ct)
+    private GeoProgressPublisher CreateGeoProgressPublisher() =>
+        new GeoProgressPublisher(() => BroadcastIfChangedAsync(CancellationToken.None, includeTray: false), logger);
+
+    private sealed class SourceProgress : IProgress<GeoDownload>
     {
-        var interval = TimeSpan.FromMilliseconds(700);
-        while (!ct.IsCancellationRequested)
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (GeoDownload Download, bool Finished)> _updates;
+        private readonly string _name;
+        private readonly GeoProgressPublisher _publisher;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public SourceProgress(
+            System.Collections.Concurrent.ConcurrentDictionary<string, (GeoDownload Download, bool Finished)> updates,
+            string name,
+            GeoProgressPublisher publisher)
         {
-            try
-            {
-                await BroadcastIfChangedAsync(CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "download progress could not be sent to the window; the download itself continues, only the progress bar stalls");
-            }
-
-            var delay = Task.Delay(interval, ct);
-            await delay.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            _updates = updates;
+            _name = name;
+            _publisher = publisher;
         }
-    }
 
-    private sealed class SourceProgress(
-        System.Collections.Concurrent.ConcurrentDictionary<string, int> map,
-        System.Collections.Concurrent.ConcurrentDictionary<string, GeoDownload> bytes,
-        string name) : IProgress<GeoDownload>
-    {
         public void Report(GeoDownload value)
         {
-            map[name] = value.Percent;
-            bytes[name] = value;
+            if (_updates[_name].Download != value)
+            {
+                _updates[_name] = (value, false);
+                _publisher.Notify();
+            }
         }
     }
 
@@ -3864,9 +3869,23 @@ internal class AgentStatusBroker(
 
     private async Task<IpcAck> DownloadGeoAsync(CancellationToken ct)
     {
-        await GeoDefaults.SeedAsync(store, geoFiles, logger, ct);
+        await _geoDownloadGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await DownloadGeoSourcesAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _geoDownloadGate.Release();
+        }
+    }
 
-        var sources = await store.ListGeoSourcesAsync(ct);
+    private async Task<IpcAck> DownloadGeoSourcesAsync(CancellationToken ct)
+    {
+        var activeStore = store;
+        await GeoDefaults.SeedAsync(activeStore, geoFiles, logger, ct).ConfigureAwait(false);
+
+        var sources = await activeStore.ListGeoSourcesAsync(ct).ConfigureAwait(false);
         if (sources.Count == 0)
         {
             return new IpcAck(true, IpcMessage.Key("Agent_NoSourcesToDownload"));
@@ -3878,20 +3897,27 @@ internal class AgentStatusBroker(
         // smoothly and the whole step takes the time of the slowest source, not the sum.
         foreach (var source in sources)
         {
-            _updating[source.Name] = 0;
+            _updating[source.Name] = default;
         }
 
         var failed = new System.Collections.Concurrent.ConcurrentBag<string>();
-        var pump = new CancellationTokenSource();
-        var ticker = ProgressPumpAsync(pump.Token);
+        var progress = CreateGeoProgressPublisher();
+        using var stopProgress = new CancellationTokenSource();
+        var reporting = progress.RunAsync(stopProgress.Token);
+        progress.Notify();
         try
         {
-            await Task.WhenAll(sources.Select(async source =>
+            var downloads = sources.Select(async source =>
             {
                 try
                 {
-                    await geoFileUpdater.UpdateAsync(source, new SourceProgress(_updating, _updatingBytes, source.Name), ct);
+                    var reporter = new SourceProgress(_updating, source.Name, progress);
+                    await geoFileUpdater.UpdateAsync(source, reporter, ct).ConfigureAwait(false);
                     _lastError.TryRemove(source.Name, out _);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -3899,17 +3925,20 @@ internal class AgentStatusBroker(
                     _lastError[source.Name] = ShortError(ex);
                     logger.LogWarning(ex, "the rule database {Name} could not be downloaded; the rules stay as they are", source.Name);
                 }
-                finally
-                {
-                    // Done (success or fail): pin to 100 so the BA's aggregate reaches 100% rather than
-                    // stalling on a source that errored mid-download.
-                    _updating[source.Name] = 100;
-                }
-            }));
+
+                // Completes the source's contribution to installer progress.
+                var volume = _updating[source.Name].Download;
+                _updating[source.Name] = (volume with { Percent = 100 }, true);
+                await progress.PublishAsync().ConfigureAwait(false);
+            });
+            await Task.WhenAll(downloads).ConfigureAwait(false);
+
+            stopProgress.Cancel();
+            await reporting.ConfigureAwait(false);
 
             try
             {
-                await RematerializeAllUsersAsync(ct);
+                await RematerializeAllUsersAsync(ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -3922,12 +3951,11 @@ internal class AgentStatusBroker(
             foreach (var source in sources)
             {
                 _updating.TryRemove(source.Name, out _);
-                _updatingBytes.TryRemove(source.Name, out _);
             }
 
-            pump.Cancel();
-            await ticker;
-            await BroadcastIfChangedAsync(CancellationToken.None);
+            stopProgress.Cancel();
+            await reporting.ConfigureAwait(false);
+            await progress.PublishAsync().ConfigureAwait(false);
         }
 
         return failed.IsEmpty
@@ -4109,12 +4137,11 @@ internal class AgentStatusBroker(
             var updated = meta is null
                 ? null
                 : meta.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-            var updating = _updating.TryGetValue(source.Name, out var percent);
+            var updating = _updating.TryGetValue(source.Name, out var progress);
             var updateAvailable = meta?.UpdateAvailable ?? false;
-            // Hide stale errors while a retry is in flight.
-            var error = !updating && _lastError.TryGetValue(source.Name, out var err) ? err : null;
-            var volume = _updatingBytes.GetValueOrDefault(source.Name);
-            sources.Add(new SourceEntry(source.Name, source.Kind, source.Url, updated, meta?.CategoryCount ?? 0, updating, updating ? percent : 0, updateAvailable, error, updating ? volume.Read : 0, updating ? volume.Total : 0));
+            var error = updating && !progress.Finished ? null : _lastError.GetValueOrDefault(source.Name);
+            var volume = progress.Download;
+            sources.Add(new SourceEntry(source.Name, source.Kind, source.Url, updated, meta?.CategoryCount ?? 0, updating, volume.Percent, updateAvailable, error, volume.Read, volume.Total));
         }
 
         var updateServers = UpdateSources.Servers(offered);

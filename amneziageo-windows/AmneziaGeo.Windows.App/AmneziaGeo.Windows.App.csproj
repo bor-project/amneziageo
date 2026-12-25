@@ -31,6 +31,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Native.Quic.MsQuic.OpenSSL" Version="2.6.5" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.13" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
@@ -135,6 +136,14 @@
          post-geo-refresh heap compaction in MemoryReclaim. -->
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
+
+  <Target Name="StageOpenSslMsQuic" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/build/native/bin/$(TunnelArch)/msquic.dll" Link="native/quic/msquic.dll" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/LICENSE" Link="licenses/msquic/LICENSE" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/THIRD-PARTY-NOTICES" Link="licenses/msquic/THIRD-PARTY-NOTICES" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" Trim="false" />

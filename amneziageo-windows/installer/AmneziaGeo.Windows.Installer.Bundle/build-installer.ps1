@@ -433,6 +433,11 @@ function Build-Variant {
         if ($LASTEXITCODE -ne 0) { throw "Console publish failed ($LASTEXITCODE)" }
     }
 
+    $quicRuntime = Join-Path $stage 'native\quic\msquic.dll'
+    $appLocalQuic = Join-Path $stage 'msquic.dll'
+    [IO.File]::Copy($quicRuntime, $appLocalQuic, $true)
+    [IO.File]::Delete($quicRuntime)
+
     # Sign our libraries/exes in the stage BEFORE the MSI packs them, so the installed files are signed.
     Invoke-SignLibraries $stage
 

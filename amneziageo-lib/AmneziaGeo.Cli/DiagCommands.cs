@@ -244,6 +244,15 @@ internal static class DiagCommands
         {
             if (eventPipe is { PreferLogEvents: true })
             {
+                if (eventPipe.Snapshot.SupportsLogFollow)
+                {
+                    var journalExit = await FollowJournalAsync(eventPipe).ConfigureAwait(false);
+                    if (journalExit is { } finished)
+                    {
+                        return finished;
+                    }
+                }
+
                 var result = await FollowEventsAsync(eventPipe, table, () => ReadAndWriteAsync(followEvents: true), ct).ConfigureAwait(false);
                 if (result is { } exit)
                 {
@@ -269,16 +278,71 @@ internal static class DiagCommands
 
         return Exit.Ok;
 
+        async Task<int?> FollowJournalAsync(PipeAgentLink pipe)
+        {
+            var level = flags.Value("level") ?? string.Empty;
+            var search = flags.Value("search") ?? string.Empty;
+            var cursor = 0L;
+            var retryDelay = TimeSpan.FromSeconds(1);
+            while (pipe.Snapshot.SupportsLogFollow)
+            {
+                try
+                {
+                    using var journal = await LogFollowClient.ConnectAsync(ct).ConfigureAwait(false);
+                    while (true)
+                    {
+                        var query = new LogFollowQuery(table, pageSize, level, search, cursor, cursor);
+                        var log = await journal.WaitAsync(query, ct).ConfigureAwait(false);
+                        var connection = pipe.ConnectionId;
+                        var ack = await WriteAsync(log, followEvents: true).ConfigureAwait(false);
+                        if (!ack.Ok)
+                        {
+                            if (PipeDropped(pipe, connection, ack))
+                            {
+                                break;
+                            }
+
+                            return Reply.Report(ack);
+                        }
+
+                        cursor = log.Lines.Count == 0 && !log.IsDelta ? 0 : newestId.GetValueOrDefault();
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+
+                if (pipe.Snapshot.SupportsLogFollow)
+                {
+                    await Task.Delay(retryDelay, ct).ConfigureAwait(false);
+                }
+            }
+
+            return null;
+        }
+
         async Task<IpcAck> ReadAndWriteAsync(bool followEvents)
         {
             var anchor = followEvents ? newestId : null;
             var (ack, log) = await ReadAsync(agent, table, flags, anchor: anchor).ConfigureAwait(false);
             if (!ack.Ok)
             {
+                ct.ThrowIfCancellationRequested();
                 return ack;
             }
 
+            return await WriteAsync(log, followEvents).ConfigureAwait(false);
+        }
+
+        async Task<IpcAck> WriteAsync(LogWindow log, bool followEvents)
+        {
             var latestLines = log.Lines;
+            if (latestLines.Count == 0)
+            {
+                return new IpcAck(true, string.Empty);
+            }
+
             if (followEvents && log.Ids is { } ids)
             {
                 var upper = ids.Count > 0 ? ids[0] : newestId.GetValueOrDefault();
@@ -304,11 +368,14 @@ internal static class DiagCommands
                         break;
                     }
 
-                    (ack, log) = await ReadAsync(agent, table, flags, oldest).ConfigureAwait(false);
+                    var (ack, previous) = await ReadAsync(agent, table, flags, oldest).ConfigureAwait(false);
                     if (!ack.Ok)
                     {
+                        ct.ThrowIfCancellationRequested();
                         return ack;
                     }
+
+                    log = previous;
                 }
 
                 lines.Reverse();
@@ -328,12 +395,8 @@ internal static class DiagCommands
                 }
             }
 
-            if (latestLines.Count > 0)
-            {
-                newest = latestLines[0];
-            }
-
-            return ack;
+            newest = latestLines[0];
+            return new IpcAck(true, string.Empty);
         }
     }
 
@@ -520,7 +583,7 @@ internal static class DiagCommands
             : new("auto reconnect", false, "off: a dropped tunnel stays down");
     }
 
-    private static async Task<(IpcAck Ack, LogPage Log)> ReadAsync(
+    private static async Task<(IpcAck Ack, LogWindow Log)> ReadAsync(
         IAgentLink agent,
         string table,
         Flags flags,
@@ -539,8 +602,8 @@ internal static class DiagCommands
         }
 
         var ack = await agent.SendAsync(IpcContract.OpReadLog, args).ConfigureAwait(false);
-        var page = ack.Ok ? JsonSerializer.Deserialize<LogPage>(ack.Message, IpcJson.Options) : null;
-        return (ack, page ?? LogPage.Empty);
+        var page = ack.Ok ? JsonSerializer.Deserialize<LogWindow>(ack.Message, IpcJson.Options) : null;
+        return (ack, page ?? new LogWindow());
     }
 
     // Lines arrive newest first; everything before the previous newest is new.
@@ -548,14 +611,6 @@ internal static class DiagCommands
     {
         var index = lines.ToList().IndexOf(newest);
         return index < 0 ? lines : [.. lines.Take(index)];
-    }
-
-    /// <summary>
-    /// One page of a log table.
-    /// </summary>
-    private sealed record LogPage(IReadOnlyList<string> Lines, IReadOnlyList<long>? Ids, bool HasOlder, bool IsDelta)
-    {
-        internal static readonly LogPage Empty = new([], null, false, false);
     }
 
 }

@@ -22,6 +22,8 @@ internal static unsafe class Program
     // Uptime ceiling for treating a tray start as a post-reboot logon autostart.
     private const long BootConnectWindowMs = 300_000;
 
+    private static readonly TimeSpan _downloadExitTimeout = TimeSpan.FromSeconds(3);
+
     // Where the announced update version is kept, next to the UI preferences.
     private const string TrayScope = "tray";
     private const string ShownUpdateKey = "shown-update";
@@ -418,8 +420,7 @@ internal static unsafe class Program
                         break;
                     }
 
-                    AgentLink.SendCancelDownload();
-                    WaitForDownloadToStop();
+                    AgentLink.CancelDownloadAndWait(_downloadExitTimeout);
                 }
 
                 // Exit tears the tunnel down (if up), closes any open GUI window, and unloads the tray.
@@ -439,16 +440,6 @@ internal static unsafe class Program
     {
         Native.SetForegroundWindow(_hwnd);
         return Native.MessageBoxW(_hwnd, Labels.ExitDownloadPrompt, "AmneziaGeo", Native.MB_YESNO | Native.MB_ICONWARNING | Native.MB_TOPMOST) == Native.IDYES;
-    }
-
-    // Gives the UI byte-pump a moment to observe the cancel, delete its partial, and report the download stopped
-    // before the exit force-closes it; a leftover partial is dropped on the next UI start regardless.
-    private static void WaitForDownloadToStop()
-    {
-        for (var i = 0; i < 30 && AgentLink.DownloadInProgress; i++)
-        {
-            Thread.Sleep(100);
-        }
     }
 
     private static void SetState(int state, bool connectFailed, bool disconnecting, bool disconnectFailed, bool linkDown)

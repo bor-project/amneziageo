@@ -31,6 +31,7 @@ internal static class AgentLink
     private static readonly Lock _writeGate = new();
     private static readonly TimeSpan _trayRetryInterval = TimeSpan.FromSeconds(2);
     private static Link? _link;
+    private static TaskCompletionSource? _downloadStopped;
     private static Action<int, bool, bool, bool, bool>? _onState;
     private static Action<bool, string>? _onUpdate;
     private static Action? _onDownloaded;
@@ -81,7 +82,7 @@ internal static class AgentLink
     /// <summary>
     /// Whether a setup download is currently running, so the tray can confirm before an exit cancels it (#21).
     /// </summary>
-    public static volatile bool DownloadInProgress;
+    public static bool DownloadInProgress => Volatile.Read(ref _downloadStopped) is not null;
 
     /// <summary>
     /// Current setup download progress in percent (0..100), shown in the tray menu while downloading (#17).
@@ -183,6 +184,35 @@ internal static class AgentLink
     public static void SendCancelDownload()
     {
         Write(CancelDownloadCommand);
+    }
+
+    /// <summary>
+    /// Cancels the active download and waits for it to stop.
+    /// </summary>
+    public static void CancelDownloadAndWait(TimeSpan timeout)
+    {
+        var stopped = Volatile.Read(ref _downloadStopped);
+        if (stopped is null)
+        {
+            return;
+        }
+
+        SendCancelDownload();
+        stopped.Task.Wait(timeout);
+    }
+
+    // Publishes the download state from the agent link.
+    private static void SetDownloadInProgress(bool downloading)
+    {
+        var stopped = _downloadStopped;
+        if (downloading == (stopped is not null))
+        {
+            return;
+        }
+
+        var next = downloading ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        Volatile.Write(ref _downloadStopped, next);
+        stopped?.SetResult();
     }
 
     // Writes a command line to the agent; false while the link is down.
@@ -345,7 +375,7 @@ internal static class AgentLink
             ClientLog.Detach();
             HasActiveConfig = false;
             NamesUnrouted = null;
-            DownloadInProgress = false;
+            SetDownloadInProgress(false);
             DownloadPercent = 0;
             CheckInProgress = false;
             _onState?.Invoke(0, false, false, false, true);
@@ -671,7 +701,7 @@ internal static class AgentLink
         UpdateAvailable = updateAvail;
         UpdateDownloaded = updateDownloaded;
         UpdateInstalling = updateInstalling;
-        DownloadInProgress = updateDownloading;
+        SetDownloadInProgress(updateDownloading);
         DownloadPercent = updateDownloadPercent;
         DownloadFailed = updateFailed;
         CheckInProgress = updateChecking;

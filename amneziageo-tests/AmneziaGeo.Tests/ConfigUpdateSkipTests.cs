@@ -138,6 +138,42 @@ public sealed class ConfigUpdateSkipTests
         Assert.Equal(reads, agent.Reads);
     }
 
+    [Fact]
+    public void ANewRevisionOfTheSamePendingSubscription_IsReadOnce()
+    {
+        var skipped = ConfigUpdateSkips.Skip([(Subscription, "r2")]);
+        var (window, agent) = Window(stale: true, "r2", skipped);
+        var previousReads = agent.Reads;
+
+        agent.Offered = "r3";
+        var update = new ConfigEntry("office", "vpn.example:51820", false, ConnectionStatus.Disconnected, [],
+            Subscription: Subscription, SubscriptionStale: true, SubscriptionOfferedRevision: "r3");
+        window.Config.Apply([update]);
+        window.Config.Apply([update with { Name = "tablet" }, update]);
+
+        Assert.Equal(previousReads + 1, agent.Reads);
+        Assert.True(window.Home.ShowConfigUpdate);
+        window.Config.Reset();
+    }
+
+    [Fact]
+    public async Task AResetCatalogue_IgnoresAnOldSubscriptionReply()
+    {
+        var (window, agent) = Window(stale: true, "r2", string.Empty);
+        var old = new TaskCompletionSource<IpcAck>(TaskCreationOptions.RunContinuationsAsynchronously);
+        agent.PendingRead = old;
+        var load = window.Config.LoadSubscriptionsAsync();
+
+        window.Config.Reset();
+        var reply = Lists.Offer("old-account");
+        old.SetResult(reply);
+        await load;
+
+        Assert.Empty(window.Config.Subscriptions);
+        var revision = window.Config.OfferedRevision(Subscription);
+        Assert.Equal(string.Empty, revision);
+    }
+
     // A window with one config of the subscription, the revision its server names and the revisions skipped before.
     private static (MainWindowViewModel Window, Lists Agent) Window(bool stale, string offered, string skipped, TimeProvider? clock = null)
     {
@@ -162,6 +198,7 @@ public sealed class ConfigUpdateSkipTests
         public string Offered { get; set; } = string.Empty;
 
         public int Reads { get; private set; }
+        public TaskCompletionSource<IpcAck>? PendingRead { get; set; }
 
         public event Action? Connected
         {
@@ -193,10 +230,21 @@ public sealed class ConfigUpdateSkipTests
             }
 
             Reads++;
-            var entry = new SubscriptionEntry(Subscription, "https://vpn.example:51820/sub/x", string.Empty, 0, 0, 0, 0, 0, 0,
-                string.Empty, 1, 0, Stale: true, Offered: Offered);
+            if (PendingRead is { } pending)
+            {
+                return pending.Task;
+            }
 
-            return Task.FromResult(new IpcAck(true, JsonSerializer.Serialize(new[] { entry }, IpcJson.Options)));
+            var reply = Offer(Offered);
+            return Task.FromResult(reply);
+        }
+
+        public static IpcAck Offer(string offered)
+        {
+            var entry = new SubscriptionEntry(Subscription, "https://vpn.example:51820/sub/x", string.Empty, 0, 0, 0, 0, 0, 0,
+                string.Empty, 1, 0, Stale: true, Offered: offered);
+            var json = JsonSerializer.Serialize(new[] { entry }, IpcJson.Options);
+            return new IpcAck(true, json);
         }
 
         public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => SendCommandAsync(command);
@@ -211,6 +259,8 @@ public sealed class ConfigUpdateSkipTests
     {
         public DateTimeOffset Now { get; set; } = new(2026, 10, 20, 12, 0, 0, TimeSpan.Zero);
 
-        public override DateTimeOffset GetUtcNow() => Now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Now.Ticks;
     }
 }

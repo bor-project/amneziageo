@@ -23,13 +23,11 @@ internal partial class ConfigViewModel : ViewModelBase
     private IReadOnlyList<string> _configNames = [];
     private IReadOnlyList<string> _subscriptionNames = [];
 
-    // Как часто перечитывать список подписок, пока какая-то из них ждёт обновления.
     private static readonly TimeSpan StaleReread = TimeSpan.FromMinutes(5);
-    private IReadOnlyList<string> _staleSubscriptions = [];
-    private DateTimeOffset _subscriptionsReadAt;
-
-    // Как часто проверять, не пора ли перечитать список подписок, пока какая-то из них ждёт обновления.
-    private static readonly TimeSpan StaleCheck = TimeSpan.FromMinutes(1);
+    private IReadOnlyList<(string Name, string? Revision)> _staleSubscriptions = [];
+    private long _subscriptionsReadAt;
+    private int _subscriptionsReadVersion;
+    private bool _subscriptionReadsEnabled = true;
     private IDisposable? _staleWatch;
 
     // The order a drag just sent; held until a snapshot arrives carrying it.
@@ -899,16 +897,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
         _configNames = [.. entries.Select(e => e.Name)];
 
-        // Список подписок в снимке не едет: перечитываем его, когда каталог показал другой набор имён.
-        var carried = entries.Select(e => e.Subscription).Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        var stale = StaleSubscriptions(entries);
-        if (carried.Except(_subscriptionNames, StringComparer.Ordinal).Any() || StaleMoved(stale))
-        {
-            _ = LoadSubscriptionsAsync();
-        }
-
-        _staleSubscriptions = stale;
-        WatchStale();
+        UpdateSubscriptionReads(entries);
 
         RefreshOpenTransportFront();
         RefreshVpnPriorities();
@@ -949,6 +938,8 @@ internal partial class ConfigViewModel : ViewModelBase
         _configNames = [];
         _subscriptionNames = [];
         _staleSubscriptions = [];
+        _subscriptionsReadVersion++;
+        StopStaleRead();
         IsCreatingSectionConfig = false;
         ImportMethod = ConfigImportMethod.Picker;
         SectionScan = null;
@@ -1046,9 +1037,17 @@ internal partial class ConfigViewModel : ViewModelBase
     /// </summary>
     public async Task LoadSubscriptionsAsync()
     {
-        _subscriptionsReadAt = Clock.GetUtcNow();
-        var ack = await Ask(new IpcCommand(IpcContract.OpListSubscriptions, []));
-        if (ack is not { Ok: true })
+        if (!_subscriptionReadsEnabled)
+        {
+            return;
+        }
+
+        var version = ++_subscriptionsReadVersion;
+        _subscriptionsReadAt = Clock.GetTimestamp();
+        ScheduleStaleRead();
+        var command = new IpcCommand(IpcContract.OpListSubscriptions, []);
+        var ack = await Ask(command);
+        if (version != _subscriptionsReadVersion || ack is not { Ok: true })
         {
             return;
         }
@@ -1096,44 +1095,106 @@ internal partial class ConfigViewModel : ViewModelBase
             ?? string.Empty;
     }
 
-    // Подписки строк каталога, у которых сервер держит другую ревизию.
-    private static List<string> StaleSubscriptions(IReadOnlyList<ConfigEntry> entries)
+    private void UpdateSubscriptionReads(IReadOnlyList<ConfigEntry> entries)
     {
-        return [.. entries.Where(e => e.SubscriptionStale).Select(e => e.Subscription)
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
-    }
+        var stale = entries
+            .Where(entry => entry.SubscriptionStale && entry.Subscription.Length > 0)
+            .Select(entry => (entry.Subscription, entry.SubscriptionOfferedRevision))
+            .Distinct()
+            .OrderBy(item => item.Subscription, StringComparer.Ordinal)
+            .ThenBy(item => item.SubscriptionOfferedRevision, StringComparer.Ordinal)
+            .ToArray();
+        var staleChanged = !_staleSubscriptions.SequenceEqual(stale);
+        _staleSubscriptions = stale;
 
-    // Пора ли перечитать ревизии: сменился набор ждущих обновления подписок или они ждут дольше StaleReread.
-    private bool StaleMoved(IReadOnlyList<string> stale)
-    {
-        return stale.Count > 0
-            && (!stale.SequenceEqual(_staleSubscriptions, StringComparer.Ordinal)
-                || Clock.GetUtcNow() - _subscriptionsReadAt >= StaleReread);
+        if (stale.Length == 0)
+        {
+            StopStaleRead();
+        }
+
+        var unknown = entries.Any(entry => !entry.SubscriptionStale && entry.Subscription.Length > 0
+            && !_subscriptionNames.Contains(entry.Subscription, StringComparer.Ordinal));
+        if (unknown || (staleChanged && stale.Length > 0))
+        {
+            _ = LoadSubscriptionsAsync();
+        }
     }
 
     /// <summary>
-    /// Перечитывает список подписок, когда ждущие обновления подписки ждут дольше StaleReread.
+    /// Приостанавливает чтение подписок при закрытии окна или уходе из сеанса.
     /// </summary>
-    internal Task RereadStaleAsync()
+    internal void SetSubscriptionReadsEnabled(bool enabled)
     {
-        return StaleMoved(_staleSubscriptions) ? LoadSubscriptionsAsync() : Task.CompletedTask;
-    }
-
-    // Держит таймер перечитывания списка подписок, пока какая-то из них ждёт обновления.
-    private void WatchStale()
-    {
-        if (_staleSubscriptions.Count == 0)
+        if (_subscriptionReadsEnabled == enabled)
         {
-            _staleWatch?.Dispose();
-            _staleWatch = null;
             return;
         }
 
-        _staleWatch ??= DispatcherTimer.Run(() =>
+        _subscriptionReadsEnabled = enabled;
+        if (!enabled)
         {
-            _ = RereadStaleAsync();
-            return true;
-        }, StaleCheck);
+            _subscriptionsReadVersion++;
+            StopStaleRead();
+        }
+        else if (Configs.Any(row => row.Subscription.Length > 0))
+        {
+            _ = LoadSubscriptionsAsync();
+        }
+    }
+
+    /// <summary>
+    /// Перечитывает ожидающие подписки по истечении срока.
+    /// </summary>
+    internal Task RereadStaleAsync()
+    {
+        if (!_subscriptionReadsEnabled || _staleSubscriptions.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (RemainingStaleDelay() > TimeSpan.Zero)
+        {
+            if (_staleWatch is null)
+            {
+                ScheduleStaleRead();
+            }
+            return Task.CompletedTask;
+        }
+
+        return LoadSubscriptionsAsync();
+    }
+
+    private TimeSpan RemainingStaleDelay()
+    {
+        var elapsed = Clock.GetElapsedTime(_subscriptionsReadAt);
+        return StaleReread - elapsed;
+    }
+
+    private void ScheduleStaleRead()
+    {
+        StopStaleRead();
+        if (_staleSubscriptions.Count == 0)
+        {
+            return;
+        }
+
+        var remaining = RemainingStaleDelay();
+        var milliseconds = Math.Ceiling(remaining.TotalMilliseconds);
+        var wait = Math.Max(1, milliseconds);
+        var delay = TimeSpan.FromMilliseconds(wait);
+        _staleWatch = DispatcherTimer.RunOnce(OnStaleReadDue, delay, DispatcherPriority.Background);
+    }
+
+    private void OnStaleReadDue()
+    {
+        _staleWatch = null;
+        _ = RereadStaleAsync();
+    }
+
+    private void StopStaleRead()
+    {
+        _staleWatch?.Dispose();
+        _staleWatch = null;
     }
 
     // Кнопка у заголовка настроек читает и каталог, и список подписок.

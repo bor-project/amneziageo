@@ -340,6 +340,7 @@ public sealed partial class App : Application
             if (ReferenceEquals(_window, window))
             {
                 _window = null;
+                viewModel.Config.SetSubscriptionReadsEnabled(false);
                 viewModel.WindowShown(false);
                 DemoteSurfaceIfDismissed();
             }
@@ -355,6 +356,7 @@ public sealed partial class App : Application
         }
 
         _desktop!.MainWindow = window;
+        viewModel.Config.SetSubscriptionReadsEnabled(true);
         window.Show();
         if (_startupSnapshot is { } snapshot)
         {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Threading.Channels;
 using Android.App;
 using Android.Content;
 using Android.OS;
@@ -211,6 +212,9 @@ public static class VpnBridge
     /// </summary>
     public const string ActionWatch = "org.amneziageo.android.VPN_WATCH";
 
+    internal const string ExtraLinkWatch = "linkWatch";
+    internal const string ExtraLinkConfig = "linkConfig";
+
     /// <summary>
     /// Broadcast that hands a running tunnel the words of its notification.
     /// </summary>
@@ -254,13 +258,7 @@ public static class VpnBridge
     private const string RequestLockFile = "session.lock";
     private const int RequestLockWaitMs = 1000;
     private const string TransportRefreshFile = "transport-refresh.json";
-    private const string ProbeFile = "probe.json";
     private const string RouteTtlFile = "route-ttl.txt";
-    private const string ProbeResultFile = "probe-result.txt";
-    private const string CardsFile = "cards.json";
-    private const string CardsResultFile = "cards-result.txt";
-    private const string SwitchFile = "switch.json";
-    private const string SwitchResultFile = "switch-result.txt";
     private const string StageFile = "stage.txt";
     private const string RecentFile = "recent.txt";
     private const string MarksFile = "marks.txt";
@@ -329,11 +327,26 @@ public static class VpnBridge
     /// <summary>
     /// Reports to the head what the link shows right now.
     /// </summary>
-    public static void PublishNow(Context context, LinkNow now)
+    public static void PublishLinkSample(Context context, LinkUpdate sample)
     {
         var intent = Broadcast(context, ActionEvent);
-        PutNow(intent, now);
+        intent.PutExtra(ExtraLinkWatch, sample.Watch);
+        intent.PutExtra(ExtraLinkConfig, sample.Config);
+        PutNow(intent, sample.Now);
         context.SendBroadcast(intent);
+    }
+
+    /// <summary>
+    /// Reads the sample for a card subscription.
+    /// </summary>
+    public static LinkUpdate? ReadLinkSample(Intent intent)
+    {
+        var watch = intent.GetStringExtra(ExtraLinkWatch);
+        var config = intent.GetStringExtra(ExtraLinkConfig);
+        var reading = ReadNow(intent);
+        return watch is not null && config is not null && reading is { } now
+            ? new LinkUpdate(watch, config, now)
+            : null;
     }
 
     /// <summary>
@@ -436,7 +449,14 @@ public static class VpnBridge
     /// <summary>
     /// Asks a running tunnel to report its stage; a tunnel that is not running answers nothing.
     /// </summary>
-    public static void RequestState(Context context) => context.SendBroadcast(Broadcast(context, ActionQuery));
+    public const string ExtraWindowShown = "window-shown";
+
+    public static void RequestState(Context context, bool shown)
+    {
+        using var request = Broadcast(context, ActionQuery);
+        request.PutExtra(ExtraWindowShown, shown);
+        context.SendBroadcast(request);
+    }
 
     /// <summary>
     /// Asks a running tunnel to stop; a service the head could start instead is barred from the background.
@@ -1129,7 +1149,7 @@ public static class VpnBridge
     /// <summary>
     /// Sends the session rename command.
     /// </summary>
-    public static void RequestSessionRename(Context context) => context.SendBroadcast(Broadcast(context, ActionSessionRename));
+    private static void RequestSessionRename(Context context) => context.SendBroadcast(Broadcast(context, ActionSessionRename));
 
     /// <summary>
     /// Reads the session rename command.
@@ -1179,7 +1199,7 @@ public static class VpnBridge
     /// <summary>
     /// Reads the acknowledgement of a session rename.
     /// </summary>
-    public static VpnSessionRenameAck? ReadSessionRenameAck(VpnSessionRename rename) => WithRequest(() =>
+    private static VpnSessionRenameAck? ReadSessionRenameAck(VpnSessionRename rename) => WithRequest(() =>
     {
         var ack = ReadMessage<VpnSessionRenameAck>(SessionRenameAckPath());
         return ack?.RequestId == rename.RequestId && ack.SessionId == rename.SessionId ? ack : null;
@@ -1424,7 +1444,10 @@ public static class VpnBridge
     {
         try
         {
-            File.WriteAllText(SessionsPath(), report.ToPayload());
+            var path = SessionsPath();
+            var fresh = path + ".new";
+            File.WriteAllText(fresh, report.ToPayload());
+            File.Move(fresh, path, overwrite: true);
         }
         catch (Exception ex)
         {
@@ -1548,335 +1571,191 @@ public static class VpnBridge
     }
 
     /// <summary>
-    /// Leaves the probe for the tunnel to run.
+    /// Subscribes to readings for a visible card.
     /// </summary>
-    public static void WriteProbe(ProbeRequest request)
+    public static void RequestWatch(Context context, string watch, string? config)
     {
-        try
-        {
-            using var stream = File.Create(ProbePath());
-            JsonSerializer.Serialize(stream, request);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the probe failed: " + ex);
-        }
+        var intent = Broadcast(context, ActionWatch);
+        intent.PutExtra(ExtraLinkWatch, watch);
+        intent.PutExtra(ExtraLinkConfig, config);
+        context.SendBroadcast(intent);
     }
-
-    /// <summary>
-    /// Reads the probe the head left, nothing when there is none.
-    /// </summary>
-    public static ProbeRequest? ReadProbe()
-    {
-        try
-        {
-            var path = ProbePath();
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            using var stream = File.OpenRead(path);
-            var request = JsonSerializer.Deserialize<ProbeRequest>(stream);
-            return request is { Target.Length: > 0 } ? request : null;
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the probe failed: " + ex);
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Drops the probe, so a tunnel that starts later does not run it again.
-    /// </summary>
-    public static void ClearProbe()
-    {
-        try
-        {
-            File.Delete(ProbePath());
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the probe failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Writes what the probe measured for the head to read.
-    /// </summary>
-    public static void WriteProbeResult(string payload)
-    {
-        try
-        {
-            File.WriteAllText(ProbeResultPath(), payload);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the probe result failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Reads what the probe measured, an empty string while it is still running.
-    /// </summary>
-    public static string ReadProbeResult()
-    {
-        try
-        {
-            var path = ProbeResultPath();
-            return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the probe result failed: " + ex);
-            return string.Empty;
-        }
-    }
-
-    /// <summary>
-    /// Drops the result, so the next probe is not answered with the last one.
-    /// </summary>
-    public static void ClearProbeResult()
-    {
-        try
-        {
-            File.Delete(ProbeResultPath());
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the probe result failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Asks a running tunnel to take the probe the head left.
-    /// </summary>
-    public static void RequestProbe(Context context) => context.SendBroadcast(Broadcast(context, ActionProbe));
-
-    /// <summary>
-    /// Оставляет серверы карточек тоннельному процессу.
-    /// </summary>
-    public static void WriteCards(CardsRequest request)
-    {
-        try
-        {
-            using var stream = File.Create(CardsPath());
-            JsonSerializer.Serialize(stream, request);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the card servers failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Читает серверы карточек, оставленные головой; ничего, когда их нет.
-    /// </summary>
-    public static CardsRequest? ReadCards()
-    {
-        try
-        {
-            var path = CardsPath();
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            using var stream = File.OpenRead(path);
-            var request = JsonSerializer.Deserialize<CardsRequest>(stream);
-            return request is { Servers.Count: > 0 } ? request : null;
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the card servers failed: " + ex);
-            return null;
-        }
-    }
-
-    /// <summary>
-    /// Снимает заказ, чтобы поднявшийся позже туннель не мерил его заново.
-    /// </summary>
-    public static void ClearCards()
-    {
-        try
-        {
-            File.Delete(CardsPath());
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the card servers failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Пишет измеренное по карточкам для головы.
-    /// </summary>
-    public static void WriteCardsResult(string payload)
-    {
-        try
-        {
-            File.WriteAllText(CardsResultPath(), payload);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the card result failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Читает измеренное по карточкам; пустая строка, пока замер идёт.
-    /// </summary>
-    public static string ReadCardsResult()
-    {
-        try
-        {
-            var path = CardsResultPath();
-            return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the card result failed: " + ex);
-            return string.Empty;
-        }
-    }
-
-    /// <summary>
-    /// Снимает ответ, чтобы следующий замер не получил прошлый.
-    /// </summary>
-    public static void ClearCardsResult()
-    {
-        try
-        {
-            File.Delete(CardsResultPath());
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the card result failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Просит поднятый туннель померить серверы карточек, оставленные головой.
-    /// </summary>
-    public static void RequestCards(Context context) => context.SendBroadcast(Broadcast(context, ActionCards));
-
-    /// <summary>
-    /// Asks a running tunnel to keep its echoes at the watched pace and to say what the link shows.
-    /// </summary>
-    public static void RequestWatch(Context context) => context.SendBroadcast(Broadcast(context, ActionWatch));
 
     /// <summary>
     /// Asks the service to read its transport refresh.
     /// </summary>
     public static void RequestTransportRefresh(Context context) => context.SendBroadcast(Broadcast(context, ActionTransportRefresh));
 
-    /// <summary>
-    /// Leaves the configuration to move to for the tunnel to ask its server.
-    /// </summary>
-    public static void WriteSwitch(SwitchRequest request)
+    internal const string ExtraCommandId = "command-id";
+
+    public static async Task<string?> SendCommandAsync<T>(
+        Context context,
+        string action,
+        T request,
+        TimeSpan timeout,
+        CancellationToken ct) where T : class
     {
+        var id = Guid.NewGuid().ToString("N");
+        var folder = CommandFolder(id);
+        var requestPath = Path.Combine(folder, "request.json");
+        var resultPath = Path.Combine(folder, "result.json");
         try
         {
-            using var stream = File.Create(SwitchPath());
-            JsonSerializer.Serialize(stream, request);
+            Directory.CreateDirectory(folder);
+            WriteAtomic(requestPath, request);
+            return await WaitForCommandResultAsync(resultPath, ReadResult, Send, timeout, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the switch failed: " + ex);
+            global::Android.Util.Log.Warn("VpnBridge", "exchanging the VPN command failed: " + ex);
+            return null;
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+            catch (DirectoryNotFoundException)
+            {
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                global::Android.Util.Log.Warn("VpnBridge", "clearing the VPN command failed: " + ex);
+            }
+        }
+
+        string? ReadResult()
+        {
+            try
+            {
+                return ReadMessage<string>(resultPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            {
+                global::Android.Util.Log.Warn("VpnBridge", "reading the VPN command result failed: " + ex);
+                return null;
+            }
+        }
+
+        void Send()
+        {
+            using var intent = Broadcast(context, action);
+            intent.PutExtra(ExtraCommandId, id);
+            context.SendBroadcast(intent);
         }
     }
 
-    /// <summary>
-    /// Reads the configuration the head left, nothing when there is none.
-    /// </summary>
-    public static SwitchRequest? ReadSwitch()
+    public static Task<VpnSessionRenameAck?> WaitForSessionRenameAckAsync(
+        Context context,
+        VpnSessionRename rename,
+        TimeSpan timeout,
+        CancellationToken ct)
     {
+        var path = SessionRenameAckPath();
+        return WaitForCommandResultAsync(path, () => ReadSessionRenameAck(rename), () => RequestSessionRename(context),
+            timeout, ct);
+    }
+
+    private static async Task<T?> WaitForCommandResultAsync<T>(
+        string path,
+        Func<T?> read,
+        Action send,
+        TimeSpan timeout,
+        CancellationToken ct) where T : class
+    {
+        ct.ThrowIfCancellationRequested();
+        var folder = Path.GetDirectoryName(path)!;
+        var file = Path.GetFileName(path);
+        var changes = Channel.CreateBounded<byte>(1);
+        using var watcher = new FileSystemWatcher(folder, file) { NotifyFilter = NotifyFilters.FileName };
+        watcher.Created += ResultChanged;
+        watcher.Renamed += ResultChanged;
+        watcher.Error += WatchFailed;
         try
         {
-            var path = SwitchPath();
-            if (!File.Exists(path))
-            {
-                return null;
-            }
+            watcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("VpnBridge", error, "watching the VPN command result failed");
+        }
 
-            using var stream = File.OpenRead(path);
-            var request = JsonSerializer.Deserialize<SwitchRequest>(stream);
-            return request is { Config.Length: > 0 } ? request : null;
+        if (read() is { } existing)
+        {
+            return existing;
+        }
+
+        send();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            while (true)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                if (read() is { } result)
+                {
+                    return result;
+                }
+
+                await changes.Reader.ReadAsync(deadline.Token).ConfigureAwait(false);
+            }
+        }
+        catch (System.OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            return read();
+        }
+
+        void ResultChanged(object sender, FileSystemEventArgs change) => changes.Writer.TryWrite(0);
+
+        void WatchFailed(object sender, ErrorEventArgs change)
+        {
+            var ex = change.GetException();
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("VpnBridge", error, "watching the VPN command result was interrupted");
+            changes.Writer.TryWrite(0);
+        }
+    }
+
+    internal static T? ReadCommand<T>(string? id) where T : class
+    {
+        if (!Guid.TryParseExact(id, "N", out _))
+        {
+            return null;
+        }
+
+        var path = Path.Combine(CommandFolder(id!), "request.json");
+        try
+        {
+            return ReadMessage<T>(path);
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the switch failed: " + ex);
+            global::Android.Util.Log.Warn("VpnBridge", "reading the VPN command failed: " + ex);
             return null;
         }
     }
 
-    /// <summary>
-    /// Drops the configuration, so a tunnel that starts later does not ask about it.
-    /// </summary>
-    public static void ClearSwitch()
+    internal static void WriteCommandResult(string id, string payload)
     {
+        var path = Path.Combine(CommandFolder(id), "result.json");
         try
         {
-            File.Delete(SwitchPath());
+            WriteAtomic(path, payload);
+        }
+        catch (DirectoryNotFoundException)
+        {
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the switch failed: " + ex);
+            global::Android.Util.Log.Warn("VpnBridge", "writing the VPN command result failed: " + ex);
         }
     }
 
-    /// <summary>
-    /// Writes what the server said for the head to read.
-    /// </summary>
-    public static void WriteSwitchResult(string verdict)
-    {
-        try
-        {
-            File.WriteAllText(SwitchResultPath(), verdict);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "writing the switch verdict failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Reads what the server said, an empty string while it is still being asked.
-    /// </summary>
-    public static string ReadSwitchResult()
-    {
-        try
-        {
-            var path = SwitchResultPath();
-            return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "reading the switch verdict failed: " + ex);
-            return string.Empty;
-        }
-    }
-
-    /// <summary>
-    /// Drops the verdict, so the next switch is not answered with the last one.
-    /// </summary>
-    public static void ClearSwitchResult()
-    {
-        try
-        {
-            File.Delete(SwitchResultPath());
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("VpnBridge", "dropping the switch verdict failed: " + ex);
-        }
-    }
-
-    /// <summary>
-    /// Asks a running tunnel to take the switch the head left.
-    /// </summary>
-    public static void RequestSwitch(Context context) => context.SendBroadcast(Broadcast(context, ActionSwitch));
+    private static string CommandFolder(string id) =>
+        Path.Combine(Application.Context.CacheDir!.AbsolutePath!, "vpn-command-" + id);
 
     private static Intent Broadcast(Context context, string action)
     {
@@ -1924,26 +1803,27 @@ public static class VpnBridge
     private static string RouteTtlPath() =>
         Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", RouteTtlFile);
 
-    private static string ProbePath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", ProbeFile);
-
-    private static string ProbeResultPath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", ProbeResultFile);
-
-    private static string CardsPath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", CardsFile);
-
-    private static string CardsResultPath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", CardsResultFile);
-
-    private static string SwitchPath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", SwitchFile);
-
-    private static string SwitchResultPath() =>
-        Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", SwitchResultFile);
-
     private static string StagePath() =>
         Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", StageFile);
+
+#if DEBUG_COMMANDS
+    private static string StartupTrimMarker =>
+        Path.Combine(Application.Context.FilesDir!.AbsolutePath!, "skip-startup-memory-trim");
+
+    internal static bool StartupMemoryTrimEnabled => !File.Exists(StartupTrimMarker);
+
+    public static void SetStartupMemoryTrim(bool enabled)
+    {
+        if (enabled)
+        {
+            File.Delete(StartupTrimMarker);
+        }
+        else
+        {
+            File.WriteAllText(StartupTrimMarker, string.Empty);
+        }
+    }
+#endif
 
     private static string RecentPath() =>
         Path.Combine(Application.Context.FilesDir?.AbsolutePath ?? ".", RecentFile);

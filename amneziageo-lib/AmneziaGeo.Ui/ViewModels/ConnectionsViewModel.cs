@@ -242,7 +242,10 @@ internal partial class ConnectionsViewModel : ViewModelBase
     /// <summary>
     /// Whether the proxy admits nobody: a password is asked for and no account answers it.
     /// </summary>
-    public bool ProxyAdmitsNobody => !ProxyAnonymous && !ProxyAccounts.Any(account => account.User.Trim().Length > 0);
+    public bool ProxyAdmitsNobody => !ProxyAnonymous
+        && !ProxyAccounts.Any(account => account.IsIpAccount
+            ? account.SavedIpAccount is not null
+            : account.User.Trim().Length > 0);
 
     // The sources of the releases as the agent last listed them, in the order of the options.
     private IReadOnlyList<UpdateSourceEntry> _updateSources = [];
@@ -617,7 +620,12 @@ internal partial class ConnectionsViewModel : ViewModelBase
         HotspotSupported = snapshot.HotspotSupported;
         HotspotReason = snapshot.HotspotReason;
         HotspotRunning = snapshot.HotspotRunning;
-        HotspotErrorText = snapshot.HotspotError;
+        HotspotErrorText = snapshot.HotspotError switch
+        {
+            HotspotReasons.GatewayPending => Loc.Instance.Get("General_HotspotGatewayPending"),
+            HotspotReasons.WindowsActive => Loc.Instance.Get("General_HotspotWindowsActive"),
+            _ => snapshot.HotspotError,
+        };
         HotspotBandActual = snapshot.HotspotBandActual;
         HotspotClientCount = snapshot.HotspotClients;
         HotspotMaxClients = snapshot.HotspotMaxClients;
@@ -687,6 +695,40 @@ internal partial class ConnectionsViewModel : ViewModelBase
         if (!_suppressSettingPush)
         {
             _ = SetSettingAsync(SettingKeys.ProxyAnonymous, value ? "on" : "off");
+        }
+    }
+
+    partial void OnIsActiveSectionChanged(bool value)
+    {
+        if (value)
+        {
+            _ = ProbeWifiAsync();
+        }
+    }
+
+    partial void OnShareTabChanged(string value)
+    {
+        if (value == WifiTab)
+        {
+            _ = ProbeWifiAsync();
+        }
+    }
+
+    private async Task ProbeWifiAsync()
+    {
+        if (!OperatingSystem.IsLinux() || !IsActiveSection || !IsWifiTab)
+        {
+            return;
+        }
+
+        try
+        {
+            var command = new IpcCommand(IpcContract.OpProbeHotspot, []);
+            await _connection.SendCommandRawAsync(command).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
         }
     }
 
@@ -793,6 +835,36 @@ internal partial class ConnectionsViewModel : ViewModelBase
     }
 
     /// <summary>
+    /// Adds an address-bound account to the editor.
+    /// </summary>
+    [RelayCommand]
+    private void AddProxyIpAccount()
+    {
+        ProxyAccounts.Add(NewProxyIpAccount(null));
+    }
+
+    /// <summary>
+    /// Commits the address and password together.
+    /// </summary>
+    [RelayCommand]
+    private void SaveProxyIpAccount(ProxyAccountViewModel row)
+    {
+        if (!row.IsIpAccount || !ProxyCredentials.TryIpAccount(row.User, row.Password, out var account))
+        {
+            return;
+        }
+
+        if (ProxyAccounts.Any(other => !ReferenceEquals(other, row) && account.Address.Equals(other.SavedIpAccount?.Address)))
+        {
+            row.IpError = Loc.Instance.Get("General_ProxyIpDuplicate");
+            return;
+        }
+
+        row.SaveIpAccount(account);
+        PushProxyAccounts();
+    }
+
+    /// <summary>
     /// Drops one account row.
     /// </summary>
     [RelayCommand]
@@ -827,9 +899,18 @@ internal partial class ConnectionsViewModel : ViewModelBase
         }
     }
 
+    private ProxyAccountViewModel NewProxyIpAccount(ProxyIpAccount? account)
+    {
+        var address = account?.Address.ToString() ?? string.Empty;
+        var password = account?.Password ?? string.Empty;
+        return new ProxyAccountViewModel(address, password, PushProxyAccounts, isIpAccount: true, saved: account);
+    }
+
     private string ComposeProxyAccounts()
     {
-        return ProxyCredentials.Compose(ProxyAccounts.Select(a => new ProxyAccount(a.User, a.Password)));
+        var named = ProxyAccounts.Where(row => !row.IsIpAccount).Select(row => new ProxyAccount(row.User, row.Password));
+        var addresses = ProxyAccounts.Select(row => row.SavedIpAccount).OfType<ProxyIpAccount>();
+        return ProxyCredentials.Compose(named, addresses);
     }
 
     // The rows are rebuilt only when the agent carries something else, and not while an edit of the last seconds
@@ -842,10 +923,22 @@ internal partial class ConnectionsViewModel : ViewModelBase
             return;
         }
 
+        var ipRows = ProxyAccounts.Where(row => row.IsIpAccount).ToArray();
         ProxyAccounts.Clear();
         foreach (var account in ProxyCredentials.Parse(credentials))
         {
             ProxyAccounts.Add(NewProxyAccount(account.User, account.Password));
+        }
+
+        foreach (var account in ProxyCredentials.ParseIpAccounts(credentials).Values)
+        {
+            var current = ipRows.FirstOrDefault(row => row.SavedIpAccount == account);
+            ProxyAccounts.Add(current ?? NewProxyIpAccount(account));
+        }
+
+        foreach (var draft in ipRows.Where(row => row.SavedIpAccount is null))
+        {
+            ProxyAccounts.Add(draft);
         }
 
         OnPropertyChanged(nameof(ProxyAdmitsNobody));
@@ -930,7 +1023,7 @@ internal partial class ConnectionsViewModel : ViewModelBase
             rows.Add(new ProxyClientRow(client.Address, $"{name}{count} · {since}"));
         }
 
-        ProxyClientCount = clients.Sum(client => client.Connections);
+        ProxyClientCount = clients.Count;
         HasProxyClients = rows.Count > 0;
         Sync(ProxyClients, rows);
     }

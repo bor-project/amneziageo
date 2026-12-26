@@ -257,6 +257,11 @@ internal sealed record AppSettings
     /// </summary>
     public string HotspotBand { get; init; } = AmneziaGeo.Ipc.HotspotBands.Auto;
 
+    internal AmneziaGeo.Ipc.Fleet.BalancePolicy Balance()
+    {
+        return new AmneziaGeo.Ipc.Fleet.BalancePolicy(BalanceIntervalSeconds, BalanceStrikes, BalanceMarginPercent);
+    }
+
     /// <summary>
     /// The access point as the agent takes it; it stands on its own switch, apart from the proxy.
     /// </summary>

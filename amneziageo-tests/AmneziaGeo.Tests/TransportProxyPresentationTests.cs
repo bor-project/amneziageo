@@ -13,6 +13,77 @@ public sealed class TransportProxyPresentationTests
     private static readonly ProxyReference First = new("a5b67339-b508-4c20-a3c0-6457ea303f59", "first");
     private static readonly ProxyReference Second = new("a5b67339-b508-4c20-a3c0-6457ea303f59", "second");
 
+    [Theory]
+    [InlineData("websocket", "CDN.example", 443, "WebSocket · cdn.example:443")]
+    [InlineData("quic", "192.0.2.1", 8443, "QUIC · 192.0.2.1:8443")]
+    [InlineData("http", "[2001:db8::1]", 80, "HTTP · [2001:db8::1]:80")]
+    [InlineData("xhttp", "2001:db8::2", 443, "XHTTP · [2001:db8::2]:443")]
+    [InlineData("unlisted-secret", "cdn.example", 443, "cdn.example:443")]
+    public void HomeShowsOnlyTheEndpointAndKnownProtocol(
+        string transport,
+        string host,
+        int port,
+        string expected)
+    {
+        var summary = Summary(First) with
+        {
+            Name = "private-name",
+            Host = host,
+            Port = port,
+            Path = "/private-path?key=private-query#private-fragment",
+            Sources = ["private-source"],
+            Transport = transport,
+            DefinitionStamp = "private-identifier",
+            HasToken = true
+        };
+        var config = HomeItem(summary);
+        Assert.Equal(expected, config.HomeProxyLabel);
+    }
+
+    [Theory]
+    [InlineData("user:private@cdn.example", 443)]
+    [InlineData("cdn.example/private", 443)]
+    [InlineData("cdn.example?key=private", 443)]
+    [InlineData("cdn.example#private", 443)]
+    [InlineData("cdn.example%2Fprivate", 443)]
+    [InlineData("https://cdn.example", 443)]
+    [InlineData("cdn.example", 0)]
+    [InlineData("cdn.example", 65536)]
+    public void HomeDoesNotEchoAnInvalidEndpoint(string host, int port)
+    {
+        var summary = Summary(First) with { Host = host, Port = port };
+        var config = HomeItem(summary);
+        var unavailable = Loc.Instance.Get("Proxies_Unavailable");
+        Assert.Equal(unavailable, config.HomeProxyLabel);
+    }
+
+    [Fact]
+    public void HomeDoesNotReplaceTheSavedChoiceWithAnAlias()
+    {
+        var alias = Summary(Second) with { Aliases = [First] };
+        var config = HomeItem(alias);
+        var missing = Loc.Instance.Get("Proxies_Missing");
+        Assert.Equal(missing, config.HomeProxyLabel);
+        var withdrawn = Summary(First) with { Missing = true };
+        var entry = Entry(First, null);
+        var catalogue = new[] { alias, withdrawn };
+        config.ApplyTransportProxy(entry, catalogue);
+        Assert.Equal(missing, config.HomeProxyLabel);
+    }
+
+    private static ConfigItemViewModel HomeItem(TransportProxySummary summary)
+    {
+        var agent = new Agent();
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(agent, preferences);
+        var entry = Entry(First, null);
+        var snapshot = new StatusSnapshot("1", null, [entry], Active: false,
+            SelectedTarget: entry.Name, TransportProxies: [summary]);
+        host.Config.Apply(snapshot);
+        host.Home.Apply(snapshot);
+        return Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
+    }
+
     [Fact]
     public void GetIconsFollowSavedAndRunningMethodsIndependently()
     {

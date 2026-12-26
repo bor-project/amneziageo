@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using AmneziaGeo.Ipc.Fleet;
 
 namespace AmneziaGeo.Ipc;
@@ -249,4 +250,20 @@ public sealed record StatusSnapshot(
     string? DnsFailureReason = null,
     string? DnsConflictProcess = null,
     DialPathIssue RetryPathIssue = DialPathIssue.None,
-    string? RetryPathTarget = null);
+    string? RetryPathTarget = null,
+    ProtectionIssue ProtectionIssue = ProtectionIssue.None,
+    string? ProtectionProduct = null,
+    string? ProtectionTarget = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProbeOffer? ProbeOffer = null)
+{
+    /// <summary>
+    /// The completion time of the last Windows update check, in monotonic clock ticks.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? UpdateCheckCompleted { get; init; }
+    /// <summary>
+    /// Whether the agent accepts journal waits on the dedicated pipe.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SupportsLogFollow { get; init; }
+}

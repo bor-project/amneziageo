@@ -370,7 +370,7 @@ internal static class XHttpProbeClient
             if (!indexed && index == 0)
             {
                 var (name, huffman) = ReadString(block, ref offset);
-                namedStatus = huffman ? name.Span.SequenceEqual(StatusName) : name.Span.SequenceEqual(":status"u8);
+                namedStatus = IsStatusName(name.Span, huffman);
             }
 
             var value = indexed ? StaticStatus(index) : LiteralStatus(block, ref offset, namedStatus);
@@ -401,12 +401,20 @@ internal static class XHttpProbeClient
             return null;
         }
 
+        return DecodeStatus(value.Span, huffman);
+    }
+
+    internal static bool IsStatusName(ReadOnlySpan<byte> name, bool huffman) =>
+        huffman ? name.SequenceEqual(StatusName) : name.SequenceEqual(":status"u8);
+
+    internal static int? DecodeStatus(ReadOnlySpan<byte> raw, bool huffman)
+    {
         if (huffman)
         {
-            return HuffmanStatuses.TryGetValue(Convert.ToHexString(value.Span), out var code) ? code : null;
+            var encoded = Convert.ToHexString(raw);
+            return HuffmanStatuses.TryGetValue(encoded, out var code) ? code : null;
         }
 
-        var raw = value.Span;
         return raw.Length == 3 && raw[0] is >= (byte)'1' and <= (byte)'5' && raw[1] is >= (byte)'0' and <= (byte)'9'
             && raw[2] is >= (byte)'0' and <= (byte)'9' ? (raw[0] - '0') * 100 + (raw[1] - '0') * 10 + raw[2] - '0' : null;
     }

@@ -53,15 +53,35 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
     public string Source => _local ? Loc.Instance.Get("Proxies_Local")
         : _source.Length > 0 ? _source : Loc.Instance.Get("Proxies_Server");
     public string Availability => TransportProxyWords.Availability(_availability, _missing);
-    public string[] Transports { get; private set; } = ["WebSocket", "HTTP", "QUIC"];
+    public bool ShowLegacyTransport { get; private set; }
+    public bool QuicSelectable => _connection is not IQuicCapabilitySource capabilities || capabilities.QuicSupported == true;
+    public string? QuicSupportTip => _connection is IQuicCapabilitySource { QuicSupported: false }
+        ? Loc.Instance.Get("Proxies_PlatformUnsupported") : null;
+    public bool CanUseTransport => TransportIndex != 2 || QuicSelectable;
     public string[] Methods { get; } = ["GET", "POST"];
     public string CredentialLabel => Loc.Instance.Get(_legacy ? "Proxies_BasicCredential" : "Proxies_BearerCredential");
     public string Title => _cdn ? "CDN" : Loc.Instance.Get("Proxies_EditorTitle");
 
     [ObservableProperty]
     private string _name = string.Empty;
-    [ObservableProperty]
     private int _transportIndex;
+    public int TransportIndex
+    {
+        get => _transportIndex;
+        set
+        {
+            if (!_applying && value == 2 && !QuicSelectable)
+            {
+                OnPropertyChanged();
+                return;
+            }
+
+            if (SetProperty(ref _transportIndex, value))
+            {
+                UpdateTransport();
+            }
+        }
+    }
     [ObservableProperty]
     private int _methodIndex;
     [ObservableProperty]
@@ -118,10 +138,7 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         _missing = summary?.Missing == true;
         _name = local?.Proxy.Name ?? summary?.Name ?? string.Empty;
         _transportIndex = Index(local?.Proxy.Transport ?? summary?.Transport);
-        if (_transportIndex == 3)
-        {
-            Transports = ["WebSocket", "HTTP", "QUIC", "XHTTP"];
-        }
+        ShowLegacyTransport = _transportIndex == 3;
         _methodIndex = (local?.Proxy.Http?.Method ?? summary?.Http?.Method) == "POST" ? 1 : 0;
         _useCertificate = local?.Proxy.Tls.Enabled ?? summary?.UseCertificate ?? true;
         _host = local?.Proxy.Host ?? summary?.Host ?? string.Empty;
@@ -148,20 +165,47 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
         && ProxyTargetRules.Allows(_baseline.Targets, host, port) != ProxyTargetRules.Allows(Draft().Targets, host, port);
 
     partial void OnNameChanged(string value) { Changed(); OnPropertyChanged(nameof(Title)); }
-    partial void OnTransportIndexChanged(int value)
+    public async Task CheckQuicSupportAsync()
     {
-        if (value == 3 && Transports.Length == 3)
+        if (_connection is not IQuicCapabilitySource capabilities || capabilities.QuicSupported is not null)
         {
-            Transports = ["WebSocket", "HTTP", "QUIC", "XHTTP"];
-            OnPropertyChanged(nameof(Transports));
+            return;
         }
 
-        if (value == 2)
+        try
+        {
+            await capabilities.CheckQuicSupportAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceError("{0}", ex);
+        }
+
+        RefreshQuicSupport();
+    }
+
+    public void RefreshQuicSupport()
+    {
+        OnPropertyChanged(nameof(QuicSelectable));
+        OnPropertyChanged(nameof(QuicSupportTip));
+        OnPropertyChanged(nameof(CanUseTransport));
+    }
+
+    private void UpdateTransport()
+    {
+        if (TransportIndex == 3 && !ShowLegacyTransport)
+        {
+            ShowLegacyTransport = true;
+            OnPropertyChanged(nameof(ShowLegacyTransport));
+        }
+
+        if (TransportIndex == 2)
         {
             UseCertificate = true;
         }
 
         Changed();
+        OnPropertyChanged(nameof(CanUseTransport));
         OnPropertyChanged(nameof(CredentialLabel));
         OnPropertyChanged(nameof(ShowHttpMethod));
         OnPropertyChanged(nameof(CertificateEditable));
@@ -444,6 +488,7 @@ internal sealed partial class TransportProxyEditorViewModel : ViewModelBase, IEd
 
     public void RefreshWords()
     {
+        OnPropertyChanged(nameof(QuicSupportTip));
         OnPropertyChanged(nameof(Source));
         OnPropertyChanged(nameof(Availability));
         OnPropertyChanged(nameof(CredentialLabel));

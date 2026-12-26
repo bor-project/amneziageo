@@ -5,22 +5,18 @@ using System.Text;
 using System.Text.Json;
 
 using AmneziaGeo.Dal;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Windows.Tray;
 
 /// <summary>
-/// The agent presence link: a background thread that keeps the status pipe attached (announcing UI presence so
-/// the tunnel stays up while the GUI is closed), maps each snapshot to a tray state, and can send a disconnect.
-/// Kept deliberately free of reflection JSON so the native image stays small: commands are literal strings and
-/// snapshots are read field-by-field with Utf8JsonReader. Protocol mirrors AmneziaGeo.Ipc (IpcContract / IpcJson).
+/// Receives connection and update status and sends tray commands.
 /// </summary>
 internal static class AgentLink
 {
     // IpcContract.PipeName.
     private const string PipeName = "AmneziaGeo.Agent";
 
-    // IpcContract.OpAttachUi / OpSetConnection / OpCheckUpdate, camelCase per IpcJson naming policy.
-    private const string AttachCommand = "{\"type\":\"command\",\"command\":{\"op\":\"attach-ui\",\"args\":[]}}";
     private const string ConnectCommand = "{\"type\":\"command\",\"command\":{\"op\":\"set-connection\",\"args\":[\"connect\"]}}";
     private const string DisconnectCommand = "{\"type\":\"command\",\"command\":{\"op\":\"set-connection\",\"args\":[\"disconnect\"]}}";
     private const string CheckUpdateCommand = "{\"type\":\"command\",\"command\":{\"op\":\"check-update\",\"args\":[]}}";
@@ -34,7 +30,10 @@ internal static class AgentLink
 
     private static readonly UTF8Encoding _utf8 = new(false);
     private static readonly Lock _writeGate = new();
-    private static volatile StreamWriter? _writer;
+    private static readonly AutoResetEvent _retryNow = new(false);
+    private static StatusPipeRetryDelay _retryDelay;
+    private static Link? _link;
+    private static TaskCompletionSource? _downloadStopped;
     private static Action<int, bool, bool, bool, bool>? _onState;
     private static Action<bool, string>? _onUpdate;
     private static Action? _onDownloaded;
@@ -85,7 +84,7 @@ internal static class AgentLink
     /// <summary>
     /// Whether a setup download is currently running, so the tray can confirm before an exit cancels it (#21).
     /// </summary>
-    public static volatile bool DownloadInProgress;
+    public static bool DownloadInProgress => Volatile.Read(ref _downloadStopped) is not null;
 
     /// <summary>
     /// Current setup download progress in percent (0..100), shown in the tray menu while downloading (#17).
@@ -158,6 +157,20 @@ internal static class AgentLink
     }
 
     /// <summary>
+    /// Requests an immediate connection attempt.
+    /// </summary>
+    public static void RetryNow()
+    {
+        lock (_writeGate)
+        {
+            if (_link is null)
+            {
+                _retryNow.Set();
+            }
+        }
+    }
+
+    /// <summary>
     /// Tells the agent to bring the tunnel up (best-effort; ignored when the link is down).
     /// </summary>
     public static void SendConnect()
@@ -189,20 +202,52 @@ internal static class AgentLink
         Write(CancelDownloadCommand);
     }
 
+    /// <summary>
+    /// Cancels the active download and waits for it to stop.
+    /// </summary>
+    public static void CancelDownloadAndWait(TimeSpan timeout)
+    {
+        var stopped = Volatile.Read(ref _downloadStopped);
+        if (stopped is null)
+        {
+            return;
+        }
+
+        SendCancelDownload();
+        stopped.Task.Wait(timeout);
+    }
+
+    // Publishes the download state from the agent link.
+    private static void SetDownloadInProgress(bool downloading)
+    {
+        var stopped = _downloadStopped;
+        if (downloading == (stopped is not null))
+        {
+            return;
+        }
+
+        var next = downloading ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        Volatile.Write(ref _downloadStopped, next);
+        stopped?.SetResult();
+    }
+
     // Writes a command line to the agent; false while the link is down.
     private static bool Write(string line)
     {
-        var writer = _writer;
-        if (writer is null)
-        {
-            return false;
-        }
-
         try
         {
             lock (_writeGate)
             {
-                writer.WriteLine(line);
+                if (_link is not { } link)
+                {
+                    return false;
+                }
+
+                link.Writer.WriteLine(line);
+                if (link.Fallback)
+                {
+                    link.PendingAcks++;
+                }
             }
 
             return true;
@@ -243,110 +288,299 @@ internal static class AgentLink
         return _utf8.GetString(buffer.WrittenSpan);
     }
 
+    private static Link Connect()
+    {
+        try
+        {
+            return Open(PipeName + ".Tray", 0, fallback: false);
+        }
+        catch (TimeoutException)
+        {
+            return Open(PipeName, 0, fallback: true);
+        }
+    }
+
+    private static Link Open(string name, int timeout, bool fallback)
+    {
+        var stream = new NamedPipeClientStream(
+            ".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
+        try
+        {
+            stream.Connect(timeout);
+            return new Link(stream, fallback);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class Link : IDisposable
+    {
+        private readonly NamedPipeClientStream _stream;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public Link(NamedPipeClientStream stream, bool fallback)
+        {
+            _stream = stream;
+            Fallback = fallback;
+            Reader = new StreamReader(stream, _utf8, leaveOpen: true);
+            Writer = new StreamWriter(stream, _utf8, leaveOpen: true) { AutoFlush = true };
+        }
+
+        public StreamReader Reader { get; }
+        public StreamWriter Writer { get; }
+        public bool Fallback { get; }
+        public int PendingAcks { get; set; }
+
+        public void Dispose()
+        {
+            try
+            {
+                Writer.Dispose();
+            }
+            catch (IOException)
+            {
+            }
+            finally
+            {
+                Reader.Dispose();
+                _stream.Dispose();
+            }
+        }
+    }
+
+    private static Link? TryUpgrade(Link current)
+    {
+        lock (_writeGate)
+        {
+            if (current.PendingAcks != 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                var ready = Open(PipeName + ".Tray", 0, fallback: false);
+                _link = ready;
+                return ready;
+            }
+            catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
     private static void Loop()
     {
         while (true)
         {
             try
             {
-                // Impersonation level: the agent resolves which user's library the connection speaks for from the client token.
-                using var pipe = new NamedPipeClientStream(
-                    ".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Impersonation);
-                pipe.Connect(3000);
-                using var writer = new StreamWriter(pipe, _utf8) { AutoFlush = true };
-                using var reader = new StreamReader(pipe, _utf8);
-                _writer = writer;
-                Write(AttachCommand);
-                ClientLog.Attach(SendLog);
-
-                var prevUpdateAvail = false;
-                var prevUpdateVer = string.Empty;
-                var prevDownloaded = false;
-                var prevChecking = false;
-                var prevGeoTick = -1;
-                string? line;
-                while ((line = reader.ReadLine()) is not null)
-                {
-                    if (line.Length > 0 && TryReadState(line, out var state, out var connectFailed, out var disconnecting, out var disconnectFailed))
-                    {
-                        _onState?.Invoke(state, connectFailed, disconnecting, disconnectFailed, false);
-                        if (UpdateAvailable != prevUpdateAvail || !string.Equals(UpdateVersion, prevUpdateVer, StringComparison.Ordinal))
-                        {
-                            prevUpdateAvail = UpdateAvailable;
-                            prevUpdateVer = UpdateVersion;
-                            _onUpdate?.Invoke(UpdateAvailable, UpdateVersion);
-                        }
-
-                        // Ready-to-install edge; the handler dedups by version so a reconnect over a still-ready
-                        // download does not re-announce it.
-                        if (UpdateDownloaded && !prevDownloaded)
-                        {
-                            _onDownloaded?.Invoke();
-                        }
-
-                        prevDownloaded = UpdateDownloaded;
-
-                        // Download-failure edge (#8); the agent clears the flag when a download starts, so a later
-                        // failure fires again. The prev flag is static so a reconnect over a still-latched failure
-                        // does not re-warn.
-                        if (DownloadFailed && !_prevDownloadFailed)
-                        {
-                            _onDownloadFailed?.Invoke();
-                        }
-
-                        _prevDownloadFailed = DownloadFailed;
-
-                        // Manual-check finished edge (#15): the checking flag falling within this live session
-                        // announces the up-to-date result. A fresh connection starts prevChecking false, so a
-                        // check that completed during a link outage cannot spuriously fire it.
-                        if (prevChecking && !CheckInProgress)
-                        {
-                            _onCheckFinished?.Invoke();
-                        }
-
-                        prevChecking = CheckInProgress;
-
-                        // Geo-bases-updated edge: the agent bumps a monotonic tick when a refresh changed the local
-                        // bases. The first snapshot of a session seeds the baseline (prevGeoTick stays -1 until then)
-                        // so a reconnect over an already-high tick does not re-announce.
-                        if (prevGeoTick >= 0 && GeoUpdatedTick > prevGeoTick)
-                        {
-                            _onGeoUpdated?.Invoke();
-                        }
-
-                        prevGeoTick = GeoUpdatedTick;
-
-                        // Silent-resolver edge: the verdict holds while the conflict holds, so only its rise
-                        // warns. The prev flag is static, so a reconnect over a standing verdict stays quiet.
-                        if (NamesUnrouted is not null && !_prevDnsUnreachable)
-                        {
-                            _onNamesUnrouted?.Invoke();
-                        }
-
-                        _prevDnsUnreachable = NamesUnrouted is not null;
-                    }
-                    else if (line.Length > 0 && line.Contains(OwnedByOtherKey, StringComparison.Ordinal))
-                    {
-                        // The connect ack refusing us as a non-owner: the tray offers the takeover prompt.
-                        _onOwnedByOther?.Invoke();
-                    }
-                }
+                ReadLinksAsync().GetAwaiter().GetResult();
             }
             catch
             {
-                // fall through to reconnect
+                // Reconnect the status channel.
             }
 
             ClientLog.Detach();
-            _writer = null;
             HasActiveConfig = false;
             NamesUnrouted = null;
-            DownloadInProgress = false;
+            SetDownloadInProgress(false);
             DownloadPercent = 0;
             CheckInProgress = false;
             _onState?.Invoke(0, false, false, false, true);
-            Thread.Sleep(2000);
+            var delay = _retryDelay.Next();
+            _retryNow.WaitOne(delay);
         }
+    }
+
+    private static async Task ReadLinksAsync()
+    {
+        var prevUpdateAvail = false;
+        var prevUpdateVer = string.Empty;
+        var prevDownloaded = false;
+        var prevChecking = false;
+        var prevGeoTick = -1;
+        var link = (Link?)Connect();
+        lock (_writeGate)
+        {
+            _link = link;
+            _retryNow.Reset();
+        }
+
+        ClientLog.Attach(SendLog);
+        while (link is not null)
+        {
+            var current = link;
+            try
+            {
+                link = await ReadLinkAsync(current, Receive).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_writeGate)
+                {
+                    if (ReferenceEquals(_link, current))
+                    {
+                        _link = null;
+                    }
+                }
+
+                current.Dispose();
+            }
+        }
+
+        void Receive(string line)
+        {
+            if (line.Length > 0 && TryReadState(line, out var state, out var connectFailed, out var disconnecting, out var disconnectFailed))
+            {
+                _retryDelay.Reset();
+                _onState?.Invoke(state, connectFailed, disconnecting, disconnectFailed, false);
+                if (UpdateAvailable != prevUpdateAvail || !string.Equals(UpdateVersion, prevUpdateVer, StringComparison.Ordinal))
+                {
+                    prevUpdateAvail = UpdateAvailable;
+                    prevUpdateVer = UpdateVersion;
+                    _onUpdate?.Invoke(UpdateAvailable, UpdateVersion);
+                }
+
+                // Ready-to-install edge; the handler dedups by version so a reconnect over a still-ready
+                // download does not re-announce it.
+                if (UpdateDownloaded && !prevDownloaded)
+                {
+                    _onDownloaded?.Invoke();
+                }
+
+                prevDownloaded = UpdateDownloaded;
+
+                // Download-failure edge (#8); the agent clears the flag when a download starts, so a later
+                // failure fires again. The prev flag is static so a reconnect over a still-latched failure
+                // does not re-warn.
+                if (DownloadFailed && !_prevDownloadFailed)
+                {
+                    _onDownloadFailed?.Invoke();
+                }
+
+                _prevDownloadFailed = DownloadFailed;
+
+                // Manual-check finished edge (#15): the checking flag falling within this live session
+                // announces the up-to-date result. A fresh connection starts prevChecking false, so a
+                // check that completed during a link outage cannot spuriously fire it.
+                if (prevChecking && !CheckInProgress)
+                {
+                    _onCheckFinished?.Invoke();
+                }
+
+                prevChecking = CheckInProgress;
+
+                // Geo-bases-updated edge: the agent bumps a monotonic tick when a refresh changed the local
+                // bases. The first snapshot of a session seeds the baseline (prevGeoTick stays -1 until then)
+                // so a reconnect over an already-high tick does not re-announce.
+                if (prevGeoTick >= 0 && GeoUpdatedTick > prevGeoTick)
+                {
+                    _onGeoUpdated?.Invoke();
+                }
+
+                prevGeoTick = GeoUpdatedTick;
+
+                // Silent-resolver edge: the verdict holds while the conflict holds, so only its rise
+                // warns. The prev flag is static, so a reconnect over a standing verdict stays quiet.
+                if (NamesUnrouted is not null && !_prevDnsUnreachable)
+                {
+                    _onNamesUnrouted?.Invoke();
+                }
+
+                _prevDnsUnreachable = NamesUnrouted is not null;
+            }
+            else if (line.Length > 0 && line.Contains(OwnedByOtherKey, StringComparison.Ordinal))
+            {
+                // The connect ack refusing us as a non-owner: the tray offers the takeover prompt.
+                _onOwnedByOther?.Invoke();
+            }
+        }
+    }
+
+    private static async Task<Link?> ReadLinkAsync(Link current, Action<string> receive)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var upgradeRetry = new StatusPipeRetryDelay();
+        var probe = current.Fallback ? ScheduleUpgrade() : null;
+        while (true)
+        {
+            var read = current.Reader.ReadLineAsync(lifetime.Token).AsTask();
+            while (probe is not null && !read.IsCompleted)
+            {
+                var completed = await Task.WhenAny(read, probe).ConfigureAwait(false);
+                if (completed == read || read.IsCompleted)
+                {
+                    break;
+                }
+
+                var next = TryUpgrade(current);
+                if (next is not null)
+                {
+                    lifetime.Cancel();
+                    try
+                    {
+                        await read.ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is OperationCanceledException or IOException)
+                    {
+                    }
+
+                    return next;
+                }
+
+                probe = ScheduleUpgrade();
+            }
+
+            var line = await read.ConfigureAwait(false);
+            if (line is null)
+            {
+                lifetime.Cancel();
+                return null;
+            }
+
+            if (current.Fallback && IsAck(line))
+            {
+                lock (_writeGate)
+                {
+                    if (current.PendingAcks > 0)
+                    {
+                        current.PendingAcks--;
+                    }
+                }
+            }
+
+            receive(line);
+            if (probe is { IsCompletedSuccessfully: true })
+            {
+                var next = TryUpgrade(current);
+                if (next is not null)
+                {
+                    return next;
+                }
+
+                probe = ScheduleUpgrade();
+            }
+        }
+
+        Task ScheduleUpgrade()
+        {
+            var delay = upgradeRetry.Next();
+            return Task.Delay(delay, lifetime.Token);
+        }
+    }
+
+    private static bool IsAck(string line)
+    {
+        const string prefix = "{\"type\":\"ack\"";
+        return line.StartsWith(prefix, StringComparison.Ordinal);
     }
 
     // Maps a snapshot line to the three-way tray state, matching ConnectionViewModel.ConnState, plus the agent's
@@ -378,10 +612,17 @@ internal static class AgentLink
         var dnsFailureReason = default(string);
         var dnsConflictProcess = default(string);
 
-        var reader = new Utf8JsonReader(_utf8.GetBytes(json));
+        var bytes = _utf8.GetBytes(json);
+        var reader = new Utf8JsonReader(bytes);
         var prop = default(string);
         while (reader.Read())
         {
+            if (reader.CurrentDepth >= 2 && reader.TokenType is JsonTokenType.StartArray or JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+
             if (reader.TokenType == JsonTokenType.PropertyName)
             {
                 prop = reader.GetString();
@@ -486,7 +727,7 @@ internal static class AgentLink
         UpdateAvailable = updateAvail;
         UpdateDownloaded = updateDownloaded;
         UpdateInstalling = updateInstalling;
-        DownloadInProgress = updateDownloading;
+        SetDownloadInProgress(updateDownloading);
         DownloadPercent = updateDownloadPercent;
         DownloadFailed = updateFailed;
         CheckInProgress = updateChecking;

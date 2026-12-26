@@ -27,7 +27,13 @@ internal static class AppHost
         // Structured log store (ageo + routes tables in logs\log.db), shared by the agent and per-tunnel
         // processes over WAL. Registered by factory so the container owns and flushes it on shutdown; AppEntry
         // initializes it and binds the static routing-log writer to it.
-        builder.Services.AddSingleton(_ => new SqliteLogStore(TunnelPaths.LogDbFile(), verify: agentTarget is not null));
+        var logWrites = new LogRetentionSignal(LogRetentionSignal.ChangeName);
+        builder.Services.AddSingleton(logWrites);
+        builder.Services.AddSingleton(_ =>
+        {
+            var path = TunnelPaths.LogDbFile();
+            return new SqliteLogStore(path, verify: agentTarget is not null, changed: LogChangeFeed.Notify, appended: logWrites.OnAppended);
+        });
 
         // Live verbosity switch: shared by both processes, kept in sync with the "log-level" setting.
         var logLevel = new LogLevelController();
@@ -48,7 +54,8 @@ internal static class AppHost
                 .WriteTo.Sink(new LogDbSink(services.GetRequiredService<SqliteLogStore>(), recent, logLevel));
         });
 
-        RegisterServices(builder.Services, userRoot);
+        var isAgent = agentTarget is not null;
+        RegisterServices(builder.Services, userRoot, isAgent);
 
         if (agentTarget is not null)
         {
@@ -90,16 +97,28 @@ internal static class AppHost
         return builder.Build();
     }
 
-    private static void RegisterServices(IServiceCollection services, string userRoot)
+    private static void NotifySubscriptionSources()
+    {
+        SettingChangeSignal.Notify(SubscriptionRefreshService.ChangeName);
+    }
+
+    private static void RegisterServices(IServiceCollection services, string userRoot, bool isAgent)
     {
         services.AddSingleton<UserStoreRegistry>();
         // Shared machine store: geo sources/files and machine settings.
         services.AddSingleton(_ => new SqliteStateStore(TunnelPaths.MachineDbFile()));
-        services.AddSingleton(sp => new ScopedStoreFactory(sp.GetRequiredService<SqliteStateStore>(), sp.GetRequiredService<UserStoreRegistry>()));
+        services.AddSingleton(sp =>
+        {
+            var machine = sp.GetRequiredService<SqliteStateStore>();
+            var registry = sp.GetRequiredService<UserStoreRegistry>();
+            var relay = isAgent ? default(Action) : NotifySubscriptionSources;
+            return new ScopedStoreFactory(machine, registry, relay);
+        });
         services.AddSingleton<ActiveTunnelScope>();
         // Default composite store for this process: the machine store paired with this session's user library.
         services.AddSingleton<IStateStore>(sp => sp.GetRequiredService<ScopedStoreFactory>().For(userRoot));
         services.AddSingleton<AgentControl>();
+        services.AddSingleton<LogLevelWatcher>();
         services.AddSingleton<SessionBook>();
         // Single tunnel: it holds every duty. The agent replaces this with the set's own arbiter when the mode is on.
         services.AddSingleton<TunnelDutyRoster>();

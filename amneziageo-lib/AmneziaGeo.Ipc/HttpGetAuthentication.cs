@@ -11,7 +11,7 @@ internal sealed class HttpGetAuthentication
     private readonly byte[] _request;
     private readonly byte[] _response;
     private readonly byte[] _challenge;
-    internal string KeyId => Convert.ToHexStringLower(_identity);
+    internal string KeyId { get; }
 
     /// <summary>
     /// ctor
@@ -25,6 +25,7 @@ internal sealed class HttpGetAuthentication
 
         var secret = Encoding.UTF8.GetBytes(id.ToString("D"));
         _identity = SHA256.HashData(Encoding.UTF8.GetBytes("amneziageo.http-get.id.v2\0" + id.ToString("D")));
+        KeyId = Convert.ToHexStringLower(_identity);
         var salt = "amneziageo.http-get.v2"u8.ToArray();
         _request = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 32, salt, "request"u8.ToArray());
         _response = HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, 32, salt, "response"u8.ToArray());
@@ -41,7 +42,8 @@ internal sealed class HttpGetAuthentication
         Put(data, nonce);
         Put(data, epoch);
         Number(data, time);
-        Check(_challenge, data.ToArray(), signature);
+        var message = Written(data);
+        Check(_challenge, message, signature);
     }
 
     internal (byte[] Digest, string Signature) SignRequest(string path, IReadOnlyDictionary<string, string> query,
@@ -72,9 +74,15 @@ internal sealed class HttpGetAuthentication
             Put(data, pair.Value);
         }
 
-        Put(data, SHA256.HashData(payload));
-        var message = data.ToArray();
-        return (SHA256.HashData(message), Convert.ToBase64String(HMACSHA256.HashData(_request, message)));
+        var payloadHash = (Span<byte>)stackalloc byte[32];
+        SHA256.HashData(payload, payloadHash);
+        Put(data, payloadHash);
+        var message = Written(data);
+        var digest = SHA256.HashData(message);
+        var signature = (Span<byte>)stackalloc byte[32];
+        HMACSHA256.HashData(_request, message, signature);
+        var encoded = Convert.ToBase64String(signature);
+        return (digest, encoded);
     }
 
     internal void VerifyResponse(byte[] request, int status, byte[] epoch, ulong time, string version,
@@ -96,41 +104,66 @@ internal sealed class HttpGetAuthentication
         Put(data, sequence);
         Put(data, dropped);
         Put(data, fault);
-        Put(data, SHA256.HashData(body));
-        Check(_response, data.ToArray(), signature);
+        var bodyHash = (Span<byte>)stackalloc byte[32];
+        SHA256.HashData(body, bodyHash);
+        Put(data, bodyHash);
+        var message = Written(data);
+        Check(_response, message, signature);
     }
 
-    private static void Check(byte[] key, byte[] message, string signature)
+    private static void Check(byte[] key, ReadOnlySpan<byte> message, string signature)
     {
-        var decoded = new byte[32];
-        if (!Convert.TryFromBase64String(signature, decoded, out var count) || count != 32
-            || Convert.ToBase64String(decoded) != signature
-            || !CryptographicOperations.FixedTimeEquals(HMACSHA256.HashData(key, message), decoded))
+        var decoded = (Span<byte>)stackalloc byte[32];
+        if (!Convert.TryFromBase64String(signature, decoded, out var count) || count != 32)
+        {
+            throw new InvalidDataException("The HTTP GET signature is invalid.");
+        }
+
+        var canonical = (Span<char>)stackalloc char[44];
+        Convert.TryToBase64Chars(decoded, canonical, out _);
+        var calculated = (Span<byte>)stackalloc byte[32];
+        HMACSHA256.HashData(key, message, calculated);
+        if (!signature.AsSpan().SequenceEqual(canonical)
+            || !CryptographicOperations.FixedTimeEquals(calculated, decoded))
         {
             throw new InvalidDataException("The HTTP GET signature is invalid.");
         }
     }
 
-    private static void Put(Stream data, string text) => Put(data, Encoding.UTF8.GetBytes(text));
-
-    private static void Put(Stream data, byte[] value)
+    private static ReadOnlySpan<byte> Written(MemoryStream data)
     {
-        var length = new byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(length, checked((uint)value.Length));
+        var buffer = data.GetBuffer();
+        var count = checked((int)data.Length);
+        return buffer.AsSpan(0, count);
+    }
+
+    private static void Put(Stream data, string text)
+    {
+        var size = Encoding.UTF8.GetByteCount(text);
+        var buffer = size <= 256 ? stackalloc byte[size] : new byte[size].AsSpan();
+        Encoding.UTF8.GetBytes(text, buffer);
+        Put(data, buffer);
+    }
+
+    private static void Put(Stream data, ReadOnlySpan<byte> value)
+    {
+        var length = (Span<byte>)stackalloc byte[4];
+        var size = checked((uint)value.Length);
+        BinaryPrimitives.WriteUInt32BigEndian(length, size);
         data.Write(length);
         data.Write(value);
     }
 
     private static void Number(Stream data, ulong number)
     {
-        var value = new byte[8];
+        var value = (Span<byte>)stackalloc byte[8];
         BinaryPrimitives.WriteUInt64BigEndian(value, number);
         data.Write(value);
     }
 
     private static void Short(Stream data, ushort number)
     {
-        var value = new byte[2];
+        var value = (Span<byte>)stackalloc byte[2];
         BinaryPrimitives.WriteUInt16BigEndian(value, number);
         data.Write(value);
     }

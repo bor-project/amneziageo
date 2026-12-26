@@ -38,10 +38,17 @@ public sealed class WindowsLinkedVpnTests
         var reply = JsonSerializer.Serialize(peer with { Guarded = true });
         Assert.DoesNotContain("secret", reply, StringComparison.OrdinalIgnoreCase);
         var server = RuntimeSnapshotPipe.ServeAsync(name, (op, _) =>
-            Task.FromResult(op == RuntimeSnapshotPipe.OpVpnPeer ? reply : "null"), NullLogger.Instance, stop.Token);
+            Task.FromResult(op == RuntimeSnapshotPipe.OpGuardedVpnPeer ? reply : "null"), NullLogger.Instance, stop.Token);
         try
         {
-            var received = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, NullLogger.Instance, stop.Token).ConfigureAwait(false);
+            var pid = (uint)Environment.ProcessId;
+            var wrongPid = pid + 1;
+            var rejected = await RuntimeSnapshotPipe.ReadVpnPeerAsync(
+                name, wrongPid, true, NullLogger.Instance, stop.Token).ConfigureAwait(false);
+            Assert.Null(rejected);
+
+            var received = await RuntimeSnapshotPipe.ReadVpnPeerAsync(
+                name, pid, true, NullLogger.Instance, stop.Token).ConfigureAwait(false);
             Assert.NotNull(received);
             Assert.True(received.Guarded);
             Assert.True(ConfigRunner.Matches(received, Reserve));

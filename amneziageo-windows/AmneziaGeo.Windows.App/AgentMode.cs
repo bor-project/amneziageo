@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
@@ -6,10 +8,20 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class AgentMode
 {
-    private static readonly TimeSpan SettleStep = TimeSpan.FromMilliseconds(100);
+    internal const string ChangeName = @"Global\AmneziaGeo.MultiServer.Changed";
+    private TaskCompletionSource _progress = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private long _startingRevision;
+    private long _standingRevision = -1;
+
+    internal IDisposable? Listen(ILogger logger, string name = ChangeName)
+    {
+        return SettingChangeSignal.Listen(name, Wake, logger);
+    }
 
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Lock _wakeLock = new();
+    private long _revision;
+    internal long Revision => Interlocked.Read(ref _revision);
     private volatile bool _multiServer;
     private volatile bool _standing;
 
@@ -39,15 +51,42 @@ internal sealed class AgentMode
     /// </summary>
     public void Stood()
     {
-        _standing = true;
+        lock (_wakeLock)
+        {
+            _standing = true;
+            _standingRevision = _startingRevision;
+            SignalProgressLocked();
+        }
     }
 
     /// <summary>
     /// Marks the machine as changing over to the other supervisor.
     /// </summary>
-    public void Leaving()
+    public void Leaving(long revision)
     {
-        _standing = false;
+        lock (_wakeLock)
+        {
+            _standing = false;
+            _startingRevision = revision;
+        }
+    }
+
+    internal void ConfirmCurrent(long revision)
+    {
+        lock (_wakeLock)
+        {
+            if (_revision != revision)
+            {
+                return;
+            }
+
+            _startingRevision = revision;
+            if (_standing && _standingRevision != revision)
+            {
+                _standingRevision = revision;
+                SignalProgressLocked();
+            }
+        }
     }
 
     /// <summary>
@@ -55,13 +94,29 @@ internal sealed class AgentMode
     /// </summary>
     public void Wake()
     {
+        Request();
+    }
+
+    internal long Request()
+    {
         lock (_wakeLock)
         {
+            var revision = Interlocked.Increment(ref _revision);
+            SignalProgressLocked();
             if (_wake.CurrentCount == 0)
             {
                 _wake.Release();
             }
+
+            return revision;
         }
+    }
+
+    private void SignalProgressLocked()
+    {
+        var waiting = _progress;
+        _progress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        waiting.TrySetResult();
     }
 
     /// <summary>
@@ -73,23 +128,43 @@ internal sealed class AgentMode
     }
 
     /// <summary>
-    /// Wakes the switch and waits until the supervisor of the wanted mode stands; false when the budget runs out
-    /// first.
+    /// Waits for the requested supervisor to start.
     /// </summary>
-    public async Task<bool> SettleAsync(bool wanted, TimeSpan budget, CancellationToken ct)
+    internal async Task<bool> WaitForModeAsync(
+        bool wanted,
+        long revision,
+        TimeSpan budget,
+        CancellationToken ct)
     {
-        Wake();
-        var until = Environment.TickCount64 + (long)budget.TotalMilliseconds;
-        while (_multiServer != wanted || !_standing)
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(budget);
+        try
         {
-            if (Environment.TickCount64 >= until)
+            while (true)
             {
-                return false;
+                timeout.Token.ThrowIfCancellationRequested();
+                var (current, confirmed, next) = StandingOf(wanted, revision);
+                if (!current || confirmed)
+                {
+                    return confirmed;
+                }
+
+                await next.WaitAsync(timeout.Token).ConfigureAwait(false);
             }
-
-            await Task.Delay(SettleStep, ct).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
 
-        return true;
+    private (bool Current, bool Confirmed, Task Next) StandingOf(bool wanted, long revision)
+    {
+        lock (_wakeLock)
+        {
+            var current = _revision == revision;
+            var confirmed = current && _standingRevision == revision && _multiServer == wanted && _standing;
+            return (current, confirmed, _progress.Task);
+        }
     }
 }

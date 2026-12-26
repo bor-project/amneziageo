@@ -22,6 +22,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     private readonly DispatcherTimer _noticeTimer;
     private readonly DispatcherTimer _networkTimer;
     private readonly DispatcherTimer _linkTimer;
+    internal LinkCardWatch? CardLinks { get; }
 
     // Whether the window is on the screen, a look at the link is in flight, and the agent refused the question.
     private bool _seen = true;
@@ -41,6 +42,9 @@ internal partial class ConnectionViewModel : ViewModelBase
     // The configuration a dial is heading for, until the tunnel binds it.
     private string? _dialTarget;
     private int _connectionRequest;
+    private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
+    private StatusSnapshot? _disconnectSnapshot;
+    private event Action<StatusSnapshot>? DisconnectSnapshotChanged;
     private CancellationTokenSource? _probeCts;
     private bool _probedOnce;
     private string? _lastNotice;
@@ -206,6 +210,10 @@ internal partial class ConnectionViewModel : ViewModelBase
         };
         _linkTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LinkLossProbe.WatchedIntervalMs) };
         _linkTimer.Tick += (_, _) => _ = LookAsync();
+        if (connection is ILinkSampleSource samples)
+        {
+            CardLinks = new LinkCardWatch(connection, samples, LinkIsRunning, ApplyLinkSample, WatchLink);
+        }
         _networkTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _networkTimer.Tick += (_, _) =>
         {
@@ -226,7 +234,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// <summary>
     /// Whether the agent is asked every second what the running tunnel shows.
     /// </summary>
-    public bool LinkWatched => _linkTimer.IsEnabled;
+    public bool LinkWatched => _linkTimer.IsEnabled || CardLinks?.Watching == true;
 
     /// <summary>
     /// Tells whether the window is on the screen; the running tunnel is asked about only while it is.
@@ -255,6 +263,11 @@ internal partial class ConnectionViewModel : ViewModelBase
                 return;
             }
 
+            if (CardLinks is { } cards && (!cards.Legacy || !_seen || !IsConnected || !cards.HasVisibleLinks))
+            {
+                return;
+            }
+
             if (!ack.Ok)
             {
                 _lookRefused = true;
@@ -264,11 +277,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
             if (Put(ack.Message))
             {
-                OnPropertyChanged(nameof(CardProbeText));
-                OnPropertyChanged(nameof(CardProbeBrush));
-                OnPropertyChanged(nameof(CardLossText));
-                OnPropertyChanged(nameof(CardLossBrush));
-                OnPropertyChanged(nameof(LinkLossText));
+                NotifyLinkReading();
             }
         }
         finally
@@ -280,7 +289,15 @@ internal partial class ConnectionViewModel : ViewModelBase
     // Starts and stops the asking: a window on the screen, a tunnel up and an agent that knows the question.
     private void WatchLink()
     {
-        var on = _seen && IsConnected && IsTunnelActive && !_lookRefused;
+        var active = _seen && IsConnected && IsTunnelActive;
+        if (CardLinks is { Legacy: false } cards)
+        {
+            _linkTimer.Stop();
+            cards.SetActive(active);
+            return;
+        }
+
+        var on = active && !_lookRefused && (CardLinks is null || CardLinks.HasVisibleLinks);
         if (on == _linkTimer.IsEnabled)
         {
             return;
@@ -308,20 +325,53 @@ internal partial class ConnectionViewModel : ViewModelBase
                 continue;
             }
 
-            var row = _host.Config.Configs.FirstOrDefault(config => string.Equals(config.Name, read.Config, StringComparison.Ordinal));
-            var now = read.Now;
-            if (row is null || (row.LinkLossPercent == now.LossPercent && row.LinkLossStreak == now.LossStreak && row.LinkRttMs == now.RttMs))
-            {
-                continue;
-            }
-
-            row.LinkLossPercent = now.LossPercent;
-            row.LinkLossStreak = now.LossStreak;
-            row.LinkRttMs = now.RttMs;
-            moved |= ReferenceEquals(row, bound);
+            var row = LinkRow(read.Config);
+            moved |= PutReading(row, read.Now) && ReferenceEquals(row, bound);
         }
 
         return moved;
+    }
+
+    private ConfigItemViewModel? LinkRow(string name)
+    {
+        return _host.Config.Configs.FirstOrDefault(config => string.Equals(config.Name, name, StringComparison.Ordinal));
+    }
+
+    private bool LinkIsRunning(string name)
+    {
+        return string.Equals(name, BoundTarget, StringComparison.Ordinal)
+            || LinkRow(name)?.Status == ConnectionStatus.Connected;
+    }
+
+    private void ApplyLinkSample(LinkUpdate sample)
+    {
+        var row = LinkRow(sample.Config);
+        if (PutReading(row, sample.Now) && string.Equals(sample.Config, BoundTarget, StringComparison.Ordinal))
+        {
+            NotifyLinkReading();
+        }
+    }
+
+    private static bool PutReading(ConfigItemViewModel? row, LinkNow now)
+    {
+        if (row is null || (row.LinkLossPercent == now.LossPercent && row.LinkLossStreak == now.LossStreak && row.LinkRttMs == now.RttMs))
+        {
+            return false;
+        }
+
+        row.LinkLossPercent = now.LossPercent;
+        row.LinkLossStreak = now.LossStreak;
+        row.LinkRttMs = now.RttMs;
+        return true;
+    }
+
+    private void NotifyLinkReading()
+    {
+        OnPropertyChanged(nameof(CardProbeText));
+        OnPropertyChanged(nameof(CardProbeBrush));
+        OnPropertyChanged(nameof(CardLossText));
+        OnPropertyChanged(nameof(CardLossBrush));
+        OnPropertyChanged(nameof(LinkLossText));
     }
 
     // Sends the question about the link; a broken pipe leaves it unanswered.
@@ -370,7 +420,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
 
         WatchesNetwork = on;
-        if (on && _host.IsHome)
+        if (on && (_host.IsHome || !_probedOnce))
         {
             ProbeOnHomeShown();
         }
@@ -382,7 +432,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_host.IsHome)
+            if (_seen && WatchesNetwork && _host.IsHome)
             {
                 _networkTimer.Stop();
                 _networkTimer.Start();
@@ -409,7 +459,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     public bool CanToggleConnection => AlwaysOnRouting
         ? IsConnected
         : !Reconnecting && !DisconnectFailed && IsConnected
-            && BoundStatus != ConnectionStatus.Disconnecting && (ConnectionRequested || ActiveConfig is not null);
+            && BoundStatus != ConnectionStatus.Disconnecting && (ConnectionRequested || ActiveConfig?.Profile.CanConnect == true);
 
     protected bool ConnectionRequested => IsTunnelActive || BoundStatus == ConnectionStatus.Connecting;
 
@@ -514,6 +564,21 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public IBrush LinkChurnBrush => _orange;
 
+    private (string? Key, string? Product) _protectionWarning;
+
+    private const string GatewayLoopWarning = "Main_ProtectionGatewayLoop";
+
+    public bool ShowProtectionWarning => _protectionWarning.Key is not null;
+
+    public bool ShowNetworkRepairLink => _protectionWarning.Key == GatewayLoopWarning && _host.General.CanRepairNetwork;
+
+    public string ProtectionWarningText => _protectionWarning switch
+    {
+        ({ } key, { } product) => Loc.Instance.Get(key, product),
+        ({ } key, null) => Loc.Instance.Get(key),
+        _ => string.Empty,
+    };
+
     private string? _dnsFailureReason;
     private string? _dnsConflictProcess;
 
@@ -586,6 +651,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         1 => Loc.Instance.Get(ShowRetry ? "MainVm_ConnectHintRetrying" : "MainVm_ConnectHintConnecting"),
         2 => Loc.Instance.Get("MainVm_ConnectHintClickToDisconnect"),
         _ when ActiveConfig is null => Loc.Instance.Get("MainVm_ConnectHintSelectConfig"),
+        _ when ActiveConfig.Profile.ConnectRestriction is { } reason => reason,
         _ => Loc.Instance.Get("MainVm_ConnectHintClickToConnect"),
     };
 
@@ -603,7 +669,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     internal static string AttemptText(int failures) =>
         failures > 0 ? Loc.Instance.Get("MainVm_ConnectAttempt", failures + 1) : string.Empty;
 
-    public bool ShowRetryPathError => RetryPathIssue != DialPathIssue.None;
+    public bool ShowRetryPathError => !ShowProtectionWarning && RetryPathIssue != DialPathIssue.None;
 
     public string RetryPathErrorText => PathErrorText(RetryPathIssue);
 
@@ -644,7 +710,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         _ => _glyphGray,
     };
 
-    public IBrush ConnectStatusBrush => ServerSilent || ShowNamesUnrouted ? _orange : ConnState switch
+    public IBrush ConnectStatusBrush => ServerSilent || ShowNamesUnrouted || ShowProtectionWarning ? _orange : ConnState switch
     {
         2 => _textBlue,
         1 => _orange,
@@ -653,7 +719,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     public IBrush ConnectHintBrush => _hintBrush;
 
-    public Color TrayStatusColor => ServerSilent || ShowNamesUnrouted ? Color.FromRgb(0xE0, 0x90, 0x2F) : ConnState switch
+    public Color TrayStatusColor => ServerSilent || ShowNamesUnrouted || ShowProtectionWarning ? Color.FromRgb(0xE0, 0x90, 0x2F) : ConnState switch
     {
         2 => Color.FromRgb(0x2A, 0x6F, 0xDB),
         1 => Color.FromRgb(0xE0, 0x90, 0x2F),
@@ -679,6 +745,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public void Reset()
     {
+        _disconnectSnapshot = null;
         IsConnected = false;
         BoundStatus = ConnectionStatus.Disconnected;
         // The catalogue rows were dropped by Config.Reset, so the combo re-mirrors to «- не выбрано -» and
@@ -701,6 +768,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         DisconnectFailed = false;
         TakeoverPending = false;
         ApplyDnsWarning(null);
+        ApplyProtectionWarning(null);
     }
 
     /// <summary>
@@ -714,6 +782,8 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public virtual void Apply(StatusSnapshot snapshot)
     {
+        _disconnectSnapshot = snapshot;
+        DisconnectSnapshotChanged?.Invoke(snapshot);
         // First snapshot: the card leaves the loading state for the real connection UI.
         IsReady = true;
         BoundTarget = snapshot.BoundTarget;
@@ -727,14 +797,14 @@ internal partial class ConnectionViewModel : ViewModelBase
             IsTunnelActive = snapshot.Active;
         }
 
+        CardLinks?.Refresh();
         ApplySelection(snapshot);
         ApplyRetryPath(snapshot);
+        ApplyProtectionWarning(snapshot);
 
-        // First catalogue in hand: measure every server once, so the home list opens carrying real numbers.
-        if (!_probedOnce && _host.HasConfigs)
+        if (!_probedOnce)
         {
-            _probedOnce = true;
-            ProbeAllCommand.Execute(null);
+            ProbeOnHomeShown();
         }
 
         // Owning the tunnel clears a pending takeover prompt; while it stands, keep it across snapshots.
@@ -761,7 +831,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         // notice, not re-armed while the same one holds.
         string? notice = null;
         var reconnect = false;
-        if (snapshot.ConnectFailed)
+        if (snapshot.ConnectFailed && (!ShowProtectionWarning || KeptOnAnother(snapshot)))
         {
             notice = ConnectFailureNotice(snapshot);
             // Offer a retry from the banner: the failed dial left the tunnel down, so reconnect just re-dials (#11).
@@ -866,6 +936,41 @@ internal partial class ConnectionViewModel : ViewModelBase
             ? snapshot.RetryPathIssue : DialPathIssue.None;
     }
 
+    private void ApplyProtectionWarning(StatusSnapshot? snapshot)
+    {
+        var warning = default((string? Key, string? Product));
+        if (snapshot is not null && !_clearingActive && _retryPathSelection is null && _askedActive != false
+            && (!ToggleInFlight || IsTunnelActive) && ActiveConfig is { } config
+            && string.Equals(snapshot.ProtectionTarget, config.Name, StringComparison.Ordinal)
+            && snapshot.BoundStatus != ConnectionStatus.Disconnecting
+            && (snapshot.Active || snapshot.ConnectFailed || snapshot.BoundStatus == ConnectionStatus.Connecting || snapshot.RetryAttempt > 0))
+        {
+            var product = string.IsNullOrWhiteSpace(snapshot.ProtectionProduct) ? null : snapshot.ProtectionProduct;
+            warning = snapshot.ProtectionIssue switch
+            {
+                ProtectionIssue.LaunchDenied when product is not null => ("Main_ProtectionLaunchDeniedBy", product),
+                ProtectionIssue.LaunchDenied => ("Main_ProtectionLaunchDenied", null),
+                ProtectionIssue.NetworkDenied when product is not null => ("Main_ProtectionNetworkDeniedBy", product),
+                ProtectionIssue.NetworkDenied => ("Main_ProtectionNetworkDenied", null),
+                ProtectionIssue.GatewayDenied when product is not null => ("Main_ProtectionGatewayDeniedBy", product),
+                ProtectionIssue.GatewayDenied => ("Main_ProtectionGatewayDenied", null),
+                ProtectionIssue.GatewayOverload => ("Main_ProtectionGatewayOverload", null),
+                ProtectionIssue.GatewayLoop when snapshot.Active => (GatewayLoopWarning, null),
+                ProtectionIssue.InterferenceSuspected => ("Main_ProtectionInterferenceSuspected", null),
+                _ => default,
+            };
+        }
+
+        if (SetProperty(ref _protectionWarning, warning, nameof(ProtectionWarningText)))
+        {
+            OnPropertyChanged(nameof(ShowProtectionWarning));
+            OnPropertyChanged(nameof(ShowNetworkRepairLink));
+            OnPropertyChanged(nameof(ShowRetryPathError));
+            OnPropertyChanged(nameof(ConnectStatusBrush));
+            OnPropertyChanged(nameof(TrayStatusColor));
+        }
+    }
+
     private void ApplyDnsWarning(StatusSnapshot? snapshot)
     {
         var reason = snapshot?.DnsFailureReason;
@@ -926,6 +1031,11 @@ internal partial class ConnectionViewModel : ViewModelBase
     partial void OnIsConnectedChanged(bool value)
     {
         _lookRefused &= !value;
+        if (!value)
+        {
+            CardLinks?.Reset();
+        }
+
         WatchLink();
         _host.Config.NotifyActiveConfigChanged();
     }
@@ -971,6 +1081,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     partial void OnActiveConfigChanged(ConfigItemViewModel? oldValue, ConfigItemViewModel? newValue)
     {
         RetryPathIssue = DialPathIssue.None;
+        ApplyProtectionWarning(null);
         if (!_suppressActivePush)
         {
             _retryPathSelection = newValue?.Name;
@@ -1034,6 +1145,12 @@ internal partial class ConnectionViewModel : ViewModelBase
             return;
         }
 
+        if (IsTunnelActive && !row.Profile.CanConnect)
+        {
+            SyncActiveConfigChoice();
+            return;
+        }
+
         // Живой туннель едет за выбором: смена сервера на главной переносит его так же, как кнопка карточки.
         if (MovesWithSelection && IsTunnelActive && !string.Equals(BoundTarget, row.Name, StringComparison.Ordinal))
         {
@@ -1049,6 +1166,11 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     internal Task UseConfigAsync(ConfigItemViewModel row)
     {
+        if (IsTunnelActive && !row.Profile.CanConnect)
+        {
+            return Task.CompletedTask;
+        }
+
         if (MovesWithSelection && IsTunnelActive && !string.Equals(BoundTarget, row.Name, StringComparison.Ordinal))
         {
             return MoveTunnelAsync(row);
@@ -1072,6 +1194,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
         _clearingActive = true;
         RetryPathIssue = DialPathIssue.None;
+        ApplyProtectionWarning(null);
         try
         {
             if (IsTunnelActive && !await DisconnectAsync())
@@ -1111,8 +1234,7 @@ internal partial class ConnectionViewModel : ViewModelBase
             return false;
         }
 
-        await WaitForDisconnectAsync();
-        return true;
+        return await WaitForDisconnectAsync(name, fleetMember: false);
     }
 
     /// <summary>
@@ -1180,6 +1302,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     // к прежнему виду, и она мигнула бы.
     protected void AskActive(bool active)
     {
+        ApplyProtectionWarning(null);
         _askedActive = KeepsAsked ? active : null;
         _askedUntil = Environment.TickCount64 + AskWait;
         IsTunnelActive = active;
@@ -1252,7 +1375,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanDialConfig), AllowConcurrentExecutions = true)]
     protected virtual async Task ConnectConfig(ConfigItemViewModel? item)
     {
-        if (item is null)
+        if (item is null || !item.Profile.CanConnect)
         {
             return;
         }
@@ -1309,7 +1432,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     // Кнопка карточки: её запирают отсутствие агента, зависший снос и идущий перенос. Свой туннель карточка
     // снимает и посреди подъёма, чужой берёт только с закончившегося перехода.
-    protected virtual bool CanDialConfig(ConfigItemViewModel? item) => item is not null
+    protected virtual bool CanDialConfig(ConfigItemViewModel? item) => item?.Profile.CanConnect == true
         && IsConnected
         && !Reconnecting
         && !DisconnectFailed
@@ -1321,8 +1444,9 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public void ProbeOnHomeShown()
     {
-        if (!ProbeRunning && _host.HasConfigs)
+        if (_seen && !ProbeRunning && _host.HasConfigs)
         {
+            _probedOnce = true;
             ProbeAllCommand.Execute(null);
         }
     }
@@ -1604,6 +1728,11 @@ internal partial class ConnectionViewModel : ViewModelBase
             return;
         }
 
+        if (!ConnectionRequested && ActiveConfig?.Profile.CanConnect == false)
+        {
+            return;
+        }
+
         await ChangeConnectionAsync(ActiveConfig?.Name, !ConnectionRequested);
     }
 
@@ -1764,7 +1893,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// Reconnects the tunnel from the notice banner: disconnect, wait for teardown, then connect the active config.
     /// </summary>
     [RelayCommand]
-    private async Task Reconnect()
+    private async Task Reconnect(CancellationToken cancellationToken)
     {
         // A takeover prompt reuses this banner action: switch the tunnel to this account instead of reconnecting.
         if (TakeoverPending)
@@ -1790,13 +1919,22 @@ internal partial class ConnectionViewModel : ViewModelBase
             // A live tunnel is torn down first; a failed connect (#11) is already down, so skip straight to the dial.
             if (ConnState != 0)
             {
+                var target = _dialTarget ?? BoundTarget;
                 var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpSetConnection, ["disconnect"]));
                 if (!ack.Ok)
                 {
                     return;
                 }
 
-                await WaitForDisconnectAsync();
+                if (!await WaitForDisconnectAsync(target, fleetMember: false, cancellationToken))
+                {
+                    return;
+                }
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
             }
 
             if (ActiveConfig is not null)
@@ -1812,32 +1950,78 @@ internal partial class ConnectionViewModel : ViewModelBase
         }
     }
 
-    // Waits for the snapshot-driven state to reach disconnected, bounded to 15s so a stuck teardown still dials.
-    private async Task WaitForDisconnectAsync()
+    /// <summary>
+    /// Waits for the agent to confirm that the tunnel or the named fleet member stopped.
+    /// </summary>
+    internal async Task<bool> WaitForDisconnectAsync(
+        string? target,
+        bool fleetMember,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
-        for (var i = 0; i < 75 && ConnState != 0; i++)
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        DisconnectSnapshotChanged += Observe;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
         {
-            await Task.Delay(200);
+            if (_disconnectSnapshot is { } snapshot)
+            {
+                Observe(snapshot);
+            }
+
+            var expiry = Task.Delay(timeout ?? DisconnectTimeout, deadline.Token);
+            var completed = await Task.WhenAny(stopped.Task, expiry);
+            return completed == stopped.Task && !cancellationToken.IsCancellationRequested;
+        }
+        finally
+        {
+            DisconnectSnapshotChanged -= Observe;
+            deadline.Cancel();
+        }
+
+        void Observe(StatusSnapshot snapshot)
+        {
+            if (fleetMember)
+            {
+                var member = snapshot.Configs.FirstOrDefault(entry => string.Equals(entry.Name, target, StringComparison.Ordinal));
+                if (snapshot.Fleet is { } fleet
+                    && member is { Status: ConnectionStatus.Disconnected or ConnectionStatus.Idle }
+                    && !fleet.Servers.Any(entry => entry.Wanted && string.Equals(entry.Name, target, StringComparison.Ordinal)))
+                {
+                    stopped.TrySetResult();
+                }
+
+                return;
+            }
+
+            var targetStillUp = target is not null && snapshot.Configs.Any(entry =>
+                string.Equals(entry.Name, target, StringComparison.Ordinal)
+                && entry.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting);
+            if (!snapshot.Active && !targetStillUp
+                && snapshot.BoundStatus is not (ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting))
+            {
+                stopped.TrySetResult();
+            }
         }
     }
 
     /// <summary>
     /// Takes the running tunnel down and waits for the teardown, for an operation the agent refuses while it runs.
     /// </summary>
-    public async Task<bool> StopTunnelAsync()
+    public async Task<bool> StopTunnelAsync(CancellationToken cancellationToken = default)
     {
         if (ConnState == 0)
         {
             return true;
         }
 
-        if (!await DisconnectAsync())
+        var target = _dialTarget ?? BoundTarget;
+        if (cancellationToken.IsCancellationRequested || !await DisconnectAsync())
         {
             return false;
         }
 
-        await WaitForDisconnectAsync();
-        return ConnState == 0;
+        return await WaitForDisconnectAsync(target, fleetMember: false, cancellationToken);
     }
 
     // Switches the single machine-wide tunnel to this account after the owned-by-other prompt is accepted.

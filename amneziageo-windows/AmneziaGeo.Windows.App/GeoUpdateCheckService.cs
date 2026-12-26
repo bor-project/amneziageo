@@ -1,80 +1,120 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Periodically updates geo sources to their newest remote file.
+/// Schedules automatic updates of the rule databases.
 /// </summary>
-internal sealed class GeoUpdateCheckService(
-    SettingsStore settingsStore,
-    AgentStatusBroker broker,
-    AgentControl control,
-    ILogger<GeoUpdateCheckService> logger) : BackgroundService
+internal sealed class GeoUpdateCheckService : BackgroundService
 {
-    private static readonly TimeSpan _initialDelay = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan _disabledPoll = TimeSpan.FromMinutes(30);
+    internal const string ChangeName = @"Global\AmneziaGeo.GeoUpdateSchedule.Changed";
+    private static readonly TimeSpan InitialDelay = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ReconcileDelay = TimeSpan.FromMinutes(30);
     private const int MinIntervalHours = 1;
     private const int MaxIntervalHours = 24 * 7;
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
-    {
-        try
-        {
-            await Task.Delay(_initialDelay, ct);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
+    private readonly SettingsStore _settingsStore;
+    private readonly AgentStatusBroker _broker;
+    private readonly AgentControl _control;
+    private readonly ILogger<GeoUpdateCheckService> _logger;
 
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public GeoUpdateCheckService(
+        SettingsStore settingsStore,
+        AgentStatusBroker broker,
+        AgentControl control,
+        ILogger<GeoUpdateCheckService> logger)
+    {
+        _settingsStore = settingsStore;
+        _broker = broker;
+        _control = control;
+        _logger = logger;
+    }
+
+    protected override Task ExecuteAsync(CancellationToken ct) =>
+        RefreshScheduledAsync(_broker.UpdateAllSourcesAsync, TimeProvider.System, ChangeName, ct);
+
+    internal async Task RefreshScheduledAsync(
+        Func<CancellationToken, Task<int>> updateSources,
+        TimeProvider clock,
+        string changeName,
+        CancellationToken ct)
+    {
+        var changes = Channel.CreateBounded<byte>(1);
+        using var signal = SettingChangeSignal.Listen(changeName, Changed, _logger);
+        var firstCheck = clock.GetUtcNow() + InitialDelay;
+        var lastCheck = default(DateTimeOffset?);
+        var retryAt = default(DateTimeOffset?);
         while (!ct.IsCancellationRequested)
         {
-            // Skip geo checks without a tunnel: geo data only feeds an active tunnel's routing.
+            var vpnChange = _control.ChangeToken;
+            using var registration = vpnChange.UnsafeRegister(_ => Changed(), null);
+            var delay = Timeout.InfiniteTimeSpan;
             try
             {
-                await control.WaitUntilRunningAsync(ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
+                var (enabled, hours) = await _settingsStore.GeoScheduleAsync(ct).ConfigureAwait(false);
+                if (enabled && _control.Running)
+                {
+                    var intervalHours = Math.Clamp(hours, MinIntervalHours, MaxIntervalHours);
+                    var interval = TimeSpan.FromHours(intervalHours);
+                    var deadline = retryAt ?? (lastCheck + interval) ?? firstCheck;
+                    if (deadline <= clock.GetUtcNow())
+                    {
+                        if (changes.Reader.TryRead(out _))
+                        {
+                            continue;
+                        }
 
-            TimeSpan delay;
-            try
-            {
-                var settings = await settingsStore.LoadAsync(ct);
-                if (settings.GeoAutoCheck)
-                {
-                    var total = await broker.UpdateAllSourcesAsync(ct);
-                    logger.LogInformation("checking {Total} rule database(s) for a newer version; anything downloaded takes effect without reconnecting", total);
-                    // Return the materialization transient before the long sleep.
-                    MemoryReclaim.Trim();
-                    delay = TimeSpan.FromHours(Math.Clamp(settings.GeoCheckIntervalHours, MinIntervalHours, MaxIntervalHours));
-                }
-                else
-                {
-                    delay = _disabledPoll;
+                        var total = await updateSources(ct).ConfigureAwait(false);
+                        _logger.LogInformation("checking {Total} rule database(s) for a newer version; anything downloaded takes effect without reconnecting", total);
+                        MemoryReclaim.Trim();
+                        lastCheck = clock.GetUtcNow();
+                        retryAt = null;
+                        deadline = lastCheck.Value + interval;
+                    }
+
+                    delay = deadline - clock.GetUtcNow();
+                    if (delay < TimeSpan.Zero)
+                    {
+                        delay = TimeSpan.Zero;
+                    }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "the rule databases could not be checked for updates; the ones already downloaded keep working, next attempt in an hour");
-                delay = TimeSpan.FromHours(1);
+                _logger.LogWarning(ex, "the rule databases could not be checked for updates; the ones already downloaded keep working, next attempt in an hour");
+                delay = RetryDelay;
+                retryAt = clock.GetUtcNow() + delay;
             }
 
+            if (signal is null && (delay == Timeout.InfiniteTimeSpan || delay > ReconcileDelay))
+            {
+                delay = ReconcileDelay;
+            }
+
+            using var timeout = new CancellationTokenSource(delay, clock);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
             try
             {
-                await Task.Delay(delay, ct);
+                await changes.Reader.ReadAsync(wait.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (wait.IsCancellationRequested)
             {
-                return;
             }
+        }
+
+        void Changed()
+        {
+            changes.Writer.TryWrite(0);
         }
     }
 }

@@ -31,7 +31,7 @@
 
   NOTE: tunnel.dll and wintun.dll are published per arch, so a bundle only runs on the architecture it
   was built for - the x64 build installs on an arm64 machine but never raises a tunnel there, which is
-  why the BA refuses that pairing. The legacy wstunnel.exe client ships only in the x64 build.
+  why the BA refuses that pairing.
 
   The Version comes from -Version (the release tag), else 0.0.1.<git-commit-count>, and is stamped on
   both the bundle and the MSI; combined with the MSI MajorUpgrade/@AllowDowngrades this makes
@@ -412,13 +412,18 @@ function Build-Variant {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-    & (Join-Path $win 'tools\build-http-get.ps1') -Arch $Arch
+    $managedPublishArgs = @()
+    if ($SelfContained -and $releaseChannel -ne 'test') {
+        $managedArtifacts = Join-Path $bundleDir 'obj\without-createdump'
+        $managedPublishArgs = @('-p:ExcludeCreatedump=true', '--artifacts-path', $managedArtifacts)
+    }
+
     Write-Host "== publish backend (AmneziaGeo.Windows.App, $rid, $kind) =="
-    dotnet publish $appProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version "-p:BuildTarget=$buildTarget" $updateProps $channelProps $engineProps -o $stage
+    dotnet publish $appProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version "-p:BuildTarget=$buildTarget" $updateProps $channelProps $engineProps @managedPublishArgs -o $stage
     if ($LASTEXITCODE -ne 0) { throw "App publish failed ($LASTEXITCODE)" }
 
     Write-Host "== publish GUI (AmneziaGeo.Windows.Ui, $rid, $kind) =="
-    dotnet publish $uiProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version $iconProps -o $stage
+    dotnet publish $uiProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version $iconProps @managedPublishArgs -o $stage
     if ($LASTEXITCODE -ne 0) { throw "UI publish failed ($LASTEXITCODE)" }
 
     # The resident tray anchor, NativeAOT (self-contained native regardless of the App/Ui payload kind), into the
@@ -427,10 +432,16 @@ function Build-Variant {
     dotnet publish $trayProj -c $Configuration -r $rid -p:Version=$version $iconProps -o $stage
     if ($LASTEXITCODE -ne 0) { throw "Tray publish failed ($LASTEXITCODE)" }
 
-    # The console client, into the same stage: it talks to the agent over the pipe and ships beside it.
-    Write-Host "== publish console (AmneziaGeo.Windows.Cli, $rid) =="
-    dotnet publish $cliProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version -o $stage
-    if ($LASTEXITCODE -ne 0) { throw "Console publish failed ($LASTEXITCODE)" }
+    if ($releaseChannel -eq 'test') {
+        Write-Host "== publish console (AmneziaGeo.Windows.Cli, $rid) =="
+        dotnet publish $cliProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -p:Version=$version -o $stage
+        if ($LASTEXITCODE -ne 0) { throw "Console publish failed ($LASTEXITCODE)" }
+    }
+
+    $quicRuntime = Join-Path $stage 'native\quic\msquic.dll'
+    $appLocalQuic = Join-Path $stage 'msquic.dll'
+    [IO.File]::Copy($quicRuntime, $appLocalQuic, $true)
+    [IO.File]::Delete($quicRuntime)
 
     # Sign our libraries/exes in the stage BEFORE the MSI packs them, so the installed files are signed.
     Invoke-SignLibraries $stage
@@ -453,7 +464,7 @@ function Build-Variant {
     # ---- 3. publish the bootstrapper application ----
     if (Test-Path $baPublish) { Remove-Item -Recurse -Force $baPublish }
     Write-Host "== publish bootstrapper application ($rid, $kind) =="
-    dotnet publish $baProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false -o $baPublish
+    dotnet publish $baProj -c $Configuration -r $rid --self-contained $scStr -p:PublishTrimmed=false -p:PublishSingleFile=false @managedPublishArgs -o $baPublish
     if ($LASTEXITCODE -ne 0) { throw "BA publish failed ($LASTEXITCODE)" }
 
     $baExe = Join-Path $baPublish $baExeName

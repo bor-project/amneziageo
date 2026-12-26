@@ -335,7 +335,8 @@ internal sealed partial class ConfigTransportViewModel
         {
             return false;
         }
-        if (summary.Missing || summary.Fault == "proxy-platform-unsupported")
+        if (summary.Missing || summary.Fault == "proxy-platform-unsupported"
+            || summary.Transport == "quic" && _connection is IQuicCapabilitySource { QuicSupported: not true })
         {
             return false;
         }

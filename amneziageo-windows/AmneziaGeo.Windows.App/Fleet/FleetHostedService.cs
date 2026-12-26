@@ -142,7 +142,7 @@ internal sealed class FleetHostedService(
 
         // Stand the boot cleanup down the moment a tunnel is asked for: its own reconcile then owns adapter state.
         reconciler.Reconcile(WantsATunnel);
-        _ = RetryBootReconcileAsync(stoppingToken);
+        _ = reconciler.RetryBootAsync(WantsATunnel, stoppingToken);
         _ = BalanceAsync(stoppingToken);
 
         await SeedSelectionAsync(stoppingToken);
@@ -153,15 +153,17 @@ internal sealed class FleetHostedService(
         {
             // Latched before the set is read, so a request that lands while it is being served is not lost. The
             // stop is one of the three: the wait ends with the supervisor, not only with a request.
-            using (var change = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, fleet.ChangeToken, selected.ChangeToken))
+            var (revision, requested) = fleet.Changes();
+            var selection = selected.ChangeToken;
+            using (var change = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, requested, selection))
             using (var idle = CancellationTokenSource.CreateLinkedTokenSource(change.Token, live.ChangeToken))
             {
                 await SyncAsync(stoppingToken, change.Token).ConfigureAwait(false);
                 Mirror();
                 await PersistAsync(stoppingToken).ConfigureAwait(false);
-                if (!_retryRules && !change.IsCancellationRequested)
+                if (!_retryRules && !change.IsCancellationRequested && revision == fleet.Changes().Revision)
                 {
-                    live.Turned();
+                    live.Turned(revision);
                 }
 
                 if (_retryRules)
@@ -300,8 +302,7 @@ internal sealed class FleetHostedService(
     }
 
     // How long one server is given to come up before the next one behind it is asked for.
-    private static readonly TimeSpan RaiseStep = TimeSpan.FromMilliseconds(300);
-    private const int RaiseSteps = 40;
+    private static readonly TimeSpan RaiseLimit = TimeSpan.FromSeconds(12);
 
     // Brings the running tunnels in line with the set.
     private async Task SyncAsync(CancellationToken ct, CancellationToken change)
@@ -363,7 +364,7 @@ internal sealed class FleetHostedService(
 
             Start(name, ct);
             moved = true;
-            await SettleAsync(name, change);
+            await SettleAsync(name, change).ConfigureAwait(false);
         }
 
         if (moved)
@@ -406,7 +407,7 @@ internal sealed class FleetHostedService(
             }
 
             Start(name, ct);
-            await SettleAsync(name, change);
+            await SettleAsync(name, change).ConfigureAwait(false);
         }
 
         _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
@@ -459,26 +460,9 @@ internal sealed class FleetHostedService(
         return [.. names.OrderBy(name => place.TryGetValue(name, out var at) ? at : int.MaxValue)];
     }
 
-    // Waits for a server to come up or refuse before the next one is asked for. Any move of the set ends the
-    // wait, so a switch thrown again does not queue behind the one being raised.
-    private async Task SettleAsync(string name, CancellationToken change)
+    private Task SettleAsync(string name, CancellationToken change)
     {
-        for (var at = 0; at < RaiseSteps && !change.IsCancellationRequested; at++)
-        {
-            if (live.Of(name) is { Connected: true } or { ConnectFailed: true })
-            {
-                return;
-            }
-
-            try
-            {
-                await Task.Delay(RaiseStep, change);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
+        return _members[name].Control.WaitForConnectOutcomeAsync(RaiseLimit, change);
     }
 
     // Hands every tunnel of the set the ones standing alongside it and has them square their leak protection with
@@ -639,21 +623,24 @@ internal sealed class FleetHostedService(
     // Wakes the loop when a tunnel of the set stands up or gives up, so the rules addressed to it move with it.
     private async Task WatchAsync(FleetMember member, CancellationToken ct)
     {
-        var stood = member.Control.Connected;
-        var gaveUp = member.Control.ConnectFailed;
+        var stood = false;
+        var gaveUp = false;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await member.Control.WaitForStatusAsync(ct);
-                if (member.Control.Connected == stood && member.Control.ConnectFailed == gaveUp)
+                var status = member.Control.StatusToken;
+                var connected = member.Control.Connected;
+                var failed = member.Control.ConnectFailed;
+                if (connected != stood || failed != gaveUp)
                 {
-                    continue;
+                    stood = connected;
+                    gaveUp = failed;
+                    live.Stirred();
                 }
 
-                stood = member.Control.Connected;
-                gaveUp = member.Control.ConnectFailed;
-                live.Stirred();
+                await member.Control.WaitForStatusAsync(status, ct).ConfigureAwait(false);
+                selected.SignalStatus();
             }
         }
         catch (OperationCanceledException)
@@ -719,10 +706,12 @@ internal sealed class FleetHostedService(
         {
             try
             {
-                // Read every look, so a number changed on the settings screen lands on the one that follows.
-                var settings = await settingsStore.LoadAsync(ct);
-                fleet.SetPolicy(new BalancePolicy(settings.BalanceIntervalSeconds, settings.BalanceStrikes, settings.BalanceMarginPercent));
-                await Task.Delay(TimeSpan.FromSeconds(settings.BalanceIntervalSeconds), ct);
+                await selected.WaitUntilRunningAsync(ct).ConfigureAwait(false);
+                var settings = await settingsStore.LoadAsync(ct).ConfigureAwait(false);
+                var policy = settings.Balance();
+                fleet.SetPolicy(policy);
+                var interval = TimeSpan.FromSeconds(policy.IntervalSeconds);
+                await Task.Delay(interval, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -731,6 +720,7 @@ internal sealed class FleetHostedService(
 
             if (fleet.Rebalance(live.RoundTrips()))
             {
+                selected.SignalStatus();
                 logger.LogInformation("the balancer holds '{Name}' from now on; the tunnels take the rules riding it over again", fleet.Best);
             }
 
@@ -741,29 +731,6 @@ internal sealed class FleetHostedService(
                 _fallen = fallen;
                 live.Stirred();
             }
-        }
-    }
-
-    // Retries the boot reconcile while nothing is asked for: each bring-up reconciles on its own.
-    private async Task RetryBootReconcileAsync(CancellationToken ct)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(6), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            if (WantsATunnel())
-            {
-                return;
-            }
-
-            reconciler.Reconcile(WantsATunnel);
         }
     }
 

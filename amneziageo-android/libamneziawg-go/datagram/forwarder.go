@@ -19,9 +19,6 @@ import (
 // Столько сокет живёт без пакетов.
 const Idle = 120 * time.Second
 
-// Шаг, с которым ищем простаивающие сокеты.
-const sweepEvery = 30 * time.Second
-
 // Самый длинный ответ, который отдаёт сокет.
 const maxAnswer = 65507
 
@@ -68,17 +65,18 @@ type Forwarder struct {
 	Dropped atomic.Uint64
 	Refused atomic.Uint64
 
-	stop chan struct{}
-	once sync.Once
+	stop    chan struct{}
+	changes chan struct{}
+	once    sync.Once
 }
 
 // New поднимает пересыльщик: ответы вписываются в tun, каждый сокет до отправки проходит отметку.
 func New(tun Writer, mtu int, control Control) *Forwarder {
-	return start(tun, mtu, control, Idle, sweepEvery)
+	return start(tun, mtu, control, Idle)
 }
 
-// Поднимает пересыльщик с заданным сроком простоя и шагом уборки.
-func start(tun Writer, mtu int, control Control, idle, every time.Duration) *Forwarder {
+// Поднимает пересыльщик с заданным сроком простоя.
+func start(tun Writer, mtu int, control Control, idle time.Duration) *Forwarder {
 	f := &Forwarder{
 		tun:     tun,
 		mtu:     mtu,
@@ -86,9 +84,10 @@ func start(tun Writer, mtu int, control Control, idle, every time.Duration) *For
 		control: control,
 		flows:   make(map[endpoint]*flow),
 		stop:    make(chan struct{}),
+		changes: make(chan struct{}, 1),
 	}
 	f.pieces.wait = cutWait
-	go f.sweep(every)
+	go f.sweep()
 	return f
 }
 
@@ -137,6 +136,7 @@ func (f *Forwarder) Send(packet []byte) bool {
 func (f *Forwarder) piece(packet []byte, ihl int) {
 	whole, lost := f.pieces.add(packet, ihl, time.Now().UnixNano())
 	f.Dropped.Add(uint64(lost))
+	f.changed()
 	if whole == nil {
 		return
 	}
@@ -197,6 +197,7 @@ func (f *Forwarder) lookup(key endpoint) *flow {
 	}
 	f.flows[key] = fl
 	f.mu.Unlock()
+	f.changed()
 
 	go f.receive(fl)
 	return fl
@@ -325,30 +326,55 @@ func (f *Forwarder) drop(fl *flow) {
 	f.mu.Lock()
 	if f.flows[fl.key] == fl {
 		delete(f.flows, fl.key)
+		f.changed()
 	}
 	f.mu.Unlock()
 	fl.conn.Close()
 }
 
-// Закрывает сокеты, по которым давно не шло пакетов ни в одну сторону.
-func (f *Forwarder) sweep(every time.Duration) {
-	ticker := time.NewTicker(every)
-	defer ticker.Stop()
+func (f *Forwarder) changed() {
+	select {
+	case f.changes <- struct{}{}:
+	default:
+	}
+}
+
+// Закрывает простаивающие сокеты и удаляет просроченные фрагменты.
+func (f *Forwarder) sweep() {
 	for {
+		now := time.Now().UnixNano()
+		lost, next := f.pieces.expire(now)
+		f.Dropped.Add(uint64(lost))
+
+		f.mu.Lock()
+		for key, fl := range f.flows {
+			expires := fl.last.Load() + int64(f.idle)
+			if expires <= now {
+				fl.conn.Close()
+				delete(f.flows, key)
+			} else if next == 0 || expires < next {
+				next = expires
+			}
+		}
+		f.mu.Unlock()
+
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if next != 0 {
+			timer = time.NewTimer(time.Until(time.Unix(0, next)))
+			expired = timer.C
+		}
 		select {
 		case <-f.stop:
-			return
-		case <-ticker.C:
-			f.Dropped.Add(uint64(f.pieces.expire(time.Now().UnixNano())))
-			deadline := time.Now().Add(-f.idle).UnixNano()
-			f.mu.Lock()
-			for key, fl := range f.flows {
-				if fl.last.Load() < deadline {
-					fl.conn.Close()
-					delete(f.flows, key)
-				}
+			if timer != nil {
+				timer.Stop()
 			}
-			f.mu.Unlock()
+			return
+		case <-f.changes:
+		case <-expired:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }

@@ -89,6 +89,76 @@ public sealed class ProxyEndpointCaptionsTests
         Assert.Equal("Wi-Fi network", Loc.GetIn("en", "General_ProxyPlaceWifi"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheClientCount_FollowsTheClientsUntilTheirLastConnectionCloses(bool anonymous)
+    {
+        var connections = new ConnectionsViewModel(new Silent());
+        var since = DateTimeOffset.UtcNow;
+        var first = new ProxyClientEntry("192.168.1.47", string.Empty, 3, since);
+        var second = new ProxyClientEntry("192.168.1.49", string.Empty, 2, since);
+        var snapshot = new StatusSnapshot("1.0", null, [])
+        {
+            ProxyEnabled = true,
+            ProxyAnonymous = anonymous,
+            ProxyCredentials = anonymous ? string.Empty : "example:password",
+        };
+
+        connections.Apply(snapshot with { ProxyClients = [first] });
+        Assert.Equal(1, connections.ProxyClientCount);
+        var row = Assert.Single(connections.ProxyClients);
+        var connectionCount = Loc.Instance.Get("General_ProxyClientConnections", 3);
+        Assert.Contains(connectionCount, row.Detail, StringComparison.Ordinal);
+
+        connections.Apply(snapshot with { ProxyClients = [first, second] });
+        Assert.Equal(2, connections.ProxyClientCount);
+
+        var lastConnection = first with { Connections = 1 };
+        connections.Apply(snapshot with { ProxyClients = [lastConnection, second] });
+        Assert.Equal(2, connections.ProxyClientCount);
+
+        connections.Apply(snapshot with { ProxyClients = [second] });
+        Assert.Equal(1, connections.ProxyClientCount);
+
+        connections.Apply(snapshot with { ProxyClients = [] });
+        Assert.Equal(0, connections.ProxyClientCount);
+        Assert.Empty(connections.ProxyClients);
+    }
+
+    [Fact]
+    public void TheIpAccountEditor_SavesBothFieldsTogetherAndRejectsDuplicateAddresses()
+    {
+        var connection = new Silent();
+        var connections = new ConnectionsViewModel(connection);
+        var snapshot = new StatusSnapshot("1.0", null, []) { ProxyCredentials = "named:named-pass" };
+        connections.Apply(snapshot);
+
+        connections.AddProxyIpAccountCommand.Execute(null);
+        var row = Assert.Single(connections.ProxyAccounts, account => account.IsIpAccount);
+        row.User = "192.168.1.47";
+        row.Password = "ip-pass";
+        Assert.Empty(connection.Commands);
+        Assert.True(row.CanSaveIpAccount);
+
+        connections.SaveProxyIpAccountCommand.Execute(row);
+
+        var command = Assert.Single(connection.Commands);
+        Assert.Equal(SettingKeys.ProxyCredentials, command.Args[0]);
+        Assert.Equal("named", Assert.Single(ProxyCredentials.Parse(command.Args[1])).User);
+        var saved = Assert.Single(ProxyCredentials.ParseIpAccounts(command.Args[1])).Value;
+        Assert.Equal("192.168.1.47", saved.Address.ToString());
+        Assert.Equal("ip-pass", saved.Password);
+        Assert.False(row.CanSaveIpAccount);
+
+        connections.AddProxyIpAccountCommand.Execute(null);
+        var duplicate = connections.ProxyAccounts.Last();
+        duplicate.User = "192.168.1.47";
+        connections.SaveProxyIpAccountCommand.Execute(duplicate);
+        Assert.Single(connection.Commands);
+        Assert.NotEmpty(duplicate.IpError);
+    }
+
     // The rows of the tab after one snapshot with the proxy on.
     private static IReadOnlyList<ProxyEndpointRow> Rows(IReadOnlyList<string> addresses, IReadOnlyList<string>? places)
     {
@@ -122,7 +192,13 @@ public sealed class ProxyEndpointCaptionsTests
         {
         }
 
-        public Task<IpcAck> SendCommandAsync(IpcCommand command) => Task.FromResult(new IpcAck(true, string.Empty));
+        public List<IpcCommand> Commands { get; } = [];
+
+        public Task<IpcAck> SendCommandAsync(IpcCommand command)
+        {
+            Commands.Add(command);
+            return Task.FromResult(new IpcAck(true, string.Empty));
+        }
 
         public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => SendCommandAsync(command);
 

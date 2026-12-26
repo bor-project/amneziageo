@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using AmneziaGeo.Routing;
 using Xunit;
 
@@ -76,6 +77,26 @@ public sealed class SocketTablesTests
         SocketTables.Peers(lines, null, peers);
 
         Assert.Empty(peers);
+    }
+
+    [Fact]
+    public void ReadHandlesRowsAcrossBuffersAndWithoutAFinalNewline()
+    {
+        var padding = new string(' ', 20_000);
+        var first = Streams[0];
+        var second = Streams[1];
+        var last = Streams[2];
+        var text = $"{first}{padding}\r\n{second}\n{last}";
+        var bytes = Encoding.ASCII.GetBytes(text);
+        using var stream = new MemoryStream(bytes);
+        var rows = SocketTables.Read(stream);
+        var accepting = SocketTables.ListeningPorts(rows);
+        var peers = new HashSet<uint>();
+
+        SocketTables.AddPeers(rows, accepting, peers);
+
+        Assert.Equal(new[] { 0x1E6E }, accepting);
+        Assert.Equal(new[] { Numeric("198.18.10.7") }, peers);
     }
 
     private static uint Numeric(string address)

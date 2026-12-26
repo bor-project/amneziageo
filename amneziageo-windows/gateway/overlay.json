@@ -1,0 +1,7 @@
+{
+  "Replace": {
+    "../sing-tun/internal/wintun/dll_windows.go": "overlay/dll_windows.go",
+    "../sing-tun/internal/wintun/dll_windows_amd64.go": "",
+    "../sing-tun/internal/wintun/dll_windows_arm64.go": ""
+  }
+}

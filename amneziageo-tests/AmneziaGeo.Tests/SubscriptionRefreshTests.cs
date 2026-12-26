@@ -196,7 +196,7 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ForeignProtocolsInTheFeed_AreSkipped()
+    public async Task MixedFeed_ImportsVlessAndAmneziaAndSkipsUnsupportedProtocols()
     {
         _feed.Body = Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join(
             '\n',
@@ -208,7 +208,7 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
 
         var result = await _refresher.RefreshAsync(Fresh(), default);
 
-        Assert.Equal(1, result.Added);
+        Assert.Equal(2, result.Added);
     }
 
     [Fact]

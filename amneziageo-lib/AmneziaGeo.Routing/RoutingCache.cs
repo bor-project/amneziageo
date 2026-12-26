@@ -117,7 +117,7 @@ public sealed class RoutingCache
     private GeoIpRanges _pinned;
     // The tunnel adapter's own addresses, which a packet never leaves this machine for.
     private FrozenSet<uint> _own = FrozenSet<uint>.Empty;
-    // The networks this machine stands in that a range of the list covers.
+    // Connected networks kept off application routes.
     private GeoIpRanges _local = GeoIpRanges.Build([]);
     private IReadOnlyList<string> _pinnedRoutes;
     private readonly IRouteApplier _applier;
@@ -154,6 +154,7 @@ public sealed class RoutingCache
         return check?.Invoke(entry.Address) == true;
     }
     private int _size;
+    private SemaphoreSlim? _firstEntry;
     private int _applied;
     private int _installed;
     private int _reclaimed;
@@ -165,6 +166,15 @@ public sealed class RoutingCache
     private readonly SemaphoreSlim _writing = new(1, 1);
     private MemoryBinding? _memory;
     private long _persistedAt;
+    private MemoryBinding? _savedBinding;
+    private HotRoute[] _savedRoutes = [];
+
+    private readonly record struct HotRoute(
+        long Touch,
+        uint Address,
+        RouteVerdict Verdict,
+        bool ByName,
+        bool ByApp);
 
     /// <summary>
     /// ctor
@@ -349,12 +359,41 @@ public sealed class RoutingCache
     }
 
     /// <summary>
-    /// Names the networks this machine stands in that a range of the list covers: an application rule leaves their
-    /// addresses on the path of the machine.
+    /// Releases application routes to newly connected networks.
     /// </summary>
     public void Stand(IReadOnlyList<string> networks)
     {
-        Volatile.Write(ref _local, GeoIpRanges.Build(networks));
+        var local = GeoIpRanges.Build(networks);
+        var previous = Interlocked.Exchange(ref _local, local);
+        var oldRanges = previous.Spans;
+        if (local.Count == 0 || local.Spans.SequenceEqual(oldRanges))
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        var rules = Volatile.Read(ref _rules);
+        foreach (var pair in _entries)
+        {
+            var entry = pair.Value;
+            if (!entry.ByApp || entry.Plan == RoutePlan.External || !local.Contains(pair.Key))
+            {
+                continue;
+            }
+
+            entry.ByApp = false;
+            entry.DirectApplication = false;
+            var verdict = entry.ByName ? entry.Verdict : Evaluate(rules, pair.Key);
+            Reclassify(entry, verdict, now);
+        }
+    }
+
+    /// <summary>
+    /// Checks the connected IPv4 networks.
+    /// </summary>
+    public bool IsLocal(IPAddress address)
+    {
+        return GeoIpRanges.TryToNumeric(address, out var value) && Volatile.Read(ref _local).Contains(value);
     }
 
     /// <summary>
@@ -435,7 +474,9 @@ public sealed class RoutingCache
             return;
         }
 
-        Admit(address, now, app, directApplication: direct);
+        var claimed = app && !Volatile.Read(ref _local).Contains(address);
+        var directClaim = claimed && direct;
+        Admit(address, now, claimed, directApplication: directClaim);
     }
 
     /// <summary>
@@ -567,16 +608,19 @@ public sealed class RoutingCache
         lock (entry)
         {
             entry.ByName = forced.ByName;
-            entry.ByApp = forced.ByApp;
-            entry.DirectApplication = forced.DirectApplication;
-            if (entry.Verdict == forced.Verdict && entry.Plan == forced.Plan)
+            var localClaim = forced.ByApp && Volatile.Read(ref _local).Contains(forced.Address);
+            entry.ByApp = forced.ByApp && !localClaim;
+            entry.DirectApplication = forced.DirectApplication && !localClaim;
+            var rules = Volatile.Read(ref _rules);
+            var plan = localClaim ? Decide(rules, forced.Verdict, forced.Address) : forced.Plan;
+            if (entry.Verdict == forced.Verdict && entry.Plan == plan)
             {
                 return;
             }
 
             Release(entry, generation, filters, withdrawn);
             entry.Verdict = forced.Verdict;
-            entry.Plan = forced.Plan;
+            entry.Plan = plan;
         }
 
         _applier.RemoveTunnel(withdrawn);
@@ -709,19 +753,55 @@ public sealed class RoutingCache
         }
     }
 
+    private void RecordAdmission()
+    {
+        if (Interlocked.Increment(ref _size) != 1 || Volatile.Read(ref _firstEntry) is not { } signal)
+        {
+            return;
+        }
+
+        lock (signal)
+        {
+            if (signal.CurrentCount == 0)
+            {
+                signal.Release();
+            }
+        }
+    }
+
     /// <summary>
-    /// Scans the live destinations and reclaims idle entries until cancelled.
+    /// Scans live destinations and reclaims idle entries until cancelled.
     /// </summary>
-    public async Task RunAsync(CancellationToken ct)
+    /// <param name="ct">Lifetime of the cache.</param>
+    /// <param name="idleRecheckInterval">Fallback scan interval for an empty cache fed by flow events.</param>
+    public async Task RunAsync(CancellationToken ct, TimeSpan? idleRecheckInterval = null)
     {
         var scans = 0;
+        var initialScan = true;
+        var firstEntry = idleRecheckInterval.HasValue ? new SemaphoreSlim(0, 1) : null;
+        var idleInterval = idleRecheckInterval.GetValueOrDefault();
+        Volatile.Write(ref _firstEntry, firstEntry);
         await RestoreAsync(ct).ConfigureAwait(false);
         Volatile.Write(ref _persistedAt, Environment.TickCount64);
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(ScanIntervalMs, ct).ConfigureAwait(false);
+                if (!initialScan && firstEntry is not null && Size == 0)
+                {
+                    firstEntry.Wait(0, ct);
+                    if (Size == 0)
+                    {
+                        await firstEntry.WaitAsync(idleInterval, ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await Task.Delay(ScanIntervalMs, ct).ConfigureAwait(false);
+                }
+
+                ct.ThrowIfCancellationRequested();
+                initialScan = false;
                 try
                 {
                     var active = _live.Snapshot();
@@ -758,6 +838,10 @@ public sealed class RoutingCache
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            Volatile.Write(ref _firstEntry, null);
         }
     }
 
@@ -798,32 +882,53 @@ public sealed class RoutingCache
     /// </summary>
     public IReadOnlyList<RememberedRoute> Hot()
     {
-        var now = Environment.TickCount64;
-        var stamp = DateTimeOffset.UtcNow;
-        var rows = new List<(long Touch, Entry Entry)>();
+        var snapshot = CaptureHot(true);
+        return Materialize(snapshot);
+    }
+
+    private HotRoute[] CaptureHot(bool keepClaims)
+    {
+        var rows = new List<HotRoute>();
         foreach (var pair in _entries)
         {
-            // An adopted address belongs to the domain tracker, which persists its names itself; one an application
-            // took past the tunnel is earned again by its traffic.
-            if (pair.Value.Plan == RoutePlan.External || pair.Value.DirectApplication || Passed(pair.Value))
+            var entry = pair.Value;
+            if (entry.Plan == RoutePlan.External || entry.DirectApplication || Passed(entry))
             {
                 continue;
             }
 
-            rows.Add((Volatile.Read(ref pair.Value.LastTouch), pair.Value));
+            var touch = Volatile.Read(ref entry.LastTouch);
+            var byName = keepClaims && entry.ByName;
+            var byApp = keepClaims && entry.ByApp;
+            var row = new HotRoute(touch, pair.Key, entry.Verdict, byName, byApp);
+            rows.Add(row);
         }
 
-        rows.Sort(static (left, right) => right.Touch.CompareTo(left.Touch));
-        var hot = new List<RememberedRoute>(Math.Min(rows.Count, _hot));
-        foreach (var (touch, entry) in rows)
+        rows.Sort(static (left, right) =>
         {
-            if (hot.Count == _hot)
-            {
-                break;
-            }
+            var order = right.Touch.CompareTo(left.Touch);
+            return order != 0 ? order : left.Address.CompareTo(right.Address);
+        });
+        var count = Math.Min(rows.Count, _hot);
+        var snapshot = new HotRoute[count];
+        rows.CopyTo(0, snapshot, 0, count);
+        return snapshot;
+    }
 
-            hot.Add(new RememberedRoute(entry.Address.ToString(), entry.Verdict.ToString(), entry.ByName, entry.ByApp,
-                stamp.AddMilliseconds(touch - now)));
+    private static List<RememberedRoute> Materialize(HotRoute[] snapshot)
+    {
+        var now = Environment.TickCount64;
+        var stamp = DateTimeOffset.UtcNow;
+        var hot = new List<RememberedRoute>(snapshot.Length);
+        foreach (var row in snapshot)
+        {
+            var ip = ToAddress(row.Address);
+            var address = ip.ToString();
+            var verdict = row.Verdict.ToString();
+            var offset = row.Touch - now;
+            var seen = stamp.AddMilliseconds(offset);
+            var route = new RememberedRoute(address, verdict, row.ByName, row.ByApp, seen);
+            hot.Add(route);
         }
 
         return hot;
@@ -857,13 +962,14 @@ public sealed class RoutingCache
 
             var carried = rules.Hosts.Contains(value) ? null : Carried(route);
             var verdict = carried ?? Evaluate(rules, value);
+            var byApp = route.ByApp && !Volatile.Read(ref _local).Contains(value);
             var entry = new Entry
             {
                 Address = address,
                 Numeric = value,
                 Verdict = verdict,
-                Plan = Decide(rules, verdict, value, route.ByApp),
-                ByApp = route.ByApp,
+                Plan = Decide(rules, verdict, value, byApp),
+                ByApp = byApp,
                 ByName = carried is not null,
                 Rules = rules.Generation,
                 LastTouch = now - (long)Math.Max((stamp - route.SeenAt).TotalMilliseconds, 0),
@@ -871,7 +977,7 @@ public sealed class RoutingCache
 
             if (_entries.TryAdd(value, entry))
             {
-                Interlocked.Increment(ref _size);
+                RecordAdmission();
                 taken++;
             }
         }
@@ -1017,13 +1123,18 @@ public sealed class RoutingCache
                 }
 
                 Volatile.Write(ref _persistedAt, Environment.TickCount64);
-                var routes = Hot();
-                if (binding.Generation != Volatile.Read(ref _rules).Generation)
+                var keepClaims = binding.Generation == Volatile.Read(ref _rules).Generation;
+                var snapshot = CaptureHot(keepClaims);
+                if (ReferenceEquals(binding, _savedBinding) && snapshot.AsSpan().SequenceEqual(_savedRoutes))
                 {
-                    routes = [.. routes.Select(route => route with { ByName = false, ByApp = false })];
+                    return;
                 }
 
+                _savedBinding = null;
+                var routes = Materialize(snapshot);
                 await binding.Memory.SaveAsync(routes, ct).ConfigureAwait(false);
+                _savedRoutes = snapshot;
+                _savedBinding = binding;
             }
             finally
             {
@@ -1104,7 +1215,8 @@ public sealed class RoutingCache
             return false;
         }
 
-        if (rule(ToAddress(address)))
+        var destination = ToAddress(address);
+        if (!Volatile.Read(ref _local).Contains(address) && rule(destination))
         {
             return true;
         }
@@ -1187,7 +1299,8 @@ public sealed class RoutingCache
     {
         direct |= entry.DirectApplication;
         var wanted = direct || CarriesEverything ? RoutePlan.Bypass : RoutePlan.Tunnel;
-        if (direct && !Volatile.Read(ref _local).Contains(entry.Numeric))
+        var local = Volatile.Read(ref _local).Contains(entry.Numeric);
+        if (direct && !local)
         {
             entry.DirectApplication = true;
             entry.ByApp = true;
@@ -1195,7 +1308,7 @@ public sealed class RoutingCache
 
         if (entry.Plan == wanted || entry.Plan == RoutePlan.Drop || (!direct && entry.Plan == RoutePlan.External)
             || (!direct && !CarriesEverything && entry.Plan is RoutePlan.Tunnel)
-            || Volatile.Read(ref _local).Contains(entry.Numeric))
+            || local)
         {
             if (!Installed(entry))
             {
@@ -1356,7 +1469,7 @@ public sealed class RoutingCache
             return;
         }
 
-        Interlocked.Increment(ref _size);
+        RecordAdmission();
         if (!Installed(entry))
         {
             Install(entry, now);
@@ -1494,7 +1607,7 @@ public sealed class RoutingCache
 
             if (_entries.TryAdd(value, entry))
             {
-                Interlocked.Increment(ref _size);
+                RecordAdmission();
             }
         }
     }

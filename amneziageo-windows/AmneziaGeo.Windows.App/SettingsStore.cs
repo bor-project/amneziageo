@@ -7,13 +7,50 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class SettingsStore(IStateStore store)
 {
-    /// <summary>
-    /// Reads the current automatic subscription refresh setting.
-    /// </summary>
-    public async Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct)
+    private const string GeoAutoCheckKey = "geo-auto-check";
+    private const string GeoIntervalKey = "geo-check-interval-hours";
+    private static readonly AppSettings Defaults = new();
+
+    internal static bool IsGeoScheduleSetting(string key) => key is GeoAutoCheckKey or GeoIntervalKey;
+
+    internal async Task<(bool Enabled, int Hours)> GeoScheduleAsync(CancellationToken ct)
     {
-        var value = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, ct).ConfigureAwait(false);
-        return value is not null && TryParseBool(value, out var enabled) ? enabled : new AppSettings().SubscriptionAutoRefresh;
+        var enabled = await ReadFlagAsync(GeoAutoCheckKey, Defaults.GeoAutoCheck, ct).ConfigureAwait(false);
+        if (!enabled)
+        {
+            return (false, Defaults.GeoCheckIntervalHours);
+        }
+
+        var value = await store.GetSettingAsync(GeoIntervalKey, ct).ConfigureAwait(false);
+        var hours = int.TryParse(value, out var saved) ? saved : Defaults.GeoCheckIntervalHours;
+        return (true, hours);
+    }
+
+    public Task<bool> MultiServerAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.MultiServer, Defaults.MultiServer, ct);
+
+    public Task<bool> ProxyEnabledAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.ProxyEnabled, Defaults.ProxyEnabled, ct);
+
+    public async Task<bool> HotspotEnabledAsync(CancellationToken ct)
+    {
+        var mode = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.ShareMode, ct).ConfigureAwait(false);
+        return AmneziaGeo.Ipc.ShareModes.CarriesWifi(mode);
+    }
+
+    public Task<bool> SubscriptionAutoRefreshAsync(CancellationToken ct) =>
+        ReadFlagAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, Defaults.SubscriptionAutoRefresh, ct);
+
+    public async Task<int> SubscriptionRefreshIntervalAsync(CancellationToken ct)
+    {
+        var value = await store.GetSettingAsync(AmneziaGeo.Ipc.SettingKeys.SubscriptionRefreshInterval, ct).ConfigureAwait(false);
+        return int.TryParse(value, out var hours) ? hours : Defaults.SubscriptionRefreshIntervalHours;
+    }
+
+    private async Task<bool> ReadFlagAsync(string key, bool fallback, CancellationToken ct)
+    {
+        var value = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
+        return value is not null && TryParseBool(value, out var enabled) ? enabled : fallback;
     }
 
     /// <summary>
@@ -21,7 +58,7 @@ internal sealed class SettingsStore(IStateStore store)
     /// </summary>
     public async Task<AppSettings> LoadAsync(CancellationToken ct = default)
     {
-        var defaults = new AppSettings();
+        var defaults = Defaults;
         var values = await store.GetSettingsAsync(ct).ConfigureAwait(false);
         var channel = ReadChannel(values, defaults.UpdateChannel);
         var keptTest = ReadBool(values, TestUpdateFeed.AvailableSetting, false);
@@ -40,8 +77,8 @@ internal sealed class SettingsStore(IStateStore store)
             LocalDoh = AmneziaGeo.Ipc.LocalDohModes.Of(ReadText(values, AmneziaGeo.Ipc.SettingKeys.LocalDoh, defaults.LocalDoh)),
             // Update URL is baked into the build; a stale persisted row must not shadow it.
             UpdateUrl = defaults.UpdateUrl,
-            GeoAutoCheck = ReadBool(values, "geo-auto-check", defaults.GeoAutoCheck),
-            GeoCheckIntervalHours = ReadInt(values, "geo-check-interval-hours", defaults.GeoCheckIntervalHours),
+            GeoAutoCheck = ReadBool(values, GeoAutoCheckKey, defaults.GeoAutoCheck),
+            GeoCheckIntervalHours = ReadInt(values, GeoIntervalKey, defaults.GeoCheckIntervalHours),
             GeoCacheValidityHours = ReadInt(values, "geo-cache-validity-hours", defaults.GeoCacheValidityHours),
             TunnelAllUdp = ReadBool(values, "tunnel-all-udp", defaults.TunnelAllUdp),
             LogLevel = ReadLogLevel(values, defaults.LogLevel),
@@ -318,7 +355,7 @@ internal sealed class SettingsStore(IStateStore store)
         [AmneziaGeo.Ipc.SettingKeys.UpdateChannel, AmneziaGeo.Ipc.SettingKeys.UpdateSource, AmneziaGeo.Ipc.SettingKeys.TestUpdateUrl];
 
     private static readonly string[] IntKeys =
-        [AppSettings.RouteTtlKey, "connect-timeout-seconds", "dead-threshold-seconds", "geo-check-interval-hours", "geo-cache-validity-hours", "periodic-reconnect-interval-seconds", "balance-interval-seconds", "balance-strikes", "balance-margin-percent"];
+        [AppSettings.RouteTtlKey, "connect-timeout-seconds", "dead-threshold-seconds", GeoIntervalKey, "geo-cache-validity-hours", "periodic-reconnect-interval-seconds", "balance-interval-seconds", "balance-strikes", "balance-margin-percent"];
 
     // Integer settings that accept 0.
     private static readonly string[] ZeroableIntKeys = [AppSettings.RouteTtlKey];
@@ -327,7 +364,7 @@ internal sealed class SettingsStore(IStateStore store)
     private static readonly string[] ProxyPortKeys =
         [AmneziaGeo.Ipc.SettingKeys.ProxySocksPort, AmneziaGeo.Ipc.SettingKeys.ProxyHttpPort];
 
-    private static readonly string[] BoolKeys = ["geo-auto-check", "tunnel-all-udp", RouteLog.SettingKey, "survive-reboot", "periodic-reconnect-enabled", "show-notifications", "allow-prerelease", AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, AmneziaGeo.Ipc.SettingKeys.ProxyEnabled, AmneziaGeo.Ipc.SettingKeys.ProxyAnonymous, AmneziaGeo.Ipc.SettingKeys.ShareEthernet, AmneziaGeo.Ipc.SettingKeys.MultiServer, AmneziaGeo.Ipc.SettingKeys.OtherVpn];
+    private static readonly string[] BoolKeys = [GeoAutoCheckKey, "tunnel-all-udp", RouteLog.SettingKey, "survive-reboot", "periodic-reconnect-enabled", "show-notifications", "allow-prerelease", AmneziaGeo.Ipc.SettingKeys.SubscriptionAutoRefresh, AmneziaGeo.Ipc.SettingKeys.ProxyEnabled, AmneziaGeo.Ipc.SettingKeys.ProxyAnonymous, AmneziaGeo.Ipc.SettingKeys.ShareEthernet, AmneziaGeo.Ipc.SettingKeys.MultiServer, AmneziaGeo.Ipc.SettingKeys.OtherVpn];
 
     // Sharing settings, each with a rule of its own.
     private static readonly string[] ShareKeys =
@@ -359,7 +396,7 @@ internal sealed class SettingsStore(IStateStore store)
     private static string ReadLogLevel(IReadOnlyDictionary<string, string> values, string fallback)
         => values.TryGetValue(LogLevelWatcher.SettingKey, out var value) && LogLevelController.IsValid(value) ? value : fallback;
 
-    private static bool TryParseBool(string value, out bool result)
+    internal static bool TryParseBool(string value, out bool result)
     {
         switch (value.Trim().ToLowerInvariant())
         {

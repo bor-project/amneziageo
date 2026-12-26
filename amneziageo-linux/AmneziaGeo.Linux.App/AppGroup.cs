@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Threading.Channels;
 using AmneziaGeo.Routing;
+using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Linux.App;
 
@@ -15,17 +18,20 @@ internal sealed class AppGroup : IDisposable
     /// </summary>
     public const string Root = "/sys/fs/cgroup";
 
-    private const int SyncIntervalMs = 3000;
+    private static readonly TimeSpan _retry = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan _reconcile = TimeSpan.FromMinutes(1);
 
     private readonly AppImages _images;
     private readonly string _taken;
     private readonly AgentLog _log;
     private readonly CancellationTokenSource _cts = new();
     private readonly HashSet<int> _placed = [];
+    private readonly Channel<byte> _changes = Channel.CreateBounded<byte>(1);
     private readonly Dictionary<int, string> _homes = [];
     private Task? _syncing;
     private ProcEvents? _events;
     private volatile bool _watching;
+    private volatile bool _eventsLive;
     private bool _disposed;
 
     /// <summary>
@@ -77,8 +83,15 @@ internal sealed class AppGroup : IDisposable
     public void Watch()
     {
         _watching = true;
-        _syncing = Task.Run(() => SyncingAsync(_cts.Token), CancellationToken.None);
-        _events = ProcEvents.TryListen(Carry, _log);
+        _eventsLive = true;
+        _events = ProcEvents.TryListen(Carry, Forget, Wake, ConnectorClosed, _log);
+        if (_events is null)
+        {
+            _eventsLive = false;
+        }
+
+        var ct = _cts.Token;
+        _syncing = Task.Run(() => SyncingAsync(ct), CancellationToken.None);
     }
 
     /// <summary>
@@ -167,24 +180,59 @@ internal sealed class AppGroup : IDisposable
         }
     }
 
-    // Fills the cgroup with what the connector did not report.
     private async Task SyncingAsync(CancellationToken ct)
     {
+        var logger = new AgentLogger<AppGroup>(_log, "apps");
         while (!ct.IsCancellationRequested)
         {
+            _changes.Reader.TryRead(out _);
+            var succeeded = false;
             try
             {
                 Fill();
-                await Task.Delay(SyncIntervalMs, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                succeeded = true;
             }
             catch (Exception ex)
             {
-                _log.Warn("apps", $"filling the cgroup failed: {ex.Message}");
+                logger.LogWarning(ex, "Filling the cgroup failed");
             }
+
+            var finished = Stopwatch.GetTimestamp();
+            var interval = succeeded && _eventsLive ? _reconcile : _retry;
+            using var timeout = new CancellationTokenSource(interval);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            try
+            {
+                await _changes.Reader.WaitToReadAsync(wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                Debug.WriteLine(ex);
+            }
+
+            var remaining = _retry - Stopwatch.GetElapsedTime(finished);
+            if (remaining > TimeSpan.Zero)
+            {
+                await Task.Delay(remaining, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void Wake() => _changes.Writer.TryWrite(0);
+
+    private void ConnectorClosed()
+    {
+        _eventsLive = false;
+        _log.Warn("apps", "the process connector closed; scanning applications");
+        Wake();
+    }
+
+    private void Forget(int pid)
+    {
+        lock (_placed)
+        {
+            _placed.Remove(pid);
+            _homes.Remove(pid);
         }
     }
 
@@ -200,37 +248,46 @@ internal sealed class AppGroup : IDisposable
         }
     }
 
-    // Puts one process into the cgroup when the images name the one it runs.
     private void Carry(int pid)
     {
-        if (!_watching)
-        {
-            return;
-        }
-
         lock (_placed)
         {
-            if (!_placed.Add(pid))
+            if (!_watching)
             {
                 return;
             }
-        }
 
-        var image = Image(pid);
-        if (image is not null && _images.Names(image))
-        {
+            var known = _placed.Contains(pid);
+            var image = Image(pid);
+            if (image is null || !_images.Names(image))
+            {
+                if (known && !string.Equals(Home(pid), Path, StringComparison.Ordinal))
+                {
+                    _placed.Remove(pid);
+                    _homes.Remove(pid);
+                }
+
+                return;
+            }
+
             var home = Home(pid);
+            if (known && string.Equals(home, Path, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _placed.Remove(pid);
+            _homes.Remove(pid);
             if (Place(Path, pid))
             {
-                Keep(pid, home);
-                _log.Info("apps", $"{image} {_taken}");
-                return;
-            }
-        }
+                _placed.Add(pid);
+                if (home is not null && !string.Equals(home, Path, StringComparison.Ordinal))
+                {
+                    _homes[pid] = home;
+                }
 
-        lock (_placed)
-        {
-            _placed.Remove(pid);
+                _log.Info("apps", $"{image} {_taken}");
+            }
         }
     }
 
@@ -273,20 +330,6 @@ internal sealed class AppGroup : IDisposable
         catch (Exception)
         {
             return null;
-        }
-    }
-
-    // Keeps the cgroup a placed pid was taken from.
-    private void Keep(int pid, string? home)
-    {
-        if (home is null || home == Path)
-        {
-            return;
-        }
-
-        lock (_placed)
-        {
-            _homes[pid] = home;
         }
     }
 

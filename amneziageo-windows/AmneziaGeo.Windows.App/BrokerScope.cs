@@ -13,6 +13,8 @@ internal sealed class BrokerScope(string userRoot, IStateStore store, ConfigRepo
     /// </summary>
     public ServerOffers Offers => offers;
 
+    internal DetachedRun UpdateCheck { get; } = new();
+
     /// <summary>
     /// The user's data root.
     /// </summary>

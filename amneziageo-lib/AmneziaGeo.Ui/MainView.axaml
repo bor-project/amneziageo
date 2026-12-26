@@ -83,21 +83,20 @@
         <Panel>
           <!-- Body: the connect control. A loader stands in until the first agent snapshot, so the
                indeterminate power button never flashes on open. -->
-          <Grid Margin="12,1,12,3" IsVisible="{Binding Home.IsReady}">
+          <ScrollViewer x:Name="HomeScroll" Margin="4,1,4,3" IsVisible="{Binding Home.IsReady}"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
 
-              <!-- Connect pane: the round control, the status and the config picker. It scrolls once the status
-                   lines and the picker outgrow a short screen; while it fits, it stands centred. -->
-              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <Grid RowDefinitions="*,Auto" MinHeight="{Binding #HomeScroll.Bounds.Height}">
                 <!-- Narrow screen gives the column the width it has: the fixed one is wider than a phone screen
                      and put the picker and its label past both edges. -->
-                <StackPanel Spacing="14" VerticalAlignment="Center"
+                <StackPanel Spacing="14" VerticalAlignment="Center" Margin="8,0"
                             Width="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w340}"
                             HorizontalAlignment="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchC}">
                   <Button x:Name="HomePowerButton" Classes="powerbig" HorizontalAlignment="Center"
                           FocusAdorner="{x:Null}"
                           Command="{Binding Home.ToggleConnectionCommand}"
                           IsEnabled="{Binding Home.CanToggleConnection}"
-                          ToolTip.Tip="{Binding Home.ConnectHint}">
+                          ToolTip.Tip="{Binding Home.ConnectHint}" ToolTip.ShowOnDisabled="True">
                     <Grid Width="168" Height="168">
                       <Ellipse Width="168" Height="168" Stroke="{DynamicResource AgBorderBrush}"
                                StrokeThickness="1" Opacity="0.7" />
@@ -163,7 +162,8 @@
                     <!-- What the live tunnel answers in, carries and loses: the card's icons and short values,
                          the words in the tooltips. -->
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="14" Margin="0,2,0,0"
-                                IsVisible="{Binding Home.ShowLinkStatus}">
+                                IsVisible="{Binding Home.ShowLinkStatus}"
+                                controls:LinkCard.ConfigName="{Binding Home.BoundTarget}">
                       <StackPanel Orientation="Horizontal" Spacing="5">
                         <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13"
                                   Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
@@ -190,6 +190,17 @@
                     <TextBlock Text="{Binding Home.LinkChurnText}" FontSize="12" FontWeight="SemiBold"
                                TextAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Home.LinkChurnBrush}"
                                IsVisible="{Binding Home.LinkChurning}" />
+                    <TextBlock Text="{Binding Home.ProtectionWarningText}" FontSize="12" FontWeight="SemiBold"
+                               TextAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Home.NamesUnroutedBrush}"
+                               IsVisible="{Binding Home.ShowProtectionWarning}" />
+                    <Button Classes="linkbtn" HorizontalAlignment="Center" Padding="7,1"
+                            IsVisible="{Binding Home.ShowNetworkRepairLink}" Click="OnNetworkRepairLink">
+                      <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
+                        <TextBlock Text="{l:Tr General_NetworkRepairSection}" FontSize="12" VerticalAlignment="Center" />
+                        <PathIcon Grid.Column="1" Data="{StaticResource AgChevronGeometry}" Width="9" Height="9"
+                                  VerticalAlignment="Center" />
+                      </Grid>
+                    </Button>
                     <!-- The resolver the machine sends its lookups to stopped answering, so rules by domain no
                          longer apply. -->
                     <TextBlock Text="{Binding Home.NamesUnroutedText}" FontSize="12" FontWeight="SemiBold"
@@ -247,7 +258,12 @@
                             <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center"
                                      Fill="{Binding CardStatusBrush}" />
                             <StackPanel Grid.Column="1" Spacing="2">
-                              <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
+                              <StackPanel.Styles>
+                                <Style Selector="TextBlock.xray">
+                                  <Setter Property="Foreground" Value="#15965D" />
+                                </Style>
+                              </StackPanel.Styles>
+                              <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
                                          TextTrimming="CharacterEllipsis" />
                               <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
                                       HorizontalAlignment="Left" IsEnabled="{Binding RolesFree}"
@@ -270,7 +286,8 @@
                                          IsVisible="{Binding ShowRetryPathError}" />
                             </StackPanel>
                             <Grid Grid.Column="2" ColumnDefinitions="52,84,40" ColumnSpacing="6"
-                                  VerticalAlignment="Center" IsVisible="{Binding !ShowRetry}">
+                                  VerticalAlignment="Center" IsVisible="{Binding !ShowRetry}"
+                                  controls:LinkCard.ConfigName="{Binding Name}">
                               <Grid Grid.Column="0" ColumnDefinitions="Auto,*" ColumnSpacing="3"
                                     ToolTip.Tip="{Binding ProbeText}">
                                 <PathIcon Grid.Column="0" Data="{DynamicResource AgCardTimerGeometry}"
@@ -326,7 +343,14 @@
                               SelectedItem="{Binding Home.ActiveConfigChoice, Mode=TwoWay}">
                       <controls:AdaptiveComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:ConfigChoice">
-                          <TextBlock Text="{Binding Name}" />
+                          <Panel>
+                            <Panel.Styles>
+                              <Style Selector="TextBlock.xray">
+                                <Setter Property="Foreground" Value="#15965D" />
+                              </Style>
+                            </Panel.Styles>
+                            <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" />
+                          </Panel>
                         </DataTemplate>
                       </controls:AdaptiveComboBox.ItemTemplate>
                     </controls:AdaptiveComboBox>
@@ -353,9 +377,9 @@
                               VerticalAlignment="Center" Margin="-7,0,0,0"
                               Command="{Binding Routing.OpenHomeRoutingCommand}"
                               ToolTip.Tip="{l:Tr Main_RoutingSection}">
-                        <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
                           <TextBlock Grid.Column="0" Text="{Binding Routing.HomeRoutingList}" FontSize="12"
-                                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                     VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                           <PathIcon Grid.Column="1" Data="{StaticResource AgChevronGeometry}" Width="9" Height="9"
                                     VerticalAlignment="Center" />
                         </Grid>
@@ -366,17 +390,57 @@
                                     ToolTip.Tip="{Binding Routing.HomeRoutingTip}" ToolTip.ShowOnDisabled="True" />
                     </Grid>
                   </StackPanel>
+                  <StackPanel IsVisible="{Binding Home.ActiveConfig.Profile.SupportsTransportProxy, FallbackValue=False}"
+                              Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
+                    <TextBlock Text="{l:Tr Proxies_Title}" Classes="muted"
+                               FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                      <Button Classes="linkbtn" Classes.down="{Binding !Home.ActiveConfig.ProxyEnabled}"
+                              HorizontalAlignment="Left" HorizontalContentAlignment="Left"
+                              VerticalAlignment="Center" Margin="-7,0,0,0"
+                              Command="{Binding OpenHomeProxyCommand}" ToolTip.Tip="{l:Tr Proxies_Settings}"
+                              AutomationProperties.Name="{Binding Home.ActiveConfig.HomeProxyLabel}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                          <TextBlock Text="{Binding Home.ActiveConfig.HomeProxyLabel}" FontSize="12"
+                                     VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                          <PathIcon Grid.Column="1" Data="{StaticResource AgChevronGeometry}" Width="9" Height="9"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                      </Button>
+                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
+                                    IsChecked="{Binding Home.ActiveConfig.ProxyEnabled, Mode=OneWay}"
+                                    IsEnabled="{Binding Home.ActiveConfig.CanToggleProxy}"
+                                    Command="{Binding Home.ActiveConfig.ToggleProxyCommand}"
+                                    AutomationProperties.Name="{l:Tr Proxies_Use}" />
+                    </Grid>
+                  </StackPanel>
                 </StackPanel>
-              </ScrollViewer>
-          </Grid>
+                <TextBlock x:Name="HomeVersion" Grid.Row="1" HorizontalAlignment="Right"
+                           Margin="8,4,8,5" FontSize="11" Classes="muted" IsHitTestVisible="False" />
+              </Grid>
+          </ScrollViewer>
 
-          <!-- Loader until the first snapshot. -->
-          <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16"
-                      IsVisible="{Binding !Home.IsReady}">
-            <ProgressBar IsIndeterminate="{Binding !Home.IsReady}" Width="150" HorizontalAlignment="Center" />
-            <TextBlock Text="{l:Tr Main_RoutingLoading}" Classes="muted" FontSize="13"
-                       HorizontalAlignment="Center" />
-          </StackPanel>
+          <Panel IsVisible="{Binding !Home.IsReady}">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16"
+                        IsVisible="{Binding !InitialStatusTimedOut}">
+              <ProgressBar Width="150" HorizontalAlignment="Center">
+                <ProgressBar.IsIndeterminate>
+                  <MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding Path="!Home.IsReady" />
+                    <Binding Path="!InitialStatusTimedOut" />
+                  </MultiBinding>
+                </ProgressBar.IsIndeterminate>
+              </ProgressBar>
+              <TextBlock Text="{l:Tr Main_RoutingLoading}" Classes="muted" FontSize="13"
+                         HorizontalAlignment="Center" />
+            </StackPanel>
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Margin="16"
+                        MaxWidth="360" IsVisible="{Binding InitialStatusTimedOut}">
+              <TextBlock Text="{l:Tr Main_InitialAgentTimeout}" TextWrapping="Wrap" TextAlignment="Center" />
+              <Button Classes="linkbtn" Content="{l:Tr Main_CopyAgentDetails}" HorizontalAlignment="Center"
+                      Click="OnCopyInitialStatusDetails" />
+            </StackPanel>
+          </Panel>
         </Panel>
 
       </DockPanel>
@@ -693,6 +757,8 @@
                                       Background="{DynamicResource AgPanelBrush}" BorderBrush="{DynamicResource AgBorderBrush}"
                                       BorderThickness="0,1,0,0" CornerRadius="0,0,13,13" MinHeight="52" Padding="18,7">
                                 <StackPanel Spacing="8">
+                                  <TextBlock Text="{l:Tr Config_XrayImportUnavailable}" Classes="muted" FontSize="12"
+                                             TextWrapping="Wrap" IsVisible="{Binding Config.ShowXrayImportNotice}" />
                                   <!-- Shows why the draft was not saved. -->
                                   <TextBlock Text="{Binding Config.SectionConfigStatus}" Classes="fieldwarn" FontSize="12"
                                              IsVisible="{Binding Config.SectionConfigStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />

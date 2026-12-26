@@ -12,108 +12,126 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl control, ILogger<StatusPipeServer> logger) : BackgroundService
 {
+    internal static readonly string TrayPipe = IpcContract.PipeName + ".Tray";
     private static readonly TimeSpan _pushInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _trayRecheck = TimeSpan.FromSeconds(30);
 
     /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var pushLoop = PushLoopAsync(stoppingToken);
+        var updates = PushLoopAsync(stoppingToken);
+        var windows = AcceptLoopAsync(IpcContract.PipeName, (pipe, ct) => broker.HandleClientAsync(pipe, false, ct), stoppingToken);
+        var tray = AcceptLoopAsync(TrayPipe, (pipe, ct) => broker.HandleClientAsync(pipe, true, ct), stoppingToken);
+        var journal = AcceptLoopAsync(IpcContract.LogFollowPipe, broker.HandleLogFollowAsync, stoppingToken);
+        return Task.WhenAll(updates, windows, tray, journal);
+    }
+
+    private async Task AcceptLoopAsync(
+        string name,
+        Func<NamedPipeServerStream, CancellationToken, Task> handle,
+        CancellationToken ct)
+    {
+        var retry = new StatusPipeRetryDelay();
         try
         {
-            await AcceptLoopAsync(stoppingToken);
+            while (!ct.IsCancellationRequested)
+            {
+                var opening = true;
+                try
+                {
+                    var pipe = CreatePipe(name);
+                    opening = false;
+                    try
+                    {
+                        await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        await pipe.DisposeAsync().ConfigureAwait(false);
+                        throw;
+                    }
+
+                    retry.Reset();
+                    _ = handle(pipe, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    var taken = opening && ex is (UnauthorizedAccessException or IOException);
+                    var delay = retry.Next(taken ? 5 : 1);
+                    var seconds = delay.TotalSeconds;
+                    if (taken || !opening && ex is IOException)
+                    {
+                        logger.LogWarning(ex, "the app status channel is temporarily unavailable; retrying in {Seconds} s", seconds);
+                    }
+                    else
+                    {
+                        logger.LogError(ex, "the app status channel could not be opened; retrying in {Seconds} s", seconds);
+                    }
+
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
+            }
         }
-        finally
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await pushLoop;
         }
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    internal static TimeSpan NextRefresh(bool running, bool hasWindow)
     {
-        while (!ct.IsCancellationRequested)
+        if (!running)
         {
-            NamedPipeServerStream pipe;
-            try
-            {
-                pipe = CreatePipe();
-            }
-            catch (Exception ex)
-            {
-                // Held pipe is expected and recoverable: back off without flooding the journal.
-                var taken = ex is UnauthorizedAccessException or IOException;
-                if (taken)
-                {
-                    logger.LogWarning("the channel the app talks over is still held by another copy ({Reason}); the window will not show a status until it is free, retrying every 5 s", ex.GetType().Name);
-                }
-                else
-                {
-                    logger.LogError(ex, "the channel the app talks over could not be opened; the window will show no status until this succeeds, retrying every second");
-                }
-
-                try
-                {
-                    await Task.Delay(taken ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(1), ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    return;
-                }
-
-                continue;
-            }
-
-            try
-            {
-                await pipe.WaitForConnectionAsync(ct);
-            }
-            catch (OperationCanceledException)
-            {
-                await pipe.DisposeAsync();
-                return;
-            }
-            catch (IOException ex)
-            {
-                logger.LogWarning(ex, "waiting for the app to connect failed; the channel is reopened, the window reconnects by itself");
-                await pipe.DisposeAsync();
-                continue;
-            }
-
-            _ = broker.HandleClientAsync(pipe, ct);
+            return Timeout.InfiniteTimeSpan;
         }
+
+        return hasWindow ? _pushInterval : _trayRecheck;
     }
 
     private async Task PushLoopAsync(CancellationToken ct)
     {
+        var changed = control.StatusToken;
+        var lastTrayCheck = Environment.TickCount64;
+        var retry = false;
         while (!ct.IsCancellationRequested)
         {
+            var interval = retry ? _pushInterval : NextRefresh(control.Running, broker.HasFullSubscribers);
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(changed, ct);
             try
             {
-                if (control.Running)
+                await Task.Delay(interval, wake.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (changed.IsCancellationRequested)
+            {
+            }
+
+            ct.ThrowIfCancellationRequested();
+            var previous = changed;
+            changed = control.StatusToken;
+            var signalled = previous.IsCancellationRequested || previous != changed;
+            var now = Environment.TickCount64;
+            var includeTray = retry || signalled || interval == _trayRecheck || now - lastTrayCheck >= _trayRecheck.TotalMilliseconds;
+            try
+            {
+                await broker.BroadcastIfChangedAsync(ct, includeTray).ConfigureAwait(false);
+                retry = false;
+                if (includeTray)
                 {
-                    // Active session: poll so connect progress and liveness reach the UI promptly.
-                    await Task.Delay(_pushInterval, ct);
-                    await broker.BroadcastIfChangedAsync(ct);
-                }
-                else
-                {
-                    // Idle without a tunnel: wake on a status change instead of rebuilding the snapshot every 2s.
-                    var wait = control.WaitForStatusAsync(ct);
-                    await broker.BroadcastIfChangedAsync(ct);
-                    await wait;
+                    lastTrayCheck = now;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "the status could not be sent to the window; it will show the previous one until the next update");
+                retry = true;
+                logger.LogWarning(ex, "the status could not be sent to the window; retrying");
             }
         }
     }
 
-    private static NamedPipeServerStream CreatePipe()
+    private static NamedPipeServerStream CreatePipe(string name)
     {
         var security = new PipeSecurity();
         security.AddAccessRule(new PipeAccessRule(
@@ -130,7 +148,7 @@ internal sealed class StatusPipeServer(AgentStatusBroker broker, AgentControl co
             AccessControlType.Allow));
 
         return NamedPipeServerStreamAcl.Create(
-            IpcContract.PipeName,
+            name,
             PipeDirection.InOut,
             NamedPipeServerStream.MaxAllowedServerInstances,
             PipeTransmissionMode.Byte,

@@ -28,3 +28,25 @@ internal interface IAgentConnection : IDisposable
         return SendCommandAsync(command);
     }
 }
+
+internal interface IQuicCapabilitySource
+{
+    bool? QuicSupported { get; }
+
+    Task<bool?> CheckQuicSupportAsync();
+}
+
+internal interface ILinkSampleSource
+{
+    event Action<LinkUpdate>? LinkSampleReceived;
+}
+
+internal interface ILogChangeSource
+{
+    event Action? LogChanged;
+}
+
+internal interface ILogFollowSource
+{
+    Task<ILogFollowSession> OpenLogFollowAsync(CancellationToken ct);
+}

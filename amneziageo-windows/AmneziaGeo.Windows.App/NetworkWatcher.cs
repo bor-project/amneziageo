@@ -92,6 +92,7 @@ internal sealed class NetworkWatcher : IHostedService, IDisposable
 
     private void Schedule()
     {
+        _control.WakeNetworkWait();
         lock (_gate)
         {
             _settle?.Change(_debounce, Timeout.InfiniteTimeSpan);
@@ -103,6 +104,7 @@ internal sealed class NetworkWatcher : IHostedService, IDisposable
     {
         try
         {
+            _control.SignalNetworkChange();
             WakeOnChange();
         }
         catch (Exception ex)

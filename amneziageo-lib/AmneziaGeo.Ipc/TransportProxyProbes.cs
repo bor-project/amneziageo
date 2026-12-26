@@ -230,6 +230,11 @@ public static class TransportProxyProbes
                     return fault == "proxy-rejected" && destination is null ? Unsupported() : Failed(fault);
                 }
 
+                if (outcome == WsFrontOutcome.AccessDenied)
+                {
+                    return Failed("proxy-no-answer", new("connect", "access-denied"));
+                }
+
                 return outcome == WsFrontOutcome.Ok ? new TransportProxyProbeResult(TransportProxyAvailability.Available)
                     : Failed(outcome switch
                     {
@@ -243,8 +248,17 @@ public static class TransportProxyProbes
                 var address = resolve is null
                     ? (await Dns.GetHostAddressesAsync(proxy.Host, deadline.Token).ConfigureAwait(false)).FirstOrDefault()
                     : await resolve(proxy.Host, deadline.Token).ConfigureAwait(false);
-                return address is null ? Failed("proxy-no-address")
-                    : await XHttpProcess.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
+                if (address is null)
+                {
+                    return Failed("proxy-no-address");
+                }
+
+                if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+                {
+                    return await DatagramProxyTransport.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
+                }
+
+                return Unsupported();
             }
 
             if (!ProxyTransportModes.IsHttp(proxy))
@@ -375,7 +389,12 @@ public static class TransportProxyProbes
             if (current is SocketException socket)
             {
                 var reason = socket.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain ? "dns"
-                    : socket.SocketErrorCode == SocketError.ConnectionRefused ? "connection-refused" : "network";
+                    : socket.SocketErrorCode switch
+                    {
+                        SocketError.ConnectionRefused => "connection-refused",
+                        SocketError.AccessDenied => "access-denied",
+                        _ => "network"
+                    };
                 return Failed("proxy-no-answer", new("connect", reason));
             }
         }

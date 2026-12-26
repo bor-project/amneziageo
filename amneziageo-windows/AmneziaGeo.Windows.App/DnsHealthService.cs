@@ -42,6 +42,15 @@ internal sealed class DnsHealthService(
         {
             try
             {
+                if (!control.Running)
+                {
+                    _holder = null;
+                    _target = null;
+                    _misses = 0;
+                    await ReportAsync(null, ct).ConfigureAwait(false);
+                    await control.WaitUntilRunningAsync(ct).ConfigureAwait(false);
+                }
+
                 await CheckOnceAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)

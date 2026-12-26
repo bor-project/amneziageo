@@ -37,4 +37,6 @@ internal sealed record ConfigChoice(string Name, ConfigChoiceKind Kind = ConfigC
     /// True for a real, persisted config.
     /// </summary>
     public bool IsReal => Kind == ConfigChoiceKind.Real;
+
+    public bool IsXray { get; init; }
 }

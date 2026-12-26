@@ -23,7 +23,7 @@ internal sealed class Cli(
     BackupService backupService,
     GeoConfigurator geoConfigurator,
     IGeoFileStore geoFiles,
-    LogLevelController logLevel)
+    LogLevelWatcher logSettings)
 {
     /// <summary>
     /// Runs the subcommand matching the given arguments.
@@ -33,25 +33,18 @@ internal sealed class Cli(
         switch (args)
         {
             case ["--service", var name, ..]:
-                // Per-tunnel service process: apply the persisted level before bring-up, then poll so a live change takes hold without reconnect.
-                await LogLevelWatcher.ApplyAsync(store, logLevel);
+                var (loaded, _) = await logSettings.ApplyAsync().ConfigureAwait(false);
                 using (var levelCts = new CancellationTokenSource())
                 {
-                    var levelPoll = Task.Run(() => LogLevelWatcher.RunAsync(store, logLevel, levelCts.Token));
+                    var reconcile = logSettings.ReconcileTunnelAsync(loaded, levelCts.Token);
                     try
                     {
-                        await tunnelRunner.RunAsync(name);
+                        await tunnelRunner.RunAsync(name).ConfigureAwait(false);
                     }
                     finally
                     {
                         levelCts.Cancel();
-                        try
-                        {
-                            await levelPoll;
-                        }
-                        catch (OperationCanceledException)
-                        {
-                        }
+                        await reconcile.ConfigureAwait(false);
                     }
                 }
 
@@ -100,7 +93,7 @@ internal sealed class Cli(
             case ["settings"]:
                 return await ShowSettingsAsync();
             case ["set-option", var key, var value]:
-                return await SetOptionAsync(key, value);
+                return await SetOptionAsync(settingsStore, key, value).ConfigureAwait(false);
             case ["seed-domain", var name, var domain, var ip]:
                 return await SeedDomainAsync(name, domain, ip);
             case ["domains", var name]:
@@ -304,12 +297,37 @@ internal sealed class Cli(
         return 0;
     }
 
-    private async Task<int> SetOptionAsync(string key, string value)
+    internal static async Task<int> SetOptionAsync(
+        SettingsStore settingsStore,
+        string key,
+        string value,
+        string? signalName = null)
     {
-        if (!await settingsStore.SetAsync(key, value))
+        if (!await settingsStore.SetAsync(key, value).ConfigureAwait(false))
         {
             Console.WriteLine($"invalid option or value; keys: {string.Join(", ", SettingsStore.Keys())}");
             return 1;
+        }
+
+        if (key == SettingKeys.MultiServer)
+        {
+            SettingChangeSignal.Notify(signalName ?? AgentMode.ChangeName);
+        }
+        else if (LocalProxyService.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? LocalProxyService.ChangeName);
+        }
+        else if (WindowsHotspotService.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? WindowsHotspotService.ChangeName);
+        }
+        else if (LogLevelWatcher.HandlesSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? LogLevelWatcher.ChangeName);
+        }
+        else if (SettingsStore.IsGeoScheduleSetting(key))
+        {
+            SettingChangeSignal.Notify(signalName ?? GeoUpdateCheckService.ChangeName);
         }
 
         Console.WriteLine($"set {key} = {value}");

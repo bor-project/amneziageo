@@ -17,7 +17,8 @@ public sealed record BundleSources(
     Func<CancellationToken, Task<string>>? Runtime = null,
     Func<CancellationToken, Task<string>>? Cache = null,
     Func<CancellationToken, Task<IReadOnlyList<LogRow>>>? Recent = null,
-    BundleLibrary? Library = null);
+    BundleLibrary? Library = null,
+    Func<CancellationToken, Task<string>>? Gateway = null);
 
 /// <summary>
 /// The configurations and the list choice of a platform that keeps them outside the store.
@@ -99,6 +100,13 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
             AddText(zip, "config.txt", Redact(await SectionAsync(parts.Runtime, "the effective configuration", ct).ConfigureAwait(false)));
             AddText(zip, "cache.txt", Redact(await SectionAsync(parts.Cache, "the live routing cache", ct).ConfigureAwait(false)));
             AddText(zip, "recent.log", Redact(await RecentAsync(parts.Recent, render, ct).ConfigureAwait(false)));
+
+            if (parts.Gateway is not null)
+            {
+                var report = await SectionAsync(parts.Gateway, "the gateway statistics", ct).ConfigureAwait(false);
+                var sanitized = Redact(report);
+                AddText(zip, "gateway.txt", sanitized);
+            }
 
             foreach (var (table, entryName) in LogTables)
             {

@@ -21,6 +21,8 @@ public sealed class LocalProxyServer : IDisposable
     private const int HeadLimit = 8192;
     private const int BufferSize = 16384;
     private const int Backlog = 128;
+    private const int AcceptRetryMs = 250;
+    private const int AcceptRetries = 5;
     private const byte Version5 = 0x05;
     private const byte SourceMark = (byte)'A';
     private const int SourceRest = 15;
@@ -48,6 +50,7 @@ public sealed class LocalProxyServer : IDisposable
     private readonly IProxyOutbound _outbound;
     private readonly IDatagramOutbound? _datagrams;
     private readonly Action<string> _log;
+    private readonly Func<Socket, CancellationToken, ValueTask<Socket>> _accept;
     private readonly ConcurrentDictionary<Socket, byte> _open = new();
     private readonly ConcurrentDictionary<Socket, ProxyPeer> _clients = new();
     private readonly HashSet<string> _missed = new(StringComparer.Ordinal);
@@ -67,10 +70,23 @@ public sealed class LocalProxyServer : IDisposable
     /// ctor
     /// </summary>
     public LocalProxyServer(IProxyOutbound outbound, Action<string> log, IDatagramOutbound? datagrams = null)
+        : this(outbound, log, static (socket, ct) => socket.AcceptAsync(ct), datagrams)
+    {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    internal LocalProxyServer(
+        IProxyOutbound outbound,
+        Action<string> log,
+        Func<Socket, CancellationToken, ValueTask<Socket>> accept,
+        IDatagramOutbound? datagrams = null)
     {
         _datagrams = datagrams;
         _outbound = outbound;
         _log = log;
+        _accept = accept;
     }
 
     /// <summary>
@@ -82,6 +98,11 @@ public sealed class LocalProxyServer : IDisposable
     /// Why the last start failed; empty while it holds.
     /// </summary>
     public string Error { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// Reports an unexpected failure that stopped the listeners.
+    /// </summary>
+    public event Action<LocalProxyServer>? ListenerFailed;
 
     /// <summary>
     /// Payload carried in both directions so far.
@@ -110,21 +131,20 @@ public sealed class LocalProxyServer : IDisposable
             }
 
             var cts = new CancellationTokenSource();
+            _cts = cts;
             foreach (var port in options.Ports)
             {
                 if (!Bind(IPAddress.Any, port, cts.Token))
                 {
                     Halt();
-                    cts.Dispose();
                     return false;
                 }
             }
 
-            _cts = cts;
             Running = true;
             Error = string.Empty;
             _log($"proxy: listening on :{string.Join(", :", options.Ports)}"
-                + $" for {_admission.Accounts.Count} account(s)"
+                + $" for {_admission.Accounts.Count + _admission.IpAccounts.Count} account(s)"
                 + (_admission.Anonymous ? " and without a password" : string.Empty));
             return true;
         }
@@ -319,17 +339,20 @@ public sealed class LocalProxyServer : IDisposable
 
     private bool Bind(IPAddress address, int port, CancellationToken ct)
     {
+        var listener = default(Socket);
         try
         {
-            var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            listener.Bind(new IPEndPoint(address, port));
+            listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            var endpoint = new IPEndPoint(address, port);
+            listener.Bind(endpoint);
             listener.Listen(Backlog);
             _listeners.Add(listener);
-            _ = Task.Run(() => AcceptAsync(listener, ct), CancellationToken.None);
+            _ = Task.Run(() => AcceptAsync(listener, port, ct), CancellationToken.None);
             return true;
         }
         catch (SocketException ex)
         {
+            listener?.Dispose();
             Error = ex.SocketErrorCode == SocketError.AddressAlreadyInUse
                 ? $"port {port} is taken"
                 : $"port {port}: {ex.SocketErrorCode}";
@@ -354,31 +377,88 @@ public sealed class LocalProxyServer : IDisposable
         Drop();
     }
 
-    private async Task AcceptAsync(Socket listener, CancellationToken ct)
+    private async Task AcceptAsync(Socket listener, int port, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            try
+            var client = await AcceptWithRetryAsync(listener, port, ct).ConfigureAwait(false);
+            if (client is null)
             {
-                var client = await listener.AcceptAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    client.Dispose();
+                    return;
+                }
+
                 _open.TryAdd(client, 0);
                 Track(client);
-                Interlocked.Increment(ref _accepted);
-                _ = Task.Run(() => ServeAsync(client, ct), CancellationToken.None);
             }
-            catch (OperationCanceledException)
+
+            Interlocked.Increment(ref _accepted);
+            _ = Task.Run(() => ServeAsync(client, ct), CancellationToken.None);
+        }
+    }
+
+    private async Task<Socket?> AcceptWithRetryAsync(Socket listener, int port, CancellationToken ct)
+    {
+        var failures = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (SocketException)
-            {
-                return;
+                try
+                {
+                    return await _accept(listener, ct).ConfigureAwait(false);
+                }
+                catch (SocketException ex) when (!ct.IsCancellationRequested && failures < AcceptRetries)
+                {
+                    if (failures == 0)
+                    {
+                        _log($"proxy: accepting connections on port {port} failed ({ex.SocketErrorCode}); retrying: {ex}");
+                    }
+
+                    var delayMs = AcceptRetryMs << failures;
+                    failures++;
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (SocketException ex)
+        {
+            var reason = ex.SocketErrorCode.ToString();
+            FailListener(port, reason, ex, ct);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            FailListener(port, "listener closed", ex, ct);
+        }
+
+        return null;
+    }
+
+    private void FailListener(int port, string reason, Exception exception, CancellationToken ct)
+    {
+        lock (_sync)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            Error = $"port {port}: could not accept connections ({reason})";
+            Halt();
+        }
+
+        _log($"proxy: stopped accepting connections on port {port} ({reason}): {exception}");
+        ListenerFailed?.Invoke(this);
     }
 
     // Takes a session whose pair was named ahead of the greeting: the pair says which program opened it, which the
@@ -478,7 +558,10 @@ public sealed class LocalProxyServer : IDisposable
             return;
         }
 
-        var wanted = _admission.Method(methods);
+        var admission = _admission;
+        var peer = client.RemoteEndPoint as IPEndPoint;
+        var addressPassword = admission.PasswordFor(peer);
+        var wanted = admission.Method(methods, addressPassword);
         if (wanted == NoMethod)
         {
             await SendAsync(client, [Version5, NoMethod], ct).ConfigureAwait(false);
@@ -487,7 +570,7 @@ public sealed class LocalProxyServer : IDisposable
         }
 
         await SendAsync(client, [Version5, wanted], ct).ConfigureAwait(false);
-        if (wanted == UserPass && !await AuthenticateAsync(client, ct).ConfigureAwait(false))
+        if (wanted == UserPass && !await AuthenticateAsync(client, admission, addressPassword, ct).ConfigureAwait(false))
         {
             Interlocked.Increment(ref _refused);
             return;
@@ -743,14 +826,20 @@ public sealed class LocalProxyServer : IDisposable
         return reply;
     }
     // RFC 1929: the pair is compared whole against every account the settings name.
-    private async Task<bool> AuthenticateAsync(Socket client, CancellationToken ct)
+    private static async Task<bool> AuthenticateAsync(
+        Socket client,
+        Admission admission,
+        string? addressPassword,
+        CancellationToken ct)
     {
         var version = await ReadByteAsync(client, ct).ConfigureAwait(false);
         var user = await ReadStringAsync(client, ct).ConfigureAwait(false);
         var password = await ReadStringAsync(client, ct).ConfigureAwait(false);
-        var ok = version == 0x01
-            && _admission.Accounts.Any(a => string.Equals(user, a.User, StringComparison.Ordinal)
-                && string.Equals(password, a.Password, StringComparison.Ordinal));
+        var ok = version == 0x01 && user is not null && password is not null
+            && (addressPassword is { Length: > 0 }
+                ? string.Equals(password, addressPassword, StringComparison.Ordinal)
+                : admission.Accounts.Any(account => string.Equals(user, account.User, StringComparison.Ordinal)
+                    && string.Equals(password, account.Password, StringComparison.Ordinal)));
         await SendAsync(client, [0x01, ok ? ReplyOk : ReplyFailure], ct).ConfigureAwait(false);
         return ok;
     }
@@ -774,7 +863,10 @@ public sealed class LocalProxyServer : IDisposable
             // What arrived with the head is the start of the body and goes on with it.
             var tail = buffer[end..used];
             var text = Encoding.ASCII.GetString(buffer, 0, end);
-            if (!_admission.Anonymous && !Authorized(text))
+            var admission = _admission;
+            var peer = client.RemoteEndPoint as IPEndPoint;
+            var addressPassword = admission.PasswordFor(peer);
+            if (!admission.AllowsAnonymous(addressPassword) && !Authorized(text, admission, addressPassword))
             {
                 await SendTextAsync(client, "HTTP/1.1 407 Proxy Authentication Required\r\n"
                     + "Proxy-Authenticate: Basic realm=\"AmneziaGeo\"\r\nConnection: close\r\n\r\n", ct).ConfigureAwait(false);
@@ -902,38 +994,49 @@ public sealed class LocalProxyServer : IDisposable
     }
 
     /// <summary>
-    /// Who the listener admits, in the form both fronts compare against. One instance carries the whole answer,
-    /// so a settings change is a single swap and no session can read half of it.
+    /// Holds the credentials and source-address rules used by both proxy protocols.
     /// </summary>
-    /// <param name="Accounts">The pairs SOCKS5 compares.</param>
-    /// <param name="Basic">The same pairs as HTTP sends them.</param>
-    /// <param name="Anonymous">Whether a client without an account is admitted too.</param>
-    private sealed record Admission(IReadOnlyList<ProxyAccount> Accounts, HashSet<string> Basic, bool Anonymous)
+    private sealed record Admission(
+        IReadOnlyList<ProxyAccount> Accounts,
+        HashSet<string> Basic,
+        IReadOnlyDictionary<IPAddress, ProxyIpAccount> IpAccounts,
+        bool Anonymous)
     {
-        /// <summary>
-        /// The SOCKS5 method for a client offering these: the open one where it is allowed, the password where
-        /// an account answers for it, and none where neither holds.
-        /// </summary>
-        public byte Method(byte[] offered)
+        public string? PasswordFor(IPEndPoint? peer)
         {
-            if (Anonymous && Array.IndexOf(offered, NoAuth) >= 0)
+            if (peer is null)
+            {
+                return null;
+            }
+
+            var address = peer.Address.IsIPv4MappedToIPv6 ? peer.Address.MapToIPv4() : peer.Address;
+            return IpAccounts.TryGetValue(address, out var account) ? account.Password : null;
+        }
+
+        public bool AllowsAnonymous(string? addressPassword)
+        {
+            return addressPassword is null ? Anonymous : addressPassword.Length == 0;
+        }
+
+        public byte Method(byte[] offered, string? addressPassword)
+        {
+            if (AllowsAnonymous(addressPassword) && Array.IndexOf(offered, NoAuth) >= 0)
             {
                 return NoAuth;
             }
 
-            return Accounts.Count > 0 && Array.IndexOf(offered, UserPass) >= 0 ? UserPass : NoMethod;
+            var hasPassword = addressPassword is { Length: > 0 } || Accounts.Count > 0;
+            return hasPassword && Array.IndexOf(offered, UserPass) >= 0 ? UserPass : NoMethod;
         }
 
-        /// <summary>
-        /// Takes the accounts as both fronts need them.
-        /// </summary>
         public static Admission Of(LocalProxyOptions options)
         {
             var accounts = options.Accounts();
-            return new Admission(
-                accounts,
-                [.. accounts.Select(a => Convert.ToBase64String(Encoding.UTF8.GetBytes($"{a.User}:{a.Password}")))],
-                options.AllowAnonymous);
+            var basic = accounts
+                .Select(account => Convert.ToBase64String(Encoding.UTF8.GetBytes($"{account.User}:{account.Password}")))
+                .ToHashSet(StringComparer.Ordinal);
+            var byAddress = ProxyCredentials.ParseIpAccounts(options.Credentials);
+            return new Admission(accounts, basic, byAddress, options.AllowAnonymous);
         }
     }
 
@@ -1032,7 +1135,7 @@ public sealed class LocalProxyServer : IDisposable
         return address.AddressFamily == AddressFamily.InterNetworkV6 && (bytes[0] & 0xFE) == 0xFC;
     }
 
-    private bool Authorized(string head)
+    private static bool Authorized(string head, Admission admission, string? addressPassword)
     {
         foreach (var line in head.Split("\r\n"))
         {
@@ -1042,11 +1145,32 @@ public sealed class LocalProxyServer : IDisposable
             }
 
             var value = line["Proxy-Authorization:".Length..].Trim();
-            return value.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase)
-                && _admission.Basic.Contains(value["Basic ".Length..].Trim());
+            if (!value.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var credential = value["Basic ".Length..].Trim();
+            return addressPassword is { Length: > 0 }
+                ? MatchesAddressPassword(credential, addressPassword)
+                : admission.Basic.Contains(credential);
         }
 
         return false;
+    }
+
+    private static bool MatchesAddressPassword(string credential, string password)
+    {
+        var buffer = new byte[credential.Length];
+        if (!Convert.TryFromBase64String(credential, buffer, out var length))
+        {
+            return false;
+        }
+
+        var decoded = buffer.AsSpan(0, length);
+        var separator = decoded.IndexOf((byte)':');
+        var expected = Encoding.UTF8.GetBytes(password);
+        return separator >= 0 && decoded[(separator + 1)..].SequenceEqual(expected);
     }
 
     private void Count(IProxyLink link, int bytes)

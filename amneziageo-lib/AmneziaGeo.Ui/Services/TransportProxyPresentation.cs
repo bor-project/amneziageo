@@ -25,6 +25,35 @@ internal static class TransportProxyPresentation
         _ => transport,
     };
 
+    public static string HomeLabel(IReadOnlyList<TransportProxySummary> summaries, ProxyReference? reference)
+    {
+        if (reference is null)
+        {
+            return Loc.Instance.Get("Proxies_None");
+        }
+
+        var summary = FindExact(summaries, reference);
+        if (summary is not { Missing: false })
+        {
+            return Loc.Instance.Get("Proxies_Missing");
+        }
+
+        var host = ProxyTargetRules.NormalizeHost(summary.Host);
+        if (host is null || summary.Port is < 1 or > 65535)
+        {
+            return Loc.Instance.Get("Proxies_Unavailable");
+        }
+
+        var endpoint = Endpoint(host, summary.Port);
+        if (summary.Transport is not ("websocket" or "http" or "xhttp" or "quic"))
+        {
+            return endpoint;
+        }
+
+        var protocol = Transport(summary.Transport);
+        return $"{protocol} · {endpoint}";
+    }
+
     public static string Source(bool local, IEnumerable<string> sources) => local ? Loc.Instance.Get("Proxies_Local")
         : string.Join(", ", sources.Where(one => one.Length > 0).Distinct(StringComparer.Ordinal)) is { Length: > 0 } text
             ? text : Loc.Instance.Get("Proxies_Server");

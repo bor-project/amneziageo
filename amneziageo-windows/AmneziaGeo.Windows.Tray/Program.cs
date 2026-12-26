@@ -7,12 +7,7 @@ using AmneziaGeo.Dal;
 namespace AmneziaGeo.Windows.Tray;
 
 /// <summary>
-/// The tray anchor entry point: a hidden owner window drives a Shell notify icon, a background link keeps the
-/// agent tunnel alive and feeds the icon its colour and tooltip, balloons announce the connect start,
-/// completion, and failure while the GUI is not in front. A left click (or the menu's Open) surfaces the
-/// main window on its home connect screen; the menu also connects, disconnects, or exits. A cold launch
-/// opens the window; the right-click menu is never auto-shown (#187). Launched with --connect (post-install
-/// auto-connect), it dials the selected configuration straight away and stays resident, no window (#188).
+/// Manages the tray icon, notifications and window activation.
 /// </summary>
 internal static unsafe class Program
 {
@@ -26,6 +21,8 @@ internal static unsafe class Program
 
     // Uptime ceiling for treating a tray start as a post-reboot logon autostart.
     private const long BootConnectWindowMs = 300_000;
+
+    private static readonly TimeSpan _downloadExitTimeout = TimeSpan.FromSeconds(3);
 
     // Where the announced update version is kept, next to the UI preferences.
     private const string TrayScope = "tray";
@@ -244,10 +241,12 @@ internal static unsafe class Program
                 var ev = (uint)(lParam & 0xFFFF);
                 if (ev == Native.WM_LBUTTONUP)
                 {
+                    AgentLink.RetryNow();
                     LaunchUi("tray click");
                 }
                 else if (ev == Native.WM_RBUTTONUP)
                 {
+                    AgentLink.RetryNow();
                     ShowMenuAtCursor();
                 }
                 else if (ev == Native.NIN_BALLOONUSERCLICK)
@@ -389,6 +388,7 @@ internal static unsafe class Program
 
     private static void OnCommand(int id, nint hWnd)
     {
+        AgentLink.RetryNow();
         switch (id)
         {
             case Native.ID_OPEN:
@@ -423,8 +423,7 @@ internal static unsafe class Program
                         break;
                     }
 
-                    AgentLink.SendCancelDownload();
-                    WaitForDownloadToStop();
+                    AgentLink.CancelDownloadAndWait(_downloadExitTimeout);
                 }
 
                 // Exit tears the tunnel down (if up), closes any open GUI window, and unloads the tray.
@@ -446,16 +445,6 @@ internal static unsafe class Program
         return Native.MessageBoxW(_hwnd, Labels.ExitDownloadPrompt, "AmneziaGeo", Native.MB_YESNO | Native.MB_ICONWARNING | Native.MB_TOPMOST) == Native.IDYES;
     }
 
-    // Gives the UI byte-pump a moment to observe the cancel, delete its partial, and report the download stopped
-    // before the exit force-closes it; a leftover partial is dropped on the next UI start regardless.
-    private static void WaitForDownloadToStop()
-    {
-        for (var i = 0; i < 30 && AgentLink.DownloadInProgress; i++)
-        {
-            Thread.Sleep(100);
-        }
-    }
-
     private static void SetState(int state, bool connectFailed, bool disconnecting, bool disconnectFailed, bool linkDown)
     {
         if (state < 0 || state > 2 || _icons.Length != 3)
@@ -470,6 +459,7 @@ internal static unsafe class Program
         // reconnect. A 1->0 edge is a failed dial when it opened at disconnected, and when it opened at connected
         // it is a clean user disconnect (#13, "disconnecting" seen) or a dropped tunnel (#192, connect failure
         // latched).
+        var iconChanged = !_stateInitialized || state != _current || (state == 1 && disconnecting && !_transitionIsDisconnect);
         var justConnecting = _stateInitialized && state == 1 && _current == 0;
         var justConnected = _stateInitialized && state == 2 && _current != 2;
         var justDisconnecting = _stateInitialized && state == 1 && _current == 2 && disconnecting;
@@ -515,7 +505,10 @@ internal static unsafe class Program
             _disconnectFailedActive = false;
         }
 
-        AddOrModifyIcon(Native.NIM_MODIFY);
+        if (iconChanged)
+        {
+            AddOrModifyIcon(Native.NIM_MODIFY);
+        }
 
         // The post-update install balloon waited to learn the notifications flag; a synthetic disconnected state
         // carries no snapshot, so keep holding until a real one lands.
@@ -528,7 +521,9 @@ internal static unsafe class Program
         // A visible window already reflects the change, so surface a connection balloon only when no GUI window
         // is on screen (auto-connect with no window, tray menu, after the window has closed, or while it sits
         // minimized). Per the shared notification rules (#5), visibility, not foreground.
-        if (!linkDown && !NotificationGate.IsUiVisible())
+        var announce = justDisconnectFailed || justConnected || bootConnected || justConnecting
+            || justDisconnecting || justDisconnected || justFailed || justDropped;
+        if (!linkDown && announce && !NotificationGate.IsUiVisible())
         {
             // A stalled teardown warns first: its flag can coincide with a re-latch right after an agent-link
             // drop (state 1 from _current 0), so it must win over the connect edges (#14). Marked shown here so

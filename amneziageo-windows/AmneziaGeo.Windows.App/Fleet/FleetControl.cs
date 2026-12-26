@@ -23,6 +23,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     private bool _moved;
     private long _stamp;
     private long _ruleRevision;
+    private long _revision;
     private string _best = string.Empty;
     private int _quiet;
     private BalancePolicy _policy = BalancePolicy.Default;
@@ -30,14 +31,13 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     /// <summary>
     /// Fires when the set or a role moves.
     /// </summary>
-    public CancellationToken ChangeToken
+    public CancellationToken ChangeToken => Changes().Signal;
+
+    internal (long Revision, CancellationToken Signal) Changes()
     {
-        get
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                return _change.Token;
-            }
+            return (_revision, _change.Token);
         }
     }
 
@@ -330,6 +330,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
             // follows the name instead of being dialled again.
             _renamed.Add((oldName, newName));
             _moved = true;
+            _revision++;
         }
 
         Signal();
@@ -374,8 +375,11 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     /// Puts a server at a place in the chain; answers whether the set moved. The first place carries the
     /// machine, a further one is the reserve in order, and a place of nought takes the server out of the chain.
     /// </summary>
-    public bool Place(string name, int slot)
+    public bool Place(string name, int slot) => Place(name, slot, out _);
+
+    internal bool Place(string name, int slot, out long revision)
     {
+        revision = 0;
         if (string.IsNullOrEmpty(name))
         {
             return false;
@@ -408,6 +412,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
             // move with the place instead of at the next look.
             _best = ReconsiderLocked(roundTrips);
             TouchLocked();
+            revision = _revision;
         }
 
         Signal();
@@ -451,6 +456,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
             _quiet = 0;
             _renamed.Clear();
             _stamp++;
+            _revision++;
             _moved = false;
         }
 
@@ -525,8 +531,11 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     /// Addresses one rule; answers whether the address moved. A rule left to the machine on both ends is not
     /// held at all.
     /// </summary>
-    public bool SetTarget(string key, RuleRoute route)
+    public bool SetTarget(string key, RuleRoute route) => SetTarget(key, route, out _);
+
+    internal bool SetTarget(string key, RuleRoute route, out long revision)
     {
+        revision = 0;
         lock (_gate)
         {
             if (TargetOfLocked(key) == route)
@@ -545,6 +554,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
 
             _stamp++;
             _moved = true;
+            revision = ++_revision;
         }
 
         Signal();
@@ -555,6 +565,15 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
         long listId,
         IReadOnlySet<string> tokens,
         IReadOnlyDictionary<string, RuleRoute>? changes)
+    {
+        return ReplaceRules(listId, tokens, changes, out _);
+    }
+
+    internal bool ReplaceRules(
+        long listId,
+        IReadOnlySet<string> tokens,
+        IReadOnlyDictionary<string, RuleRoute>? changes,
+        out long revision)
     {
         lock (_gate)
         {
@@ -583,6 +602,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
             _stamp++;
             _ruleRevision++;
             _moved = true;
+            revision = ++_revision;
         }
 
         Signal();
@@ -603,6 +623,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
 
             _stamp++;
             _moved = true;
+            _revision++;
         }
 
         Signal();
@@ -686,21 +707,24 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     /// Gives a tunnel its role; answers whether the set moved. The role is the place: the primary stands first
     /// in the chain, a reserve out of it joins the end, and a neutral one leaves the chain.
     /// </summary>
-    public bool SetRole(string name, string role)
+    public bool SetRole(string name, string role) => SetRole(name, role, out _);
+
+    internal bool SetRole(string name, string role, out long revision)
     {
+        revision = 0;
         var given = TunnelRoles.Of(role);
         if (given == TunnelRoles.Primary)
         {
-            return Place(name, TunnelRoles.Lead);
+            return Place(name, TunnelRoles.Lead, out revision);
         }
 
         if (given == TunnelRoles.Neutral)
         {
-            return Place(name, TunnelRoles.Aside);
+            return Place(name, TunnelRoles.Aside, out revision);
         }
 
         // A reserve already in the chain keeps the place it holds, which no role names.
-        return RoleOf(name) == TunnelRoles.Neutral && Place(name, int.MaxValue);
+        return RoleOf(name) == TunnelRoles.Neutral && Place(name, int.MaxValue, out revision);
     }
 
     /// <inheritdoc/>
@@ -993,6 +1017,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     // their share again. A set nobody addressed a rule in reads the same after the move as before it.
     private void TouchLocked()
     {
+        _revision++;
         _moved = true;
         if (_targets.Count > 0)
         {

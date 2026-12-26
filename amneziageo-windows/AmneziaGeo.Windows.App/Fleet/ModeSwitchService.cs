@@ -16,8 +16,8 @@ internal sealed class ModeSwitchService(
     SettingsStore settingsStore,
     ILogger<ModeSwitchService> logger) : BackgroundService
 {
-    // How often the flag is re-read; the setting is written by the window and by the command line alike.
-    private static readonly TimeSpan _poll = TimeSpan.FromSeconds(5);
+    // Reconciles missed changes and external writes.
+    private static readonly TimeSpan _poll = TimeSpan.FromMinutes(2);
 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -34,9 +34,21 @@ internal sealed class ModeSwitchService(
                 break;
             }
 
-            var wanted = await ReadFlagAsync(stoppingToken);
+            var revision = mode.Revision;
+            var flag = await ReadFlagAsync(stoppingToken).ConfigureAwait(false);
+            if (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            if (revision != mode.Revision || flag is not { } wanted)
+            {
+                continue;
+            }
+
             if (wanted == mode.MultiServer)
             {
+                mode.ConfirmCurrent(revision);
                 continue;
             }
 
@@ -48,7 +60,7 @@ internal sealed class ModeSwitchService(
             }
 
             var setStands = fleet.Wanted.Count > 0;
-            mode.Leaving();
+            mode.Leaving(revision);
             await LowerAsync(supervisor);
             var soleBack = SoleComesBack(wanted, mode.SoleWasUp, setStands);
             if (soleBack)
@@ -97,21 +109,20 @@ internal sealed class ModeSwitchService(
         supervisor.Dispose();
     }
 
-    private async Task<bool> ReadFlagAsync(CancellationToken ct)
+    private async Task<bool?> ReadFlagAsync(CancellationToken ct)
     {
         try
         {
-            var settings = await settingsStore.LoadAsync(ct);
-            return settings.MultiServer;
+            return await settingsStore.MultiServerAsync(ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return mode.MultiServer;
+            return null;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "the several-servers flag could not be read; the machine stays on the supervisor it runs");
-            return mode.MultiServer;
+            return null;
         }
     }
 }

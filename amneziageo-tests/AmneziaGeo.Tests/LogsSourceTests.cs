@@ -38,12 +38,15 @@ public sealed class LogsSourceTests
     {
         var agent = new Recorder();
         var logs = Logs(agent);
+        logs.SetActive(true);
         logs.CaptureLevel = "warning";
         logs.SelectedLogType = LogsViewModel.ConfigType;
 
         logs.SelectedLogType = type;
 
         var read = agent.Sent.Last(command => command.Op == IpcContract.OpReadLog);
+        logs.SetActive(false);
+
         Assert.Equal(type, read.Args[0]);
         Assert.Equal(level, read.Args[3]);
     }

@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Text;
 
 namespace AmneziaGeo.Routing;
 
@@ -17,17 +19,95 @@ public static class SocketTables
     private const string Mapped = "0000000000000000FFFF0000";
 
     /// <summary>
+    /// A socket row with its local port, IPv4 peer and listening state.
+    /// </summary>
+    public readonly record struct Row(int? Port, uint? Peer, bool Listening);
+
+    /// <summary>
+    /// Reads the rows that can contribute to the set of listeners or live peers.
+    /// </summary>
+    public static List<Row> Read(Stream stream)
+    {
+        var rows = new List<Row>();
+        const int bufferSize = 8192;
+        var pool = ArrayPool<char>.Shared;
+        var buffer = pool.Rent(bufferSize);
+        var bytePool = ArrayPool<byte>.Shared;
+        var bytes = bytePool.Rent(bufferSize);
+        var pending = 0;
+        try
+        {
+            while (true)
+            {
+                var capacity = Math.Min(bytes.Length, buffer.Length - pending);
+                var input = bytes.AsSpan(0, capacity);
+                var count = stream.Read(input);
+                if (count == 0)
+                {
+                    Add(buffer.AsSpan(0, pending));
+                    return rows;
+                }
+
+                var decoded = input[..count];
+                var destination = buffer.AsSpan(pending);
+                Encoding.ASCII.GetChars(decoded, destination);
+                var text = buffer.AsSpan(0, pending + count);
+                var newline = text.IndexOf('\n');
+                while (newline >= 0)
+                {
+                    Add(text[..newline]);
+                    text = text[(newline + 1)..];
+                    newline = text.IndexOf('\n');
+                }
+
+                pending = text.Length;
+                if (pending == buffer.Length)
+                {
+                    var larger = pool.Rent(buffer.Length * 2);
+                    text.CopyTo(larger);
+                    pool.Return(buffer);
+                    buffer = larger;
+                }
+                else
+                {
+                    text.CopyTo(buffer);
+                }
+            }
+        }
+        finally
+        {
+            pool.Return(buffer);
+            bytePool.Return(bytes);
+        }
+
+        void Add(ReadOnlySpan<char> line)
+        {
+            var row = Parse(line);
+            if (row.Peer.HasValue || row.Listening && row.Port.HasValue)
+            {
+                rows.Add(row);
+            }
+        }
+    }
+
+    /// <summary>
     /// The local ports of a table of stream sockets this machine takes connections in on.
     /// </summary>
     public static HashSet<int> Listeners(IEnumerable<string> lines)
     {
+        var rows = lines.Select(line => Parse(line.AsSpan()));
+        return ListeningPorts(rows);
+    }
+
+    /// <summary>
+    /// Collects local ports of listening sockets.
+    /// </summary>
+    public static HashSet<int> ListeningPorts(IEnumerable<Row> rows)
+    {
         var ports = new HashSet<int>();
-        foreach (var line in lines)
+        foreach (var row in rows)
         {
-            var columns = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (columns.Length > StateColumn
-                && string.Equals(columns[StateColumn], Listening, StringComparison.OrdinalIgnoreCase)
-                && Port(columns[LocalColumn]) is { } port)
+            if (row.Listening && row.Port is { } port)
             {
                 ports.Add(port);
             }
@@ -42,31 +122,44 @@ public static class SocketTables
     /// </summary>
     public static void Peers(IEnumerable<string> lines, IReadOnlySet<int>? accepting, HashSet<uint> peers)
     {
-        foreach (var line in lines)
+        var rows = lines.Select(line => Parse(line.AsSpan()));
+        AddPeers(rows, accepting, peers);
+    }
+
+    /// <summary>
+    /// Adds peer addresses except those on one of the accepting ports.
+    /// </summary>
+    public static void AddPeers(IEnumerable<Row> rows, IReadOnlySet<int>? accepting, HashSet<uint> peers)
+    {
+        foreach (var row in rows)
         {
-            var columns = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (columns.Length <= RemoteColumn)
+            if (row.Peer is { } peer && (row.Port is not { } port || accepting?.Contains(port) != true))
             {
-                continue;
+                peers.Add(peer);
             }
-
-            var colon = columns[RemoteColumn].IndexOf(':', StringComparison.Ordinal);
-            if (colon <= 0 || Address(columns[RemoteColumn][..colon]) is not { } address)
-            {
-                continue;
-            }
-
-            if (accepting is { Count: > 0 } && Port(columns[LocalColumn]) is { } port && accepting.Contains(port))
-            {
-                continue;
-            }
-
-            peers.Add(address);
         }
     }
 
+    private static Row Parse(ReadOnlySpan<char> line)
+    {
+        Span<Range> columns = stackalloc Range[StateColumn + 2];
+        var count = line.Split(columns, ' ', StringSplitOptions.RemoveEmptyEntries);
+        if (count <= RemoteColumn)
+        {
+            return default;
+        }
+
+        var remote = line[columns[RemoteColumn]];
+        var colon = remote.IndexOf(':');
+        var peer = colon > 0 ? Address(remote[..colon]) : null;
+        var listening = count > StateColumn
+            && line[columns[StateColumn]].TrimEnd('\r').Equals(Listening, StringComparison.OrdinalIgnoreCase);
+        var port = peer.HasValue || listening ? Port(line[columns[LocalColumn]]) : null;
+        return new Row(port, peer, listening);
+    }
+
     // Each address is printed as host-order words, and an IPv4 socket on a dual-stack listener shows up mapped.
-    private static uint? Address(string hex)
+    private static uint? Address(ReadOnlySpan<char> hex)
     {
         if (hex.Length == V6HexLength)
         {
@@ -82,11 +175,11 @@ public static class SocketTables
     }
 
     // The port an endpoint of a table names after its address.
-    private static int? Port(string endpoint)
+    private static int? Port(ReadOnlySpan<char> endpoint)
     {
         var colon = endpoint.LastIndexOf(':');
 
-        return colon > 0 && int.TryParse(endpoint.AsSpan(colon + 1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var port)
+        return colon > 0 && int.TryParse(endpoint[(colon + 1)..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var port)
             ? port
             : null;
     }

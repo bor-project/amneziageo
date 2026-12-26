@@ -48,9 +48,7 @@ internal sealed class AgentBackgroundService(
         // Stand the boot cleanup down the moment a connect is requested: its own reconcile then owns adapter state.
         reconciler.Reconcile(() => control.Running);
 
-        // A boot-time DNS restore can fail to take while WMI or the adapter is still initializing; re-run it a
-        // few times over the first minute so a leaked loopback redirect cannot strand the box until a manual connect.
-        _ = RetryBootReconcileAsync(stoppingToken);
+        _ = reconciler.RetryBootAsync(() => control.Running, stoppingToken);
 
         // Bring the last active user's library forward so boot auto-connect uses their config; a machine root left
         // by an older build is ignored, it holds no library.
@@ -98,29 +96,5 @@ internal sealed class AgentBackgroundService(
         mode.Stood();
         await runner.RunAsync(config, stoppingToken);
         logger.LogInformation("the background service is stopping; no tunnel is kept up while it is down");
-    }
-
-    // Retries the boot reconcile while no tunnel is desired: RestoreSaved is a no-op once the leftover DNS state
-    // is cleared, and the loop stops once a connection is requested (that path reconciles on its own).
-    private async Task RetryBootReconcileAsync(CancellationToken ct)
-    {
-        for (var attempt = 0; attempt < 10; attempt++)
-        {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(6), ct);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
-            if (control.Running)
-            {
-                return;
-            }
-
-            reconciler.Reconcile(() => control.Running);
-        }
     }
 }

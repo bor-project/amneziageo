@@ -260,6 +260,14 @@ public interface IStateStore
     Task<long> SaveRoutingListAsync(RoutingList list, CancellationToken ct = default);
 
     /// <summary>
+    /// Updates the materialized buckets if the persisted list still matches the input rules.
+    /// </summary>
+    Task<bool> TryUpdateRoutingBucketsAsync(
+        RoutingListStamp expected,
+        RoutingList materialized,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Returns the routing list by id, or null if absent.
     /// </summary>
     Task<RoutingList?> GetRoutingListAsync(long id, CancellationToken ct = default);

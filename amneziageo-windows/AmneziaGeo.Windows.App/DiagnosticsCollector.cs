@@ -17,21 +17,33 @@ internal sealed class DiagnosticsCollector(IStateStore store, SettingsStore sett
     /// <summary>
     /// Writes a diagnostics zip under the diagnostics directory and returns its full path.
     /// </summary>
-    public async Task<string> CollectAsync(CancellationToken ct = default)
+    public async Task<string> CollectAsync(
+        IReadOnlyCollection<string> members,
+        CancellationToken ct = default)
     {
         var target = control.RunningTarget ?? control.Target ?? string.Empty;
         var held = target.Length == 0 ? null : inspector.HeldSessions(target);
-        var header = await HeaderAsync(target, held, ct);
-        var zipPath = await _bundle.WriteAsync(
-            TunnelPaths.DiagnosticsDirectory(),
-            header,
-            LogFormat.Render,
-            new BundleSources(
-                (config, token) => store.GetSettingAsync(TunnelPaths.ConnectMessageKey(config), token),
-                token => RuntimeAsync(target, token),
-                _ => Task.FromResult(held is null ? "no configuration is selected" : RuntimeInspector.HeldText(held)),
-                _ => Task.FromResult(Recent(target))),
-            ct);
+        var header = await HeaderAsync(target, held, ct).ConfigureAwait(false);
+        var directory = TunnelPaths.DiagnosticsDirectory();
+        var sources = new BundleSources(
+            (config, token) =>
+            {
+                var key = TunnelPaths.ConnectMessageKey(config);
+                return store.GetSettingAsync(key, token);
+            },
+            token => RuntimeAsync(target, token),
+            _ =>
+            {
+                var cache = held is null ? "no configuration is selected" : RuntimeInspector.HeldText(held);
+                return Task.FromResult(cache);
+            },
+            _ =>
+            {
+                var rows = Recent(target);
+                return Task.FromResult(rows);
+            },
+            Gateway: token => GatewayDiagnostics.RenderAsync(members, store, logger, token));
+        var zipPath = await _bundle.WriteAsync(directory, header, LogFormat.Render, sources, ct).ConfigureAwait(false);
 
         logger.LogInformation("the diagnostics archive is ready at {Path}; keys and addresses in it are masked, so it can be sent for support", zipPath);
         return zipPath;
@@ -91,7 +103,7 @@ internal sealed class DiagnosticsCollector(IStateStore store, SettingsStore sett
         return sb.ToString();
     }
 
-    private static string AppVersion()
+    internal static string AppVersion()
     {
         var assembly = typeof(DiagnosticsCollector).Assembly;
         var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;

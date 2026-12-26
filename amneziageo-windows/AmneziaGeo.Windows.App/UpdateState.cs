@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
@@ -66,6 +68,8 @@ internal sealed class UpdateState
 
     public bool CheckRunning { get; private set; }
 
+    public long CheckCompleted { get; private set; } = Stopwatch.GetTimestamp();
+
     public bool TryBeginCheck(bool silent)
     {
         if (CheckRunning || DownloadPhase is UpdateDownloadPhase.Downloading or UpdateDownloadPhase.Installing)
@@ -92,6 +96,8 @@ internal sealed class UpdateState
 
         Checking = false;
         CheckRunning = false;
+        var completed = Stopwatch.GetTimestamp();
+        CheckCompleted = Math.Max(CheckCompleted + 1, completed);
     }
 
     /// <summary>

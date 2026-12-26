@@ -8,13 +8,22 @@ namespace AmneziaGeo.Windows.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection
+internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource, ILinkSampleSource, ILogChangeSource, ILogFollowSource
 {
     // Real UI presence; the agent keeps the tunnel up only while a UI is attached.
-    private readonly StatusPipeClient _client = new() { AnnounceUi = true };
+    private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
     private readonly CancellationTokenSource _cts = new();
+    private readonly QuicCapabilityCheck _quicCapability;
     private Task? _loop;
     private bool _disposed;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public AgentConnection()
+    {
+        _quicCapability = new QuicCapabilityCheck(SendCommandRawAsync);
+    }
 
     /// <summary>
     /// Raised when the connection to the agent opens.
@@ -31,6 +40,12 @@ internal sealed class AgentConnection : IAgentConnection
     /// </summary>
     public event Action<StatusSnapshot>? SnapshotReceived;
 
+    /// <inheritdoc/>
+    public event Action<LinkUpdate>? LinkSampleReceived;
+
+    /// <inheritdoc/>
+    public event Action? LogChanged;
+
     /// <summary>
     /// Starts the background connection loop.
     /// </summary>
@@ -39,9 +54,19 @@ internal sealed class AgentConnection : IAgentConnection
         _client.Connected += () => Connected?.Invoke();
         _client.Disconnected += () => Disconnected?.Invoke();
         _client.SnapshotReceived += snapshot => SnapshotReceived?.Invoke(snapshot);
+        _client.LinkSampleReceived += sample => LinkSampleReceived?.Invoke(sample);
+        _client.LogChanged += () => LogChanged?.Invoke();
         _client.Connected += () => ClientLog.Attach(SendLogAsync);
         _client.Disconnected += ClientLog.Detach;
         _loop = _client.RunAsync(_cts.Token);
+    }
+
+    /// <summary>
+    /// Requests an immediate connection attempt.
+    /// </summary>
+    public void RetryNow()
+    {
+        _client.RetryNow();
     }
 
     /// <summary>
@@ -59,6 +84,13 @@ internal sealed class AgentConnection : IAgentConnection
     /// Sends a command and returns the raw reply, keeping its localization key so the caller can branch on it.
     /// </summary>
     public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => _client.SendCommandAsync(command, _cts.Token);
+
+    public bool? QuicSupported => _quicCapability.Supported;
+
+    public Task<bool?> CheckQuicSupportAsync() => _quicCapability.CheckAsync();
+
+    public async Task<ILogFollowSession> OpenLogFollowAsync(CancellationToken ct) =>
+        await LogFollowClient.ConnectAsync(ct).ConfigureAwait(false);
 
     // Hands a client log row to the agent.
     private async Task<bool> SendLogAsync(ClientLogRow row)

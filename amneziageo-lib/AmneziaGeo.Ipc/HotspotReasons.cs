@@ -10,6 +10,10 @@ public static class HotspotReasons
     /// </summary>
     public const string Ready = "";
 
+    public const string GatewayPending = "gateway-pending";
+
+    public const string WindowsActive = "windows-active";
+
     /// <summary>
     /// No wireless adapter on this machine.
     /// </summary>

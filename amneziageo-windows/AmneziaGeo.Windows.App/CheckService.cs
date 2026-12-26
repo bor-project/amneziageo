@@ -149,6 +149,18 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
         return new IpcAck(true, string.Join('\n', rows));
     }
 
+    internal LinkLossProbe? LinkProbe(string name)
+    {
+        var member = live.Of(name);
+        if (member is not null)
+        {
+            return member.Probe;
+        }
+
+        var bound = control.RunningTarget ?? control.Target;
+        return control.Running && string.Equals(bound, name, StringComparison.Ordinal) ? control.Probe : null;
+    }
+
     /// <summary>
     /// Says why one address, name, application or category goes where it goes.
     /// </summary>

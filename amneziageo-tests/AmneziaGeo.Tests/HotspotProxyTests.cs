@@ -186,6 +186,40 @@ public sealed class HotspotProxyTests : IDisposable
         probe.Bind(relay);
     }
 
+#pragma warning disable xUnit1030
+    [Fact]
+    public async Task UnassignedStandInNeverReachesTheOutbound()
+    {
+        var outbound = new ProbeOutbound();
+        using var proxy = new HotspotProxy(_names, outbound, NullLogger.Instance);
+        var started = proxy.Start();
+        Assert.True(started);
+        var client = await DialAsync(proxy.Port).ConfigureAwait(false);
+        await GreetAsync(client).ConfigureAwait(false);
+        var address = IPAddress.Parse("198.18.7.7");
+        var request = Request(address, 443);
+        await client.SendAsync(request, SocketFlags.None).ConfigureAwait(false);
+        var reply = await ReadAsync(client, 10).ConfigureAwait(false);
+        Assert.Equal(0, outbound.Attempts);
+        Assert.Equal(2, reply[1]);
+    }
+
+#pragma warning restore xUnit1030
+    private sealed class ProbeOutbound : IProxyOutbound
+    {
+        public int Attempts { get; private set; }
+
+        public Task<(IProxyLink? Link, ProxyOutcome Outcome)> ConnectAsync(
+            string host,
+            int port,
+            CancellationToken ct)
+        {
+            Attempts++;
+            var result = ((IProxyLink?)null, ProxyOutcome.Failed);
+            return Task.FromResult(result);
+        }
+    }
+
     private HotspotProxy Listen()
     {
         var proxy = new HotspotProxy(_names, new DirectProxyOutbound(), NullLogger.Instance);

@@ -37,8 +37,7 @@ internal sealed class TunnelController : IDisposable
     private readonly string _iface;
     private readonly AgentLog _log;
     private AwgDaemon? _daemon;
-    private WsCarrier? _carrier;
-    private XHttpProcess? _xhttp;
+    private IProxyTransportSession? _carrier;
     private ResolvedTransportProxy? _proxySelection;
     private IPAddress? _proxyAddress;
     private DnsRouter? _dns;
@@ -200,7 +199,8 @@ internal sealed class TunnelController : IDisposable
         var endpoints = carried ? [] : await ResolveEndpointsAsync(tunnelText, ct).ConfigureAwait(false);
         var endpointIp = endpoints.FirstOrDefault()?.Address.ToString();
         var resolved = endpoints.Count == 0 ? tunnelText : WgConfigEditor.SetEndpoint(tunnelText, endpoints[0].ToString());
-        using var carrier = await CarrierAsync(front, options.Proxy, options.ProxyChosen, configText, ct).ConfigureAwait(false);
+        var carrier = await CarrierAsync(front, options.Proxy, options.ProxyChosen, configText, ct).ConfigureAwait(false);
+        await using var releaseCarrier = carrier.ConfigureAwait(false);
         if (carrier.Refusal is { } refusal)
         {
             _log.Warn("tunnel", $"connect refused: {refusal.Detail}");
@@ -489,7 +489,7 @@ internal sealed class TunnelController : IDisposable
     /// <summary>
     /// Whether the tunnel is carried inside a websocket.
     /// </summary>
-    public bool Carried => _carrier is not null || _xhttp is not null;
+    public bool Carried => _carrier is not null;
 
     /// <summary>
     /// Binds the tunnel socket to another source port, leaving the session, its routes and its DNS standing. A
@@ -504,28 +504,37 @@ internal sealed class TunnelController : IDisposable
             return false;
         }
 
-        if (_xhttp is { } previous && _proxySelection is { } selected && _proxyAddress is { } address)
+        if (_carrier is WebSocketProxySession webSocket)
         {
-            var replacement = default(XHttpProcess);
+            var renewed = webSocket.Renew();
+            _log.Info("tunnel", renewed
+                ? $"{_iface} is carried inside a websocket, so another one is opened beside the one in use"
+                : $"{_iface} is carried inside a websocket, and its carrier has none in use, or is trying another already");
+            return renewed;
+        }
+
+        if (_carrier is { } previous && _proxySelection is { } selected && _proxyAddress is { } address)
+        {
+            var replacement = default(IProxyTransportSession);
             try
             {
-                await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
-                replacement = await XHttpProcess.StartTransportAsync(selected, address, ct, Note, Pressure).ConfigureAwait(false);
+                replacement = await StartDatagramCarrierAsync(selected, address, ct).ConfigureAwait(false);
                 var peer = PeerKeyHex(_sessionConfig);
                 if (string.IsNullOrEmpty(peer))
                 {
                     throw new TransportProxyFault("bad-endpoint");
                 }
 
-                await daemon.ConfigureAsync($"public_key={peer}\nendpoint={Loopback}:{replacement.LocalPort}\n", ct).ConfigureAwait(false);
-                _xhttp = replacement;
+                var endpoint = $"public_key={peer}\nendpoint={Loopback}:{replacement.LocalPort}\n";
+                await daemon.ConfigureAsync(endpoint, ct).ConfigureAwait(false);
+                _carrier = replacement;
                 replacement = null;
                 await previous.DisposeAsync().ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log.Error("tunnel", "the XHTTP carrier could not be restarted", ex);
+                _log.Error("tunnel", "the proxy carrier could not be restarted", ex);
                 return false;
             }
             finally
@@ -535,15 +544,6 @@ internal sealed class TunnelController : IDisposable
                     await replacement.DisposeAsync().ConfigureAwait(false);
                 }
             }
-        }
-
-        if (_carrier is { } carrier)
-        {
-            var renewed = carrier.Renew();
-            _log.Info("tunnel", renewed
-                ? $"{_iface} is carried inside a websocket, so another one is opened beside the one in use"
-                : $"{_iface} is carried inside a websocket, and its carrier has none in use, or is trying another already");
-            return renewed;
         }
 
         try
@@ -920,13 +920,7 @@ internal sealed class TunnelController : IDisposable
         if (_carrier is { } carrier)
         {
             _carrier = null;
-            carrier.Dispose();
-        }
-
-        if (_xhttp is { } xhttp)
-        {
-            _xhttp = null;
-            await xhttp.DisposeAsync().ConfigureAwait(false);
+            await carrier.DisposeAsync().ConfigureAwait(false);
         }
 
         _proxySelection = null;
@@ -1393,7 +1387,7 @@ internal sealed class TunnelController : IDisposable
                 return candidate;
             }
 
-            candidate.Dispose();
+            await candidate.DisposeAsync().ConfigureAwait(false);
             refusal = failed;
             _log.Warn("tunnel", $"the proxy did not open on {address}: {failed.Detail}");
         }
@@ -1408,15 +1402,16 @@ internal sealed class TunnelController : IDisposable
         {
             try
             {
-                await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
-                return new PendingCarrier(xhttp: await XHttpProcess.StartTransportAsync(selected, address, ct, Note, Pressure).ConfigureAwait(false), address: address.ToString());
+                var datagram = await StartDatagramCarrierAsync(selected, address, ct).ConfigureAwait(false);
+                var dialled = address.ToString();
+                return new PendingCarrier(datagram, dialled);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log.Error("tunnel", "the XHTTP carrier could not start", ex);
+                _log.Error("tunnel", "the proxy carrier could not start", ex);
                 return new PendingCarrier(refusal: ex is TransportProxyFault fault
                     ? new TunnelFailure(TransportProxyProbes.FailureReason(fault.Code), fault.Message)
-                    : Refused("xhttp-runtime-start"));
+                    : Refused("proxy-no-answer"));
             }
         }
 
@@ -1463,46 +1458,50 @@ internal sealed class TunnelController : IDisposable
         var carrier = WsCarrier.Start(front, address, targetPort, authorization, null, Note,
             chosen || front.Offered ? FrontAsker : null, chosen ? null : Gone);
         _log.Info("tunnel", $"the tunnel is carried inside a websocket to {front.Display()}; the engine dials {Loopback}:{carrier.LocalPort}");
-        return new PendingCarrier(carrier, address: address.ToString());
+        var session = new WebSocketProxySession(carrier);
+        var ip = address.ToString();
+        return new PendingCarrier(session, ip);
     }
 
-    // Takes over the carrier for the current peer.
+    private async Task<IProxyTransportSession> StartDatagramCarrierAsync(
+        ResolvedTransportProxy selected,
+        IPAddress address,
+        CancellationToken ct)
+    {
+        await TransportProxyProbes.EnsureTargetAsync(selected, address, ct).ConfigureAwait(false);
+        var start = new DatagramProxyStart(selected, address, ProxyWarning, ProxyDebug);
+        return await DatagramProxyTransport.StartAsync(start, ct).ConfigureAwait(false);
+    }
+
     private void TakeCarrier(PendingCarrier carrier)
     {
-        _carrier = carrier.WebSocket;
-        _xhttp = carrier.XHttp;
+        _carrier = carrier.Session;
         _proxyAddress = IPAddress.TryParse(carrier.Address, out var address) ? address : null;
         carrier.Taken = true;
     }
 
-    private sealed class PendingCarrier : IDisposable
+    private sealed class PendingCarrier : IAsyncDisposable
     {
-        public WsCarrier? WebSocket { get; }
-        public XHttpProcess? XHttp { get; }
+        public IProxyTransportSession? Session { get; }
         public string? Address { get; }
         public IPAddress? Alternate { get; set; }
         public TunnelFailure? Refusal { get; }
         public bool Taken { get; set; }
-        public int LocalPort => WebSocket?.LocalPort ?? XHttp?.LocalPort ?? 0;
+        public int LocalPort => Session?.LocalPort ?? 0;
 
         /// <summary>
         /// ctor
         /// </summary>
-        public PendingCarrier(WsCarrier? websocket = null, XHttpProcess? xhttp = null, string? address = null, TunnelFailure? refusal = null)
+        public PendingCarrier(IProxyTransportSession? session = null, string? address = null, TunnelFailure? refusal = null)
         {
-            WebSocket = websocket;
-            XHttp = xhttp;
+            Session = session;
             Address = address;
             Refusal = refusal;
         }
 
-        public void Dispose()
+        public ValueTask DisposeAsync()
         {
-            if (!Taken)
-            {
-                WebSocket?.Dispose();
-                XHttp?.Dispose();
-            }
+            return !Taken && Session is { } session ? session.DisposeAsync() : ValueTask.CompletedTask;
         }
     }
 
@@ -1513,10 +1512,16 @@ internal sealed class TunnelController : IDisposable
     private Task AskedDownAsync(CancellationToken session) =>
         ServerAskedDown?.Invoke(session) ?? Task.CompletedTask;
 
-    // What the carrier and the listener of the signal have to say, at the level their news deserves.
-    private void Pressure(XHttpPressure value)
+    private void ProxyWarning(string message, Exception? error)
     {
-        _log.Warn("tunnel", $"XHTTP UDP {value.Stage} queue discarded {value.DroppedPackets} packets ({value.DroppedBytes} bytes); totals {value.TotalPackets} packets ({value.TotalBytes} bytes).");
+        var detail = error is null ? message : $"{message}{Environment.NewLine}{error}";
+        _log.Warn("tunnel", detail);
+    }
+
+    private void ProxyDebug(string message, Exception? error)
+    {
+        var detail = error is null ? message : $"{message}{Environment.NewLine}{error}";
+        _log.Debug("tunnel", detail);
     }
 
     private void Note(string message, Exception? ex)
@@ -1744,19 +1749,20 @@ internal sealed class TunnelController : IDisposable
 
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
             budget.CancelAfter(AlternateAddressBudget);
-            using var carrier = open is null ? null : await open(budget.Token).ConfigureAwait(false);
-            if (carrier?.Refusal is { } refusal)
+            var carrier = open is null ? new PendingCarrier() : await open(budget.Token).ConfigureAwait(false);
+            await using var releaseCarrier = carrier.ConfigureAwait(false);
+            if (carrier.Refusal is { } refusal)
             {
                 _log.Warn("tunnel", $"the proxy did not open on {route.Address}: {refusal.Detail}");
                 return null;
             }
 
-            if (carrier is not null && await HandshakeSeenAsync(ct).ConfigureAwait(false))
+            if (open is not null && await HandshakeSeenAsync(ct).ConfigureAwait(false))
             {
                 return null;
             }
 
-            var replacement = WgConfigEditor.SetEndpoint(config, carrier is null ? endpoint.ToString() : $"{Loopback}:{carrier.LocalPort}");
+            var replacement = WgConfigEditor.SetEndpoint(config, open is null ? endpoint.ToString() : $"{Loopback}:{carrier.LocalPort}");
             var uapi = WgQuickToUapi.Convert(replacement);
             if (uapi is null)
             {
@@ -1781,15 +1787,13 @@ internal sealed class TunnelController : IDisposable
                 await Shell.RunAsync("ip", CancellationToken.None, "route", "del", previous).ConfigureAwait(false);
             }
 
-            if (carrier is not null)
+            if (open is not null)
             {
-                var oldWebSocket = _carrier;
-                var oldXHttp = _xhttp;
+                var previousCarrier = _carrier;
                 TakeCarrier(carrier);
-                oldWebSocket?.Dispose();
-                if (oldXHttp is not null)
+                if (previousCarrier is not null)
                 {
-                    await oldXHttp.DisposeAsync().ConfigureAwait(false);
+                    await previousCarrier.DisposeAsync().ConfigureAwait(false);
                 }
             }
 

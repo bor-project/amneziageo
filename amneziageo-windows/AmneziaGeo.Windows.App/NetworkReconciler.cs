@@ -7,6 +7,47 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class NetworkReconciler(DnsConfigurator dns, RouteManager routes, ILogger<NetworkReconciler> logger)
 {
+    internal async Task RetryBootAsync(Func<bool> requested, CancellationToken ct)
+    {
+        var interval = TimeSpan.FromSeconds(6);
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                await Task.Delay(interval, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (requested() || !HasPendingRestore())
+            {
+                return;
+            }
+
+            Reconcile(requested);
+        }
+    }
+
+    private bool HasPendingRestore()
+    {
+        try
+        {
+            var doh = TunnelPaths.LocalDohDirectory();
+            return TunnelPaths.DnsStateFiles().Any()
+                || TunnelPaths.RouteStateFiles().Any()
+                || TunnelPaths.LanStateFiles().Any()
+                || TunnelPaths.HostRouteDirectories().Any()
+                || (Directory.Exists(doh) && Directory.EnumerateFiles(doh, "*.json").Any());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "Could not enumerate pending network restores");
+            return true;
+        }
+    }
+
     /// <summary>
     /// Restores persisted DNS and removes persisted exclusion routes. <paramref name="abortIf"/> (the boot path
     /// only) stands the cleanup down the moment a tunnel bring-up is requested, so it never reverts a live tunnel.

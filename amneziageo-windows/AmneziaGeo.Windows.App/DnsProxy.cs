@@ -306,6 +306,23 @@ internal sealed class DnsProxy
         }
     }
 
+    internal void RefreshApplications(bool tunnel, bool direct)
+    {
+        if (tunnel)
+        {
+            _tracker?.ClearAppPromotions();
+            _appDns?.Refresh();
+        }
+
+        if (direct)
+        {
+            _passDns?.Refresh();
+        }
+
+        Interlocked.Increment(ref _selection);
+        ClearCache();
+    }
+
     /// <summary>
     /// Drops all cached answers.
     /// </summary>
@@ -774,7 +791,7 @@ internal sealed class DnsProxy
 
         // Names of the own network and names another tunnel of the set carries stay where the system sends them.
         var open = choice.Owner is null && PathOf(key, verdict) == NamePath.Open;
-        var app = open && verdict == RouteVerdict.None && _appDns is not null && _appDns.IsTunneled(key);
+        var app = open && verdict == RouteVerdict.None && _appDns is { Enabled: true } && _appDns.IsTunneled(key);
         var tunneled = open && (verdict == RouteVerdict.Proxy || app);
         if (tunneled)
         {
@@ -1038,8 +1055,11 @@ internal sealed class DnsProxy
 
             // The provider holds the asks it logged until a flush: asked for now, so the asker of this name is
             // reported by the time it is decided or answered.
-            _appDns?.Flush();
-            _passDns?.Flush();
+            var selection = Volatile.Read(ref _selection);
+            var tunnelApps = _appDns is { Enabled: true } ? _appDns : null;
+            var directApps = _passDns is { Enabled: true } ? _passDns : null;
+            tunnelApps?.Flush();
+            directApps?.Flush();
 
             // Liveness probe: answered on the spot, ahead of every rule, so the answer proves only that queries
             // still reach this socket and are served.
@@ -1064,7 +1084,6 @@ internal sealed class DnsProxy
                 return;
             }
 
-            var selection = Volatile.Read(ref _selection);
             var bypassed = name is not null && IsBypassed(name, selection);
             var choice = name is null || bypassed ? default : Decide(name);
             if (choice.LocalVerdict == RouteVerdict.Block)
@@ -1100,7 +1119,7 @@ internal sealed class DnsProxy
             // answer, even with no geo rule. Its decision comes from DNS-Client ETW, not the geo matcher, so it
             // overrides the bypass negative-cache; the ask behind this very query is waited for, so the first
             // answer the app gets already takes the tunnel.
-            var appDns = name is not null && !kept && _appDns is not null && await AskedByAsync(_appDns, name, started).ConfigureAwait(false);
+            var appDns = name is not null && !kept && tunnelApps is not null && await AskedByAsync(tunnelApps, name, started).ConfigureAwait(false);
 
             // Matched names resolve via the clean tunnel resolver; others use the local resolver.
             var geoMatch = !kept && choice.Owner is null && choice.Match is { Verdict: RouteVerdict.Proxy } rule
@@ -1229,7 +1248,7 @@ internal sealed class DnsProxy
                 // The app-tunnel mark can land while this local forward was in flight. If the name flipped to
                 // app-tunneled, don't serve or cache the local (possibly poisoned) answer: drop it and fail
                 // transient so the app's retry resolves through the tunnel instead.
-                if (!matched && !kept && name is not null && _appDns is not null && _appDns.IsTunneled(name))
+                if (!matched && !kept && name is not null && tunnelApps is not null && tunnelApps.IsTunneled(name))
                 {
                     InvalidateName(name);
                     var servfail = DnsMessage.BuildServFail(query);
@@ -1307,7 +1326,14 @@ internal sealed class DnsProxy
                     var addresses = DnsMessage.Addresses(response);
                     // A program kept off the tunnel asked: its addresses take their route past the tunnel before it
                     // opens them.
-                    var passed = byName != RouteVerdict.Block && name is not null && addresses.Count > 0 && _passDns is not null && await AskedByAsync(_passDns, name, started).ConfigureAwait(false);
+                    var passed = byName != RouteVerdict.Block && name is not null && addresses.Count > 0 && directApps is not null && await AskedByAsync(directApps, name, started).ConfigureAwait(false);
+                    if (directApps is not null && selection != Volatile.Read(ref _selection))
+                    {
+                        var failure = DnsMessage.BuildServFail(query);
+                        respond(failure);
+                        return;
+                    }
+
                     foreach (var address in addresses)
                     {
                         if (byName is RouteVerdict.Direct or RouteVerdict.Block)
@@ -1351,7 +1377,9 @@ internal sealed class DnsProxy
 
             // The client keeps the answer no longer than its routes live; with programs the app rules name it keeps
             // nothing, so every ask of theirs passes here and is decided for the program that asked.
-            respond(DnsMessage.CapTtl(response, _passDns is null && _appDns is null ? _routeTtlSeconds : 0));
+            var ttl = directApps is null && tunnelApps is null ? _routeTtlSeconds : 0;
+            var capped = DnsMessage.CapTtl(response, ttl);
+            respond(capped);
         }
         catch (Exception)
         {

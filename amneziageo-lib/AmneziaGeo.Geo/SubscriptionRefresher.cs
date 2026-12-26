@@ -111,6 +111,19 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             throw new InvalidOperationException("configuration-update-stale");
         }
 
+        if (current is not null && !fetched.Marked && fetched.Configs.Any(item => !XrayLinkCodec.IsLink(item.ConfText)))
+        {
+            var members = await store.ListSubscriptionMembersAsync(current.Name, ct).ConfigureAwait(false);
+            foreach (var member in members.Where(one => one.Present))
+            {
+                var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
+                if (XrayLinkCodec.IsLink(text))
+                {
+                    throw new InvalidOperationException("configuration-update-invalid");
+                }
+            }
+        }
+
         if (current is not null && fetched.Revision.Length > 0 && fetched.Revision == current.Revision)
         {
             foreach (var member in await store.ListSubscriptionMembersAsync(current.Name, ct).ConfigureAwait(false))
@@ -194,16 +207,24 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     }
 
     /// <summary>
-    /// Читает подписку впервые: ответ не от панели AmneziaGeo ничего не заводит, единственная конфигурация получает
-    /// данное имя.
+    /// Проверяет источник и импортирует конфигурации подписки.
     /// </summary>
-    public Task<SubscriptionResult> FirstReadAsync(Subscription subscription, string? soleName, CancellationToken ct)
+    public Task<SubscriptionResult> FirstReadAsync(
+        Subscription subscription,
+        string? soleName,
+        CancellationToken ct,
+        bool allowXrayImport = true)
     {
-        return LockedAsync(() => MergeAsync(subscription, soleName, true, ct), ct);
+        return LockedAsync(() => MergeAsync(subscription, soleName, true, ct, allowXrayImport), ct);
     }
 
     // Читает подписку и приводит к ней библиотеку.
-    private async Task<SubscriptionResult> MergeAsync(Subscription subscription, string? soleName, bool first, CancellationToken ct)
+    private async Task<SubscriptionResult> MergeAsync(
+        Subscription subscription,
+        string? soleName,
+        bool first,
+        CancellationToken ct,
+        bool allowXrayImport = true)
     {
         var snapshot = default(SubscriptionSnapshot);
         try
@@ -239,8 +260,13 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             return new SubscriptionResult(0, 0, 0, [], reason);
         }
 
-        // Подписку заводит только ответ панели AmneziaGeo.
-        if (first && !snapshot.Marked)
+        if (first && !allowXrayImport && snapshot.Configs.Any(item => XrayLinkCodec.IsLink(item.ConfText)))
+        {
+            return new SubscriptionResult(0, 0, 0, [], XrayLinkCodec.ImportUnavailableMessageKey);
+        }
+
+        if (first && !snapshot.Marked && (snapshot.Configs.Count == 0
+            || !snapshot.Configs.All(item => XrayLinkCodec.TryRead(item.ConfText, out _))))
         {
             return new SubscriptionResult(0, 0, 0, [], "the answer is not from an AmneziaGeo panel") { Foreign = true };
         }

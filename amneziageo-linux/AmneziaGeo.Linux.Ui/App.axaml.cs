@@ -54,6 +54,13 @@ public sealed partial class App : Application
                 Width = prefs.Width,
                 Height = prefs.Height,
             };
+            window.Activated += (_, _) =>
+            {
+                connection.RetryNow();
+                viewModel.Config.SetSubscriptionReadsEnabled(true);
+            };
+            window.Deactivated += (_, _) => viewModel.Config.SetSubscriptionReadsEnabled(false);
+            window.Closed += (_, _) => viewModel.Config.SetSubscriptionReadsEnabled(false);
             desktop.MainWindow = window;
             window.Show();
             SingleInstance.StartListening(window);

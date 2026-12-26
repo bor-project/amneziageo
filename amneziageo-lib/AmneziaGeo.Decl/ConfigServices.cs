@@ -11,7 +11,7 @@ namespace AmneziaGeo.Decl;
 /// <param name="Port">The TCP port the services answer on.</param>
 /// <param name="PrivateKey">The private key of the config.</param>
 /// <param name="ServerKey">The public key of the server.</param>
-public sealed record ServiceTarget(string Host, int Port, string PrivateKey, string ServerKey)
+public sealed record ServiceTarget(string Host, int Port, string PrivateKey, string ServerKey) : IHelloTarget
 {
     /// <summary>
     /// Whether the device takes the signal of the server to disconnect; the hello says it to the services.
@@ -70,6 +70,27 @@ public static class ConfigServices
     /// Returns the port of the Endpoint of a config text; zero when it names none.
     /// </summary>
     public static int EndpointPort(string? text) => Split(Value(text, "Endpoint")).Port;
+
+    public static IHelloTarget? HelloTarget(string? text)
+    {
+        var link = text?.Trim();
+        if (!XrayLinkCodec.IsLink(link))
+        {
+            return Target(text);
+        }
+
+#if DEBUG
+        var path = Environment.GetEnvironmentVariable("AG_XRAY_HELLO");
+        if (!string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path)
+            && !path.StartsWith(@"\\", StringComparison.Ordinal)
+            && !path.StartsWith("//", StringComparison.Ordinal)
+            && link is not null && XrayLinkCodec.TryRead(link, out _))
+        {
+            return new XrayHelloTarget(path, link);
+        }
+#endif
+        return null;
+    }
 
     /// <summary>
     /// Returns where the services of a config text answer and its keys; null when one of them is missing.

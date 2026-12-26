@@ -53,6 +53,7 @@ public static class IpcContract
     /// Lists the common transport proxy catalog.
     /// </summary>
     public const string OpListTransportProxies = "list-transport-proxies";
+    public const string OpCheckQuicSupport = "check-quic-support";
 
     /// <summary>
     /// Reads a local transport proxy definition.
@@ -87,6 +88,7 @@ public static class IpcContract
     /// the next connect.
     /// </summary>
     public const string OpSetSignal = "set-signal";
+    public const string OpSetProfileChoices = "set-profile-choices";
     public const string OpSetServicesPort = "set-services-port";
 
     /// <summary>
@@ -208,6 +210,11 @@ public static class IpcContract
     /// Command to set a named agent setting. Args: key, value. Used for the kill-switch and LAN toggles.
     /// </summary>
     public const string OpSetSetting = "set-setting";
+
+    /// <summary>
+    /// Refreshes the current Linux Wi-Fi adapter capabilities.
+    /// </summary>
+    public const string OpProbeHotspot = "probe-hotspot";
 
     /// <summary>
     /// Command to choose the config the agent binds to. Args: name.
@@ -446,6 +453,21 @@ public static class IpcContract
     public const string OpLinkNow = "link-now";
 
     /// <summary>
+    /// Replaces the link subscription. Args contain a watch ID followed by the visible configurations.
+    /// </summary>
+    public const string OpWatchLink = "watch-link";
+
+    /// <summary>
+    /// Carries a link sample to its subscriber.
+    /// </summary>
+    public const string LinkSampleType = "link-sample";
+
+    /// <summary>
+    /// Lifetime of a link subscription in milliseconds.
+    /// </summary>
+    public const int LinkWatchLeaseMs = 30_000;
+
+    /// <summary>
     /// Command to check one destination: args are a target token - a domain, an address, "app:pkg=..." /
     /// "app:path=..." or a geo rule ("geosite:telegram"). The ack message holds tab-separated "fact" rows and a
     /// closing "verdict" row saying why that traffic goes where it goes. Stored in the check journal too.
@@ -477,11 +499,30 @@ public static class IpcContract
     /// Command to read a window of one log table for the in-app viewer. Args: [0] table ("ageo"/"dns"/"routes"/"checks");
     /// [1] optional limit (rows, default 400, clamped 1..2000); [2] optional beforeId cursor (read rows with
     /// id below it to page older, omitted/0 = live tail); [3] optional level token (ageo and dns: hide rows less
-    /// severe than it); [4] optional search substring (matches message or source). The ack message holds a
-    /// JSON object { lines: string[] (rendered, newest first), firstId: long (smallest id in the window),
-    /// hasOlder: bool, matchCount: int (total matches when searching) }.
+    /// severe than it); [4] optional search substring; [5,6] optional oldest and newest IDs for a Windows tail.
+    /// The ack holds the rendered lines, paging, match count, and any row IDs and delta flag.
     /// </summary>
     public const string OpReadLog = "read-log";
+
+    /// <summary>
+    /// Starts or stops notifications for committed log changes.
+    /// </summary>
+    public const string OpWatchLog = "watch-log";
+
+    /// <summary>
+    /// Dedicated pipe for following journal changes.
+    /// </summary>
+    public const string LogFollowPipe = PipeName + ".Journal";
+
+    /// <summary>
+    /// Waits for a change to the requested journal window.
+    /// </summary>
+    public const string OpWaitLog = "wait-log";
+
+    /// <summary>
+    /// Reports a committed change to the journal.
+    /// </summary>
+    public const string LogChangedType = "log-changed";
 
     /// <summary>
     /// Command to clear one log table. Args: [0] table ("ageo"/"dns"/"routes"/"checks"). Other logs are left untouched.

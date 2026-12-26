@@ -130,7 +130,17 @@
                     </Grid>
                     <Border Classes="hairline" />
                     <Grid ColumnDefinitions="*,*" ColumnSpacing="12" IsVisible="{Binding ModernEditable}">
-                      <StackPanel Spacing="4" Grid.ColumnSpan="{Binding !ShowHttpMethod, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}"><TextBlock Classes="label" Text="{l:Tr Proxies_Transport}" /><controls:AdaptiveComboBox Classes="field" ItemsSource="{Binding Transports}" SelectedIndex="{Binding TransportIndex, Mode=TwoWay}" IsEnabled="{Binding ModernEditable}" /></StackPanel>
+                      <StackPanel Spacing="4" Grid.ColumnSpan="{Binding !ShowHttpMethod, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=span2}">
+                        <TextBlock Classes="label" Text="{l:Tr Proxies_Transport}" />
+                        <controls:AdaptiveComboBox Classes="field" SelectedIndex="{Binding TransportIndex, Mode=TwoWay}"
+                                                   IsEnabled="{Binding ModernEditable}" DropDownOpened="OnTransportChoiceOpened">
+                          <ComboBoxItem Content="WebSocket" />
+                          <ComboBoxItem Content="HTTP" />
+                          <ComboBoxItem Content="QUIC" IsEnabled="{Binding QuicSelectable}"
+                                        ToolTip.Tip="{Binding QuicSupportTip}" ToolTip.ShowOnDisabled="True" />
+                          <ComboBoxItem Content="XHTTP" IsVisible="{Binding ShowLegacyTransport}" IsEnabled="{Binding ShowLegacyTransport}" />
+                        </controls:AdaptiveComboBox>
+                      </StackPanel>
                       <StackPanel Grid.Column="1" Spacing="4" IsVisible="{Binding ShowHttpMethod}"><TextBlock Classes="label" Text="{l:Tr Proxies_HttpMethod}" /><controls:AdaptiveComboBox Classes="field" ItemsSource="{Binding Methods}" SelectedIndex="{Binding MethodIndex, Mode=TwoWay}" IsEnabled="{Binding ModernEditable}" /></StackPanel>
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding !ModernEditable}">

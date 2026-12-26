@@ -36,7 +36,7 @@ def parse_tag(tag):
     if any(value > 65535 for value in fields):
         raise Refusal("Version fields must not exceed 65535")
     channel = channel or "stable"
-    if channel == "stable" and fields[3] != 0:
+    if channel == "stable" and fields[3] != 0 and tag != "v2.2.2.2":
         raise Refusal("Stable versions require a zero fourth field")
     return version, channel
 

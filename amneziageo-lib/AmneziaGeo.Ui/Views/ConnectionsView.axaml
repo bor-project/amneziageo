@@ -238,8 +238,13 @@
                     <TextBlock Text="{l:Tr General_ProxyAccounts}" FontWeight="SemiBold" FontSize="15" />
                     <TextBlock Text="{l:Tr General_ProxyAuthHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
                   </StackPanel>
-                  <Button x:Name="AddAccount" Grid.Column="1" Classes="softbtn" VerticalAlignment="Center"
-                          Command="{Binding AddProxyAccountCommand}">
+                  <Button x:Name="AddAccount" Grid.Column="1" Classes="softbtn" VerticalAlignment="Center">
+                    <Button.Flyout>
+                      <MenuFlyout>
+                        <MenuItem Header="{l:Tr General_ProxyAddNamedAccount}" Command="{Binding AddProxyAccountCommand}" />
+                        <MenuItem Header="{l:Tr General_ProxyAddIpAccount}" Command="{Binding AddProxyIpAccountCommand}" />
+                      </MenuFlyout>
+                    </Button.Flyout>
                     <StackPanel Orientation="Horizontal" Spacing="4">
                       <TextBlock Text="+" />
                       <TextBlock Text="{l:Tr Main_AddButton}" />
@@ -250,27 +255,42 @@
                               controls:RowFocus.Enabled="True" controls:RowFocus.Spare="{Binding #AddAccount}">
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:ProxyAccountViewModel">
-                      <Grid ColumnDefinitions="*,*,Auto,Auto" ColumnSpacing="6" Margin="0,2">
-                        <TextBox Grid.Column="0" Classes="field" Text="{Binding User, Mode=TwoWay}"
-                                 PlaceholderText="{l:Tr General_ProxyUser}" />
-                        <TextBox Grid.Column="1" Classes="field" Text="{Binding Password, Mode=TwoWay}"
-                                 PasswordChar="●" RevealPassword="{Binding IsRevealed}"
-                                 PlaceholderText="{l:Tr General_ProxyPassword}" />
-                        <Button Grid.Column="2" Classes="icon" VerticalAlignment="Center"
-                                Command="{Binding ToggleRevealCommand}" ToolTip.Tip="{l:Tr General_ProxyRevealTooltip}">
-                          <Panel>
-                            <PathIcon Data="{StaticResource AgEyeGeometry}" Width="14" Height="14"
-                                      IsVisible="{Binding !IsRevealed}" />
-                            <PathIcon Data="{StaticResource AgEyeOffGeometry}" Width="14" Height="14"
-                                      IsVisible="{Binding IsRevealed}" />
-                          </Panel>
-                        </Button>
-                        <Button Grid.Column="3" Classes="icon" VerticalAlignment="Center"
-                                Command="{Binding $parent[ItemsControl].((vm:ConnectionsViewModel)DataContext).RemoveProxyAccountCommand}"
-                                CommandParameter="{Binding}">
-                          <PathIcon Data="{StaticResource AgCloseGeometry}" Width="14" Height="14" />
-                        </Button>
-                      </Grid>
+                      <StackPanel Spacing="4" Margin="0,2">
+                        <Grid ColumnDefinitions="*,*,Auto,Auto" ColumnSpacing="6">
+                          <TextBox Grid.Column="0" Classes="field" Text="{Binding User, Mode=TwoWay}"
+                                   PlaceholderText="{l:Tr General_ProxyUser}" IsVisible="{Binding !IsIpAccount}" />
+                          <TextBox Grid.Column="0" Classes="field" Text="{Binding User, Mode=TwoWay}"
+                                   PlaceholderText="{l:Tr General_ProxyClientIp}" IsVisible="{Binding IsIpAccount}" />
+                          <TextBox Grid.Column="1" Classes="field" Text="{Binding Password, Mode=TwoWay}"
+                                   PasswordChar="●" RevealPassword="{Binding IsRevealed}"
+                                   PlaceholderText="{l:Tr General_ProxyPassword}" IsVisible="{Binding !IsIpAccount}" />
+                          <TextBox Grid.Column="1" Classes="field" Text="{Binding Password, Mode=TwoWay}"
+                                   PasswordChar="●" RevealPassword="{Binding IsRevealed}"
+                                   PlaceholderText="{l:Tr General_ProxyOptionalPassword}" IsVisible="{Binding IsIpAccount}" />
+                          <Button Grid.Column="2" Classes="icon" VerticalAlignment="Center"
+                                  Command="{Binding ToggleRevealCommand}" ToolTip.Tip="{l:Tr General_ProxyRevealTooltip}">
+                            <Panel>
+                              <PathIcon Data="{StaticResource AgEyeGeometry}" Width="14" Height="14"
+                                        IsVisible="{Binding !IsRevealed}" />
+                              <PathIcon Data="{StaticResource AgEyeOffGeometry}" Width="14" Height="14"
+                                        IsVisible="{Binding IsRevealed}" />
+                            </Panel>
+                          </Button>
+                          <Button Grid.Column="3" Classes="icon" VerticalAlignment="Center"
+                                  Command="{Binding $parent[ItemsControl].((vm:ConnectionsViewModel)DataContext).RemoveProxyAccountCommand}"
+                                  CommandParameter="{Binding}">
+                            <PathIcon Data="{StaticResource AgCloseGeometry}" Width="14" Height="14" />
+                          </Button>
+                        </Grid>
+                        <StackPanel IsVisible="{Binding IsIpAccount}" Spacing="4">
+                          <TextBlock Text="{Binding IpError}" TextWrapping="Wrap" FontSize="12"
+                                     Foreground="{DynamicResource AgWarnBrush}"
+                                     IsVisible="{Binding IpError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                          <Button Classes="softbtn" HorizontalAlignment="Right" Content="{l:Tr General_ProxySaveIpAccount}"
+                                  IsEnabled="{Binding CanSaveIpAccount}" CommandParameter="{Binding}"
+                                  Command="{Binding $parent[ItemsControl].((vm:ConnectionsViewModel)DataContext).SaveProxyIpAccountCommand}" />
+                        </StackPanel>
+                      </StackPanel>
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>

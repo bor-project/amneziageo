@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Threading.Channels;
 using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Linux.App;
@@ -23,10 +24,14 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
 
     // How many stations hostapd admits.
     private const int Capacity = 32;
+    private const int ClientsChanged = 1;
+    private const int RadioChanged = 2;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Tail _hostapdSays = new();
     private readonly Tail _dnsmasqSays = new();
+    private readonly Channel<byte> _changes = Channel.CreateBounded<byte>(1);
+    private int _changed;
     private HotspotOptions _applied = new();
     private Process? _hostapd;
     private Process? _dnsmasq;
@@ -174,6 +179,103 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
         BandActual = await BandInForceAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task WatchAsync(Func<bool, CancellationToken, Task> refresh, CancellationToken ct)
+    {
+        var devices = default(Process);
+        var radio = default(Process);
+        var retryWatchersAt = 0L;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (Environment.TickCount64 >= retryWatchersAt)
+                {
+                    if ((devices is null or { HasExited: true }) && Which("udevadm") is { } udev)
+                    {
+                        Stop(ref devices);
+                        var output = new Tail();
+                        devices = Spawn(output, udev, UdevEvent, null, "monitor", "--kernel",
+                            "--subsystem-match=net", "--subsystem-match=ieee80211", "--subsystem-match=rfkill");
+                    }
+
+                    if ((radio is null or { HasExited: true }) && File.Exists("/dev/rfkill") && Which("rfkill") is { } rfkill)
+                    {
+                        Stop(ref radio);
+                        var output = new Tail();
+                        radio = Spawn(output, rfkill, RadioEvent, null, "event");
+                    }
+
+                    retryWatchersAt = Environment.TickCount64 + 60_000;
+                }
+
+                var interval = Running ? TimeSpan.FromSeconds(45) : TimeSpan.FromMinutes(5);
+                using var expiry = new CancellationTokenSource(interval);
+                using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct, expiry.Token);
+                try
+                {
+                    await _changes.Reader.WaitToReadAsync(wait.Token).ConfigureAwait(false);
+                    var debounce = TimeSpan.FromMilliseconds(150);
+                    await Task.Delay(debounce, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException ex) when (expiry.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    Debug.WriteLine(ex);
+                }
+
+                _changes.Reader.TryRead(out _);
+                var changed = Interlocked.Exchange(ref _changed, 0);
+                var probe = expiry.IsCancellationRequested || (changed & RadioChanged) != 0;
+                try
+                {
+                    await refresh(probe, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.Error("hotspot", "the access point state could not be refreshed", ex);
+                }
+            }
+        }
+        finally
+        {
+            Stop(ref radio);
+            Stop(ref devices);
+        }
+    }
+
+    private void UdevEvent(string? line)
+    {
+        if (line?.StartsWith("KERNEL", StringComparison.Ordinal) == true)
+        {
+            Wake(RadioChanged);
+        }
+    }
+
+    private void RadioEvent(string? line)
+    {
+        if (line?.Contains("idx ", StringComparison.Ordinal) == true)
+        {
+            Wake(RadioChanged);
+        }
+    }
+
+    private void HostapdEvent(string? line)
+    {
+        if (line is not null && (line.Contains("AP-STA-", StringComparison.Ordinal)
+            || line.Contains("AP-ENABLED", StringComparison.Ordinal) || line.Contains("AP-DISABLED", StringComparison.Ordinal)
+            || line.Contains("CHANNEL-SWITCH", StringComparison.Ordinal) || line.Contains("associated", StringComparison.Ordinal)))
+        {
+            Wake(ClientsChanged);
+        }
+    }
+
+    private void HelperExited() => Wake(ClientsChanged);
+
+    private void Wake(int change)
+    {
+        Interlocked.Or(ref _changed, change);
+        _changes.Writer.TryWrite(0);
+    }
+
     /// <summary>
     /// Takes the access point down and leaves nothing of it behind.
     /// </summary>
@@ -298,7 +400,8 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
         await File.WriteAllTextAsync(path, HostapdConfig(options, await CountryAsync(ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
-        _hostapd = Spawn(_hostapdSays, Which("hostapd") ?? "hostapd", path);
+        var executable = Which("hostapd") ?? "hostapd";
+        _hostapd = Spawn(_hostapdSays, executable, HostapdEvent, HelperExited, path);
         if (_hostapd is null)
         {
             Error = "hostapd did not start";
@@ -314,7 +417,7 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
 
         Error = FirstFault(await ReadOutputAsync(_hostapd, _hostapdSays).ConfigureAwait(false), "hostapd stopped");
         log.Error("hotspot", $"hostapd refused the access point: {Error}");
-        _hostapd = null;
+        Stop(ref _hostapd);
         return false;
     }
 
@@ -323,7 +426,9 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
         var path = Path.Combine(_runDirectory, "dnsmasq.conf");
         await File.WriteAllTextAsync(path, DnsmasqConfig(), ct).ConfigureAwait(false);
 
-        _dnsmasq = Spawn(_dnsmasqSays, Which("dnsmasq") ?? "dnsmasq", "--conf-file=" + path, "--keep-in-foreground");
+        var executable = Which("dnsmasq") ?? "dnsmasq";
+        var configArg = "--conf-file=" + path;
+        _dnsmasq = Spawn(_dnsmasqSays, executable, null, HelperExited, configArg, "--keep-in-foreground");
         if (_dnsmasq is null)
         {
             Error = "dnsmasq did not start";
@@ -338,7 +443,7 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
 
         Error = FirstFault(await ReadOutputAsync(_dnsmasq, _dnsmasqSays).ConfigureAwait(false), "dnsmasq stopped");
         log.Error("hotspot", $"dnsmasq refused the subnet of the access point: {Error}");
-        _dnsmasq = null;
+        Stop(ref _dnsmasq);
         return false;
     }
 
@@ -574,7 +679,12 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
 
     // What a helper prints is read as it comes for as long as it runs: hostapd logs every station that comes and
     // goes, and a pipe nobody empties would stop it mid-write with the point still up.
-    private static Process? Spawn(Tail says, string file, params string[] args)
+    private static Process? Spawn(
+        Tail says,
+        string file,
+        Action<string?>? line,
+        Action? exited,
+        params string[] args)
     {
         var info = new ProcessStartInfo(file)
         {
@@ -588,8 +698,17 @@ internal sealed class LinuxHotspot(AgentLog log, string tunnelInterface) : IDisp
         }
 
         says.Clear();
-        var process = new Process { StartInfo = info };
-        process.OutputDataReceived += (_, received) => says.Add(received.Data);
+        var process = new Process { StartInfo = info, EnableRaisingEvents = exited is not null };
+        if (exited is not null)
+        {
+            process.Exited += (_, _) => exited();
+        }
+
+        process.OutputDataReceived += (_, received) =>
+        {
+            says.Add(received.Data);
+            line?.Invoke(received.Data);
+        };
         process.ErrorDataReceived += (_, received) => says.Add(received.Data);
         try
         {

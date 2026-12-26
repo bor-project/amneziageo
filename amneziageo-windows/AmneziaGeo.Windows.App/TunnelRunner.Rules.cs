@@ -140,7 +140,6 @@ internal sealed partial class TunnelRunner
         IReadOnlyList<string> Peers,
         IReadOnlyList<string> Direct,
         StandingRanges? Standing,
-        IReadOnlyList<string> Kept,
         NameTransfer Names);
 
     private async Task<bool> ChangeRulesAsync(
@@ -263,7 +262,7 @@ internal sealed partial class TunnelRunner
         }
 
         var updated = current with { Routes = carried };
-        return new PreparedRules(updated, edited, peers, direct, standing, local.Kept, names);
+        return new PreparedRules(updated, edited, peers, direct, standing, names);
     }
 
     private void ApplyRules(
@@ -294,7 +293,7 @@ internal sealed partial class TunnelRunner
             tunneled = [.. current.Routes, .. standing.Networks];
         }
 
-        routing.Stand(pending.Kept);
+        RefreshAppNetworks(routes, routing, session.Tracker);
         routing.Rebuild(tunneled, pending.Direct, current.BlockRoutes, pending.Names.Verdict);
         var opened = Opens(tunneled);
         if (named || opened)

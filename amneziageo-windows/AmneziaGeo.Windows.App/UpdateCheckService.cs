@@ -6,18 +6,27 @@ namespace AmneziaGeo.Windows.App;
 /// <summary>
 /// Periodically checks the source of the releases for a new version.
 /// </summary>
-internal sealed class UpdateCheckService(
-    AgentStatusBroker broker,
-    ILogger<UpdateCheckService> logger) : BackgroundService
+internal sealed class UpdateCheckService : BackgroundService
 {
     private static readonly TimeSpan _initialDelay = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan _interval = TimeSpan.FromHours(6);
+    private readonly AgentStatusBroker _broker;
+    private readonly ILogger<UpdateCheckService> _logger;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public UpdateCheckService(AgentStatusBroker broker, ILogger<UpdateCheckService> logger)
+    {
+        _broker = broker;
+        _logger = logger;
+    }
+
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         try
         {
-            await Task.Delay(_initialDelay, ct);
+            await _broker.WaitForUpdateCheckAsync(_initialDelay, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -26,9 +35,10 @@ internal sealed class UpdateCheckService(
 
         while (!ct.IsCancellationRequested)
         {
+            var next = UpdateCheckSchedule.Interval;
             try
             {
-                await CheckOnceAsync(ct);
+                next = await _broker.CheckScheduledUpdateAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -36,12 +46,12 @@ internal sealed class UpdateCheckService(
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "could not check whether a newer version of the app exists; the installed one keeps working and the check repeats later");
+                _logger.LogWarning(ex, "could not check for a newer version of the app");
             }
 
             try
             {
-                await Task.Delay(_interval, ct);
+                await _broker.WaitForUpdateCheckAsync(next, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -49,6 +59,4 @@ internal sealed class UpdateCheckService(
             }
         }
     }
-
-    private Task CheckOnceAsync(CancellationToken ct) => broker.CheckUpdateOnTimerAsync(ct);
 }

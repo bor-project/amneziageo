@@ -33,6 +33,12 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
 {
     private readonly IAgentConnection _connection;
     private string _baseConfText = string.Empty;
+    private ProfilePresentation _profile = ProfilePresentation.Select(false);
+
+    public bool CanExportConf => _profile.CanExportConf;
+
+    [ObservableProperty]
+    private XrayDetails? _details;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsQrConf))]
@@ -171,6 +177,11 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
             return;
         }
 
+        if (IsReady && IsDirty)
+        {
+            return;
+        }
+
         Seed(ack.Message);
         await LoadSubscriptionAsync();
     }
@@ -190,6 +201,9 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     {
         // Baseline before the field, so seeding it does not read as a dirty edit (#143).
         _baseConfText = confText;
+        var isXray = XrayLinkCodec.IsLink(confText);
+        _profile = ProfilePresentation.Select(isXray);
+        OnPropertyChanged(nameof(CanExportConf));
         ConfText = confText;
         IsReady = true;
         Refresh();
@@ -199,7 +213,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
 
     partial void OnConfTextChanged(string value)
     {
-        // Any edit clears a stale validation / status line (#3).
+        Details = XrayDetails.Read(value);
         StatusMessage = string.Empty;
         DirtyChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -207,9 +221,9 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     // Re-encodes the baseline for the selected QR mode. The text mode carries no QR, so it skips the work.
     private void Refresh()
     {
-        if (IsQrSubscription && !CanExportSubscription)
+        if ((IsQrSubscription && !CanExportSubscription) || (IsQrConf && !CanExportConf))
         {
-            Mode = ConfigViewMode.QrConf;
+            Mode = CanExportConf ? ConfigViewMode.QrConf : ConfigViewMode.QrLink;
             return;
         }
 
@@ -221,7 +235,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
 
         var payload = Mode switch
         {
-            ConfigViewMode.QrLink => VpnLinkCodec.Encode(_baseConfText, ConfigName),
+            ConfigViewMode.QrLink => _profile.ExportLink(_baseConfText, ConfigName),
             ConfigViewMode.QrSubscription => SubscriptionUrl,
             _ => _baseConfText,
         };
@@ -233,7 +247,16 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     /// <summary>
     /// Re-encodes the QR for the current mode after the baseline changed elsewhere.
     /// </summary>
-    public void RefreshExport() => Refresh();
+    public void RefreshExport()
+    {
+        if (CanExportConf)
+        {
+            Refresh();
+            return;
+        }
+
+        _ = LoadSubscriptionAsync();
+    }
 
     // Discards a stale QR build.
     private int _qrRefreshToken;
@@ -282,6 +305,17 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     public bool CanCommit()
     {
         var text = ConfText.Trim();
+        if (!CanExportConf)
+        {
+            if (XrayLinkCodec.TryRead(text, out _))
+            {
+                return true;
+            }
+
+            StatusMessage = Loc.Instance.Get("Config_XrayInvalid");
+            return false;
+        }
+
         if (text.Length == 0
             || !text.Contains("[Interface]", StringComparison.OrdinalIgnoreCase)
             || !text.Contains("[Peer]", StringComparison.OrdinalIgnoreCase))

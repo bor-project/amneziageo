@@ -12,7 +12,7 @@ public sealed record TransportProxyDiagnostic(string Stage, string Reason, int S
     public bool Valid => Stage is "connect" or "tls" or "challenge" or "probe"
         && Reason is "http-status" or "version" or "missing-header" or "duplicate-header" or "signature"
             or "invalid-json" or "invalid-field" or "nonce" or "transport" or "not-running" or "target"
-            or "restarted" or "body-limit" or "timeout" or "dns" or "connection-refused" or "network"
+            or "restarted" or "body-limit" or "timeout" or "dns" or "connection-refused" or "network" or "access-denied"
             or "certificate-missing" or "certificate-name" or "certificate-date" or "certificate-chain"
             or "certificate-usage" or "certificate-pin" or "handshake"
         && (Status == 0 || Status is >= 100 and <= 599)

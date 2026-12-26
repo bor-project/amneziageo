@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+
 namespace AmneziaGeo.Dal;
 
 /// <summary>
@@ -30,6 +32,65 @@ public static class LogRetention
     /// The pause between two passes of a running agent.
     /// </summary>
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(2);
+
+    private static readonly TimeSpan _reconcileInterval = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Runs journal maintenance after accumulated writes or a reconciliation deadline.
+    /// </summary>
+    public static async Task RunAsync(
+        ChannelReader<byte> changes,
+        Func<CancellationToken, Task<bool>> prune,
+        TimeProvider clock,
+        CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                changes.TryRead(out _);
+                var succeeded = await prune(ct).ConfigureAwait(false);
+                var interval = succeeded ? _reconcileInterval : Interval;
+                if (!await WaitForNextPassAsync(changes, interval, clock, ct).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static async Task<bool> WaitForNextPassAsync(
+        ChannelReader<byte> changes,
+        TimeSpan interval,
+        TimeProvider clock,
+        CancellationToken ct)
+    {
+        var completed = clock.GetTimestamp();
+        using var timeout = new CancellationTokenSource(interval, clock);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, ct);
+        try
+        {
+            if (!await changes.WaitToReadAsync(wait.Token).ConfigureAwait(false))
+            {
+                return false;
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return true;
+        }
+
+        var remaining = Interval - clock.GetElapsedTime(completed);
+        if (remaining > TimeSpan.Zero)
+        {
+            await Task.Delay(remaining, clock, ct).ConfigureAwait(false);
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Drops the oldest rows of every log table past its cap.

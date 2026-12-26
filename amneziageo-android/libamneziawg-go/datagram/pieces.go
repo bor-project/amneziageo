@@ -138,16 +138,24 @@ func (g *gatherer) add(packet []byte, ihl int, nanos int64) ([]byte, int) {
 }
 
 // Бросает датаграммы, куски которых не пришли за срок.
-func (g *gatherer) expire(nanos int64) int {
+func (g *gatherer) expire(nanos int64) (int, int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.expireLocked(nanos)
+	lost := g.expireLocked(nanos)
+	var next int64
+	for _, item := range g.items {
+		expires := item.born + int64(g.wait)
+		if next == 0 || expires < next {
+			next = expires
+		}
+	}
+	return lost, next
 }
 
 func (g *gatherer) expireLocked(nanos int64) int {
 	lost := 0
 	for key, item := range g.items {
-		if nanos-item.born > int64(g.wait) {
+		if nanos-item.born >= int64(g.wait) {
 			delete(g.items, key)
 			lost++
 		}

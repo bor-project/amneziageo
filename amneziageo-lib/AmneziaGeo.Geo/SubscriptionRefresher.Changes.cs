@@ -33,28 +33,34 @@ public sealed partial class SubscriptionRefresher
 
     private sealed record Notice(Listener Listener, string Digest, long Revision);
 
-    internal async Task WatchLinkedChangesAsync(
+    internal async Task<DateTimeOffset?> WatchLinkedChangesAsync(
         Func<CancellationToken, Task<bool>> enabled,
         Func<SubscriptionResult, string, Task> applied,
-        CancellationToken ct)
+        CancellationToken ct,
+        CancellationToken changed = default)
     {
         var state = Watchers.GetOrCreateValue(store);
         if (Interlocked.Exchange(ref state.Listening, 1) != 0)
         {
-            return;
+            return DateTimeOffset.UtcNow + LinkedChangeMonitor.NextRound;
         }
 
         try
         {
             if (!await enabled(ct).ConfigureAwait(false))
             {
-                return;
+                return null;
             }
 
             var listeners = await ListenersAsync(ct).ConfigureAwait(false);
             if (listeners.Count == 0)
             {
-                return;
+                return null;
+            }
+
+            if (changed.IsCancellationRequested)
+            {
+                return DateTimeOffset.UtcNow;
             }
 
             var now = DateTimeOffset.UtcNow;
@@ -63,7 +69,7 @@ public sealed partial class SubscriptionRefresher
                 state.Retry.Remove(key);
             }
 
-            using var round = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var round = CancellationTokenSource.CreateLinkedTokenSource(ct, changed);
             round.CancelAfter(TimeSpan.FromSeconds(32));
             var jobs = new List<(Task<Notice?> Work, Listener Item)>();
             var visited = 0;
@@ -91,7 +97,7 @@ public sealed partial class SubscriptionRefresher
                     jobs.RemoveAt(index);
                     try
                     {
-                        if (await job.ConfigureAwait(false) is { } notice)
+                        if (await job.ConfigureAwait(false) is { } notice && !changed.IsCancellationRequested)
                         {
                             signals.Add(notice);
                             if (signals.Count == 1)
@@ -107,6 +113,11 @@ public sealed partial class SubscriptionRefresher
                     catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException
                         or JsonException or CryptographicException or FormatException or ArgumentException or InvalidDataException)
                     {
+                        if (changed.IsCancellationRequested)
+                        {
+                            continue;
+                        }
+
                         http.ReportChangeFailure(ex);
                         var key = RetryKey(item);
                         var unsupported = ex is HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed };
@@ -117,6 +128,11 @@ public sealed partial class SubscriptionRefresher
             finally
             {
                 await round.CancelAsync().ConfigureAwait(false);
+            }
+
+            if (changed.IsCancellationRequested)
+            {
+                return DateTimeOffset.UtcNow;
             }
 
             foreach (var batch in signals.GroupBy(one => one.Listener.Subscription))
@@ -139,6 +155,8 @@ public sealed partial class SubscriptionRefresher
                     }
                 }
             }
+
+            return NextDeadline(listeners, state.Retry);
         }
         finally
         {
@@ -146,8 +164,32 @@ public sealed partial class SubscriptionRefresher
         }
     }
 
+    private static DateTimeOffset NextDeadline(
+        IReadOnlyList<Listener> listeners,
+        Dictionary<string, DateTimeOffset> retries)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = DateTimeOffset.MaxValue;
+        foreach (var listener in listeners)
+        {
+            var key = RetryKey(listener);
+            var next = retries.TryGetValue(key, out var retry) ? retry : now + LinkedChangeMonitor.NextRound;
+            if (listener.Subscription.Expires is { } expires && expires < next)
+            {
+                next = expires;
+            }
+
+            if (next < due)
+            {
+                due = next;
+            }
+        }
+
+        return due;
+    }
+
     private static string RetryKey(Listener listener) =>
-        $"{listener.Subscription.Name}:{listener.Source?.Member.ConfigName}:{listener.Entry?.Server}:{listener.Source?.Nodes.Revision}:{listener.Known}";
+        $"{listener.Subscription.Name}:{listener.Subscription.Url}:{listener.Source?.Member.ConfigName}:{listener.Entry?.Address}:{listener.Entry?.Server}:{listener.Source?.Nodes.Revision}:{listener.Known}";
 
     private async Task<List<Listener>> ListenersAsync(CancellationToken ct)
     {
@@ -163,6 +205,8 @@ public sealed partial class SubscriptionRefresher
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
             var baseline = new FullBaseline(members, new(StringComparer.Ordinal));
             var missing = !members.Any(item => item.Present);
+            var externalXray = false;
+            var panel = subscription.FromHello;
             foreach (var member in members)
             {
                 var name = member.ConfigName;
@@ -170,11 +214,25 @@ public sealed partial class SubscriptionRefresher
                 var text = await library.TextAsync(name, ct).ConfigureAwait(false);
                 baseline.Configs[name] = (generation, text);
                 missing |= member.Present && text is null;
-                if (!member.Present || text is null || ConfigServices.Target(text) is not { } target)
+                if (!member.Present || text is null)
                 {
                     continue;
                 }
 
+                if (XrayLinkCodec.IsLink(text))
+                {
+                    externalXray = true;
+                    var offered = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
+                    panel |= offered.Subscription()?.Url == subscription.Url;
+                    continue;
+                }
+
+                if (ConfigServices.Target(text) is not { } target)
+                {
+                    continue;
+                }
+
+                panel = true;
                 var offer = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
                 if (offer.Subscription() is not { Fault.Length: 0 } linked || linked.Url != subscription.Url
                     || !offer.Features.TryGetValue(LinkedNodes.Access, out var raw)
@@ -199,7 +257,7 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-            if (Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url) && url.Scheme == "https"
+            if ((!externalXray || panel) && Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url) && url.Scheme == "https"
                 && url.UserInfo.Length == 0 && url.Fragment.Length == 0)
             {
                 var tag = subscription.Revision;
@@ -404,7 +462,7 @@ public sealed partial class SubscriptionRefresher
         {
             try
             {
-                WgConfigValidator.Validate(item.ConfText);
+                ProfileImport.Validate(item.ConfText);
             }
             catch (WgConfigFormatException ex)
             {

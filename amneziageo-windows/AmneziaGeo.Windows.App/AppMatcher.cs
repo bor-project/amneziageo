@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
@@ -191,8 +192,34 @@ internal sealed class AppMatcher
     }
 
     /// <summary>
-    /// Whether a PID matches the app rules.
+    /// Matches the caller at the time of the DNS query.
     /// </summary>
+    internal bool MatchesDnsProcess(
+        uint pid,
+        long issued,
+        (string Path, long Created) image,
+        out long created)
+    {
+        var live = QueryProc(pid);
+        created = live.Created;
+        if (image.Created > 0 && image.Created <= issued &&
+            (live.Created > issued || live.Created < image.Created || live.Path is null && live.Created == image.Created))
+        {
+            created = image.Created;
+            return MatchesDevicePath(image.Path);
+        }
+
+        if (created <= 0 || created > issued || live.Path is null)
+        {
+            return false;
+        }
+
+        var services = ResolveServicePids();
+        var tree = SnapshotProcessTree();
+        var cache = new Dictionary<uint, (string? Path, long Created)> { [pid] = live };
+        return services.Contains(pid) || MatchesByImageOrAncestor(pid, tree, cache);
+    }
+
     internal bool MatchesPid(uint pid) => HasMatchers && (ResolveServicePids().Contains(pid) || MatchesByImageOrAncestor(pid, SnapshotProcessTree(), new Dictionary<uint, (string? Path, long Created)>()));
 
     /// <summary>
@@ -423,10 +450,56 @@ internal sealed class AppMatcher
         return null;
     }
 
+    internal bool HasPackageRules => _set.Packages.Count > 0;
+
+    internal bool MatchesPackageFolder(string? name)
+    {
+        return MatchesPackageFolder(name, _set.Packages);
+    }
+
+    private static bool MatchesPackageFolder(string? name, IReadOnlySet<string> packages)
+    {
+        var family = name is null ? null : AppPathToken.PackageFamilyFromFullName(name);
+        return family is not null && packages.Contains(family);
+    }
+
+    internal string[] PackageFolders(string root)
+    {
+        var packages = _set.Packages;
+        if (packages.Count == 0)
+        {
+            return [];
+        }
+
+        try
+        {
+            var folders = Directory.EnumerateDirectories(root);
+            return [.. folders.Where(folder => MatchesPackageFolder(Path.GetFileName(folder), packages))
+                .Order(StringComparer.OrdinalIgnoreCase)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "package application block targets could not be listed");
+            return [];
+        }
+    }
+
+    internal string[] FilterUserProfiles()
+    {
+        var set = _set;
+        if (!set.Paths.Any(AppPathToken.UsesUserProfiles) && !set.Dirs.Any(AppPathToken.UsesUserProfiles))
+        {
+            return [];
+        }
+
+        var profiles = AppPathToken.Expand("%USERPROFILE%");
+        return [.. profiles.Order(StringComparer.OrdinalIgnoreCase)];
+    }
+
     /// <summary>
     /// Lists declared file and directory filter targets.
     /// </summary>
-    public IReadOnlyList<ApplicationFilterTarget> FilterTargets()
+    public IReadOnlyList<ApplicationFilterTarget> FilterTargets(IReadOnlyList<string> packageFolders)
     {
         var set = _set;
         if (set.Services.Count > 0)
@@ -434,29 +507,9 @@ internal sealed class AppMatcher
             throw new NotSupportedException("Service rules cannot be used as application blocks");
         }
 
-        var packages = new List<ApplicationFilterTarget>();
-        if (set.Packages.Count > 0)
-        {
-            var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-            try
-            {
-                foreach (var folder in Directory.EnumerateDirectories(root))
-                {
-                    var family = AmneziaGeo.Ipc.AppPathToken.PackageFamilyFromFullName(Path.GetFileName(folder));
-                    if (family is not null && set.Packages.Contains(family))
-                    {
-                        packages.Add(new ApplicationFilterTarget(folder, true));
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning(ex, "package application block targets could not be listed");
-            }
-        }
-
-        return [.. set.Paths.SelectMany(AmneziaGeo.Ipc.AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, false))
-            .Concat(set.Dirs.SelectMany(AmneziaGeo.Ipc.AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, true)))
+        var packages = packageFolders.Select(folder => new ApplicationFilterTarget(folder, true));
+        return [.. set.Paths.SelectMany(AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, false))
+            .Concat(set.Dirs.SelectMany(AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, true)))
             .Concat(set.Names.Select(name => new ApplicationFilterTarget(name, false, true)))
             .Concat(packages)
             .DistinctBy(target => (target.Path.ToLowerInvariant(), target.Directory, target.Name))

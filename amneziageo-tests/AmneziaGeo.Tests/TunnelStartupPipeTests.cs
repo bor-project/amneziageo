@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using AmneziaGeo.Windows.App;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -40,6 +43,35 @@ public sealed class TunnelStartupPipeTests
 
                 return Task.FromResult("ok");
             }, NullLogger.Instance, stop.Token);
+        }
+    }
+
+    [WindowsFact("Runtime pipe security")]
+    public async Task RuntimePipeBelongsToTheServiceUser()
+    {
+        using var stop = new CancellationTokenSource();
+        var tunnel = $"acl-{Guid.NewGuid():N}";
+        var pipeName = RuntimeSnapshotPipe.Name(tunnel);
+        var server = RuntimeSnapshotPipe.ServeAsync(tunnel, (_, _) => Task.FromResult(string.Empty), NullLogger.Instance, stop.Token);
+        try
+        {
+            using var client = new NamedPipeClientStream(
+                ".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            await client.ConnectAsync(2000, stop.Token).ConfigureAwait(false);
+            using var identity = WindowsIdentity.GetCurrent();
+            var security = client.GetAccessControl();
+            var owner = security.GetOwner(typeof(SecurityIdentifier));
+            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            var access = Assert.IsType<PipeAccessRule>(Assert.Single(rules));
+            Assert.Equal(identity.User, owner);
+            Assert.Equal(owner, access.IdentityReference);
+            Assert.Equal(AccessControlType.Allow, access.AccessControlType);
+            Assert.Equal(PipeAccessRights.FullControl, access.PipeAccessRights);
+        }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+            await server.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
         }
     }
 

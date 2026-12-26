@@ -21,8 +21,8 @@ COPY amneziageo-linux/ amneziageo-linux/
 COPY amneziageo-android/amneziawg-go/go.mod amneziageo-android/amneziawg-go/
 COPY --from=engine /out/amneziawg-go amneziageo-android/amneziawg-go/
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl python3 \
- && bash amneziageo-linux/tools/build-http-get.sh "$TARGETARCH" \
+ && apt-get install -y --no-install-recommends curl \
+ && bash amneziageo-linux/tools/stage-msquic.sh "$TARGETARCH" /out \
  && rm -rf /var/lib/apt/lists/*
 RUN case "$TARGETARCH" in \
       amd64) rid=linux-x64 ;; \
@@ -36,13 +36,12 @@ RUN case "$TARGETARCH" in \
 
 FROM mcr.microsoft.com/dotnet/runtime:$DOTNET
 RUN apt-get update \
- && apt-get install -y --no-install-recommends iproute2 nftables tini tzdata \
+ && apt-get install -y --no-install-recommends iproute2 nftables tini tzdata libnuma1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=agent /out/ /opt/amneziageo/
 COPY --chmod=755 amneziageo-linux/docker/entrypoint.sh /usr/local/bin/amneziageo-entrypoint
 COPY --chmod=755 amneziageo-linux/docker/bootstrap.sh /usr/local/bin/amneziageo-bootstrap
-RUN chmod 0755 /opt/amneziageo/http-get-proxy \
- && ln -s /opt/amneziageo/amneziageo /usr/local/bin/amneziageo \
+RUN ln -s /opt/amneziageo/amneziageo /usr/local/bin/amneziageo \
  && mkdir -p /etc/amneziageo/configs
 ENV AMNEZIAGEO_DATA=/var/lib/amneziageo \
     AMNEZIAGEO_IFACE=awg0

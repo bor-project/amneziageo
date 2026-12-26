@@ -140,10 +140,9 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                     CreateSublayer(engine);
                     PermitApp(engine);
 
-                    // Permit wstunnel.exe (carries the encrypted underlay in a child process).
                     if (!string.IsNullOrEmpty(underlayAppPath) && File.Exists(underlayAppPath))
                     {
-                        PermitExe(engine, underlayAppPath, "Permit wstunnel underlay");
+                        PermitExe(engine, underlayAppPath, "Permit VPN transport");
                     }
 
                     PermitTunInterface(engine, luid);
@@ -716,14 +715,6 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         {
             CreateSublayer(engine);
             PermitApp(engine);
-            foreach (var path in new[] { TunnelPaths.WsTunnelExe(), AmneziaGeo.Ipc.XHttpProcess.ExecutablePath })
-            {
-                if (File.Exists(path))
-                {
-                    PermitExe(engine, path, "Permit VPN transport");
-                }
-            }
-
             PermitLoopback(engine);
             PermitDhcpV4(engine);
             PermitNeighborDiscovery(engine);

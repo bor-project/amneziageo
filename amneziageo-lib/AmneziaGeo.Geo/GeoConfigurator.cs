@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Routing;
 
@@ -138,18 +139,87 @@ public sealed class GeoConfigurator(IStateStore store, IGeoFileStore files)
         return stream is not null;
     }
 
+    private const string MaterializedSourcesKey = "geo-materialized-sources";
+
     /// <summary>
-    /// Re-materializes every stored routing list against the current geo sources. Called after
-    /// geo sources are added, removed, or refreshed.
+    /// Rebuilds every stored list against the current geo sources.
     /// </summary>
-    public async Task RematerializeAllRoutingListsAsync(CancellationToken ct = default)
+    public Task RematerializeAllRoutingListsAsync(CancellationToken ct = default)
     {
-        var index = GeoIndex.Load(await store.ListGeoSourcesAsync(ct).ConfigureAwait(false), files);
-        var lists = await store.ListRoutingListsAsync(ct).ConfigureAwait(false);
+        return RematerializeAsync(force: true, ct);
+    }
+
+    /// <summary>
+    /// Rebuilds lists when their recorded set of geo databases has changed.
+    /// </summary>
+    public Task<bool> RematerializeChangedSourcesAsync(CancellationToken ct = default)
+    {
+        return RematerializeAsync(force: false, ct);
+    }
+
+    private async Task<bool> RematerializeAsync(bool force, CancellationToken ct)
+    {
+        var sources = await store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
+        var stamp = await SourceStampAsync(sources, ct).ConfigureAwait(false);
+        if (!force)
+        {
+            var held = await store.GetSettingAsync(MaterializedSourcesKey, ct).ConfigureAwait(false);
+            if (string.Equals(held, stamp, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        var index = GeoIndex.Load(sources, files);
+        var lists = await store.ListRoutingListSummariesAsync(ct).ConfigureAwait(false);
         foreach (var list in lists)
         {
-            await store.SaveRoutingListAsync(MaterializeRoutingList(list.Id, list.Name, list.Rules, index), ct).ConfigureAwait(false);
+            await RematerializeListAsync(list.Id, index, ct).ConfigureAwait(false);
         }
+
+        var currentSources = await store.ListGeoSourcesAsync(ct).ConfigureAwait(false);
+        var currentStamp = await SourceStampAsync(currentSources, ct).ConfigureAwait(false);
+        if (stamp == currentStamp)
+        {
+            await store.SetSettingAsync(MaterializedSourcesKey, stamp, ct).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private async Task RematerializeListAsync(long id, GeoIndex index, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var input = await store.GetRoutingListStampAsync(id, ct).ConfigureAwait(false);
+            if (input is null)
+            {
+                return;
+            }
+
+            var materialized = MaterializeRoutingList(input.Id, input.Name, input.Rules, index);
+            if (await store.TryUpdateRoutingBucketsAsync(input, materialized, ct).ConfigureAwait(false))
+            {
+                return;
+            }
+        }
+
+        throw new InvalidOperationException($"Routing list {id} changed repeatedly during geo refresh.");
+    }
+
+    private async Task<string> SourceStampAsync(IReadOnlyList<GeoSource> sources, CancellationToken ct)
+    {
+        var metadata = await store.ListGeoFilesAsync(ct).ConfigureAwait(false);
+        var hashes = metadata.ToDictionary(file => file.Name, file => file.Sha256, StringComparer.Ordinal);
+        var stamp = new List<(string Name, string Kind, string? Hash)>();
+        foreach (var source in sources.OrderBy(source => source.Position))
+        {
+            var hash = HasFile(source) ? hashes.GetValueOrDefault(source.Name, string.Empty) : null;
+            stamp.Add((source.Name, source.Kind, hash));
+        }
+
+        var formatted = stamp.Select(source => new { source.Name, source.Kind, source.Hash });
+        return MaterializerVersion + ":" + JsonSerializer.Serialize(formatted);
     }
 
     // Materializes a list's rules into the role buckets.

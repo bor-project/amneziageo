@@ -2,6 +2,7 @@ using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
+using AmneziaGeo.Windows.App;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -14,6 +15,51 @@ public sealed class HotspotSwitchTests
 {
     private const string Name = "home-ap";
     private const string Password = "12345678";
+
+    [Fact]
+    public void PendingGatewayShowsTheLocalizedReasonUntilSharingStarts()
+    {
+        var recorder = new Recorder();
+        var connections = new ConnectionsViewModel(recorder);
+        var pending = new StatusSnapshot("1.0", null, [])
+        {
+            HotspotSupported = true,
+            HotspotError = HotspotReasons.GatewayPending,
+        };
+        connections.Apply(pending);
+        var expected = Loc.Instance.Get("General_HotspotGatewayPending");
+        Assert.Equal(expected, connections.HotspotErrorText);
+        var ready = pending with { HotspotRunning = true, HotspotError = string.Empty };
+        connections.Apply(ready);
+        Assert.Empty(connections.HotspotErrorText);
+    }
+
+    [Theory]
+    [InlineData("", "home-ap", false)]
+    [InlineData("home-ap", "windows-ap", false)]
+    [InlineData("home-ap", "HOME-AP", false)]
+    [InlineData("home-ap", "home-ap", true)]
+    public void OnlyThePointStartedByTheAgentCanBeStopped(string owned, string active, bool expected)
+    {
+        Assert.Equal(expected, WindowsTethering.Owns(owned, active));
+    }
+
+    [Fact]
+    public void ActiveWindowsHotspotShowsTheLocalizedReason()
+    {
+        var recorder = new Recorder();
+        var connections = new ConnectionsViewModel(recorder);
+        var status = new StatusSnapshot("1.0", null, [])
+        {
+            HotspotSupported = true,
+            HotspotError = HotspotReasons.WindowsActive,
+        };
+
+        connections.Apply(status);
+
+        var expected = Loc.Instance.Get("General_HotspotWindowsActive");
+        Assert.Equal(expected, connections.HotspotErrorText);
+    }
 
     [Fact]
     public void TheSwitch_StaysLockedUntilANameAndAPasswordAreSaved()

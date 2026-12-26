@@ -83,7 +83,7 @@ internal static class ImportDispatcher
     /// <summary>
     /// Собирает сообщение об итоге импорта.
     /// </summary>
-    public static string? Notice(int imported, string importedKey, int bundle, int rejected)
+    public static string? Notice(int imported, string importedKey, int bundle, int rejected, bool blockedXray = false)
     {
         var parts = new List<string>();
         if (imported > 0)
@@ -99,6 +99,11 @@ internal static class ImportDispatcher
         if (rejected > 0)
         {
             parts.Add(Loc.Instance.Get("Drop_Skipped", rejected));
+        }
+
+        if (blockedXray)
+        {
+            parts.Add(Loc.Instance.Get(XrayLinkCodec.ImportUnavailableMessageKey));
         }
 
         return parts.Count == 0 ? null : string.Join(" · ", parts);

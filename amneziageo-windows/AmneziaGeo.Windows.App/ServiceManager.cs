@@ -307,7 +307,7 @@ internal sealed class ServiceManager
     }
 
     // Resolves the service host executable, using the co-located apphost when hosted under dotnet.
-    private static string ServiceHost()
+    internal static string ServiceHost()
     {
         var host = Environment.ProcessPath!;
         if (!string.Equals(Path.GetFileNameWithoutExtension(host), "dotnet", StringComparison.OrdinalIgnoreCase))

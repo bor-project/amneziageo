@@ -18,6 +18,8 @@ internal sealed partial class GeneralView : UserControl
         InitializeComponent();
     }
 
+    internal void RevealNetworkRepair() => NetworkRepairCard.BringIntoView();
+
     // Hands the project page to the system browser.
     private async void OnOpenProjectPage(object? sender, RoutedEventArgs e)
     {

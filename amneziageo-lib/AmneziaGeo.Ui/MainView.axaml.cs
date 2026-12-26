@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -39,13 +40,37 @@ public sealed partial class MainView : UserControl
     /// <summary>
     /// ctor
     /// </summary>
-    public MainView()
+    public MainView() : this(null)
+    {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    internal MainView(string? installedVersion)
     {
         _stalls = new StallWatch(() => Environment.TickCount64, Later, () => _vm?.CurrentView ?? string.Empty, message => _ = _vm?.LogUiStallAsync(message));
         InitializeComponent();
+        HomeVersion.Text = string.IsNullOrEmpty(installedVersion)
+            ? typeof(MainView).Assembly.GetName().Version?.ToString()
+            : installedVersion;
         HomeRestartHint.FocusFallback = HomePowerButton;
         DataContextChanged += OnDataContextChanged;
         SizeChanged += OnViewSizeChanged;
+    }
+
+    private async void OnCopyInitialStatusDetails(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { InitialStatusTimedOut: true } vm)
+        {
+            return;
+        }
+
+        var version = Assembly.GetEntryAssembly()?.GetName().Version;
+        var pipe = vm.Home.IsConnected ? "connected" : "disconnected";
+        var details = $"AmneziaGeo {version}; Windows {Environment.OSVersion.Version}" + Environment.NewLine
+            + $"No initial agent status in {MainWindowViewModel.InitialStatusTimeoutSeconds} s. Agent pipe: {pipe}.";
+        await ExportActions.CopyToClipboardAsync(this, details).ConfigureAwait(false);
     }
 
     private void OnDataContextChanged(object? sender, EventArgs e)
@@ -165,6 +190,11 @@ public sealed partial class MainView : UserControl
             _topLevel.PropertyChanged += OnWindowChanged;
         }
 
+        if (_topLevel is Window window)
+        {
+            _vm?.WindowShown(window.WindowState != WindowState.Minimized);
+        }
+
         FocusCurrentScreen();
     }
 
@@ -190,12 +220,16 @@ public sealed partial class MainView : UserControl
         base.OnDetachedFromVisualTree(e);
     }
 
-    // Свёрнутое окно о туннеле не спрашивает.
     private void OnWindowChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == Window.WindowStateProperty && sender is Window window)
         {
-            _vm?.Home.Seen(window.WindowState != WindowState.Minimized);
+            var minimized = window.WindowState == WindowState.Minimized;
+            var wasMinimized = e.GetOldValue<WindowState>() == WindowState.Minimized;
+            if (minimized != wasMinimized)
+            {
+                _vm?.WindowShown(!minimized);
+            }
         }
     }
 
@@ -455,6 +489,19 @@ public sealed partial class MainView : UserControl
                 Controls.PaneFocus.FocusFirst(_contentPane);
             },
             DispatcherPriority.Loaded);
+    }
+
+    private void OnNetworkRepairLink(object? sender, RoutedEventArgs e)
+    {
+        _vm?.ShowNetworkRepair();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_vm is { ShowContent: true, IsSettingsGeneral: true } && _contentScroll is { } scroll)
+            {
+                var general = scroll.GetVisualDescendants().OfType<Views.GeneralView>().FirstOrDefault();
+                general?.RevealNetworkRepair();
+            }
+        }, DispatcherPriority.Background);
     }
 
     // The update row on home opens the sheet that carries the step itself: download, install or cancel the

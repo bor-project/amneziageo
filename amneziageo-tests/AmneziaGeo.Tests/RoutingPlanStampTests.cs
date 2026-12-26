@@ -82,6 +82,82 @@ public sealed class RoutingPlanStampTests : IAsyncLifetime
     }
 
     [Fact]
+    public Task DerivedBucketsPreserveEditsAndBumpOnlyWhenChanged() => CheckDerivedBucketsAsync();
+
+    private async Task CheckDerivedBucketsAsync()
+    {
+        var originalRule = new GeoRule(GeoRuleKind.GeoIp, "ru");
+        var editedRule = new GeoRule(GeoRuleKind.GeoIp, "eu");
+        var original = List("main", [originalRule], ["10.0.0.0/8"]);
+        var id = await _store.SaveRoutingListAsync(original).ConfigureAwait(false);
+        var stale = await _store.GetRoutingListStampAsync(id).ConfigureAwait(false);
+        Assert.NotNull(stale);
+        var held = await _store.GetRoutingListAsync(id).ConfigureAwait(false);
+        Assert.NotNull(held);
+        var edit = held with { Rules = [editedRule] };
+        await _store.SaveRoutingListAsync(edit).ConfigureAwait(false);
+        var buckets = held with { Routes = ["172.16.0.0/12"] };
+        var accepted = await _store.TryUpdateRoutingBucketsAsync(stale, buckets).ConfigureAwait(false);
+        Assert.False(accepted);
+
+        var current = await _store.GetRoutingListStampAsync(id).ConfigureAwait(false);
+        Assert.NotNull(current);
+        Assert.Equal(stale.Generation, current.Generation);
+        buckets = buckets with { Rules = current.Rules };
+        accepted = await _store.TryUpdateRoutingBucketsAsync(current, buckets).ConfigureAwait(false);
+        Assert.True(accepted);
+        var moved = await _store.GetRoutingListStampAsync(id).ConfigureAwait(false);
+        Assert.NotNull(moved);
+        Assert.Equal(current.Generation + 1, moved.Generation);
+        var saved = await _store.GetRoutingListAsync(id).ConfigureAwait(false);
+        Assert.NotNull(saved);
+        Assert.Equal(held.Uid, saved.Uid);
+        Assert.Equal(editedRule, Assert.Single(saved.Rules));
+        Assert.Equal("172.16.0.0/12", Assert.Single(saved.Routes));
+
+        accepted = await _store.TryUpdateRoutingBucketsAsync(moved, buckets).ConfigureAwait(false);
+        Assert.True(accepted);
+        var unchanged = await _store.GetRoutingListStampAsync(id).ConfigureAwait(false);
+        Assert.Equal(moved.Generation, unchanged!.Generation);
+    }
+
+    [Fact]
+    public Task GeoRefreshSkipsAnAppliedSourceAndRebuildsAfterAContentChange() => CheckGeoSourceStampAsync();
+
+    private async Task CheckGeoSourceStampAsync()
+    {
+        var source = new GeoSource("base.dat", "geoip", "https://example.test/geoip.dat", 0);
+        await _store.SaveGeoSourceAsync(source).ConfigureAwait(false);
+        var updatedAt = DateTimeOffset.UtcNow;
+        var metadata = new GeoFileMetadata(source.Name, source.Url, updatedAt, "one", 1);
+        await _store.SaveGeoFileAsync(metadata).ConfigureAwait(false);
+
+        var list = List("main", [new GeoRule(GeoRuleKind.GeoIp, "ru")], []);
+        var id = await _store.SaveRoutingListAsync(list).ConfigureAwait(false);
+        var files = new ExistingGeoFile();
+        var geo = new GeoConfigurator(_store, files);
+        var rebuilt = await geo.RematerializeChangedSourcesAsync().ConfigureAwait(false);
+        Assert.True(rebuilt);
+        rebuilt = await geo.RematerializeChangedSourcesAsync().ConfigureAwait(false);
+        Assert.False(rebuilt);
+        var changed = metadata with { Sha256 = "two" };
+        await _store.SaveGeoFileAsync(changed).ConfigureAwait(false);
+        rebuilt = await geo.RematerializeChangedSourcesAsync().ConfigureAwait(false);
+        Assert.True(rebuilt);
+        var stamp = await _store.GetRoutingListStampAsync(id).ConfigureAwait(false);
+        Assert.NotNull(stamp);
+        rebuilt = await geo.RematerializeChangedSourcesAsync().ConfigureAwait(false);
+        Assert.False(rebuilt);
+    }
+
+    private sealed class ExistingGeoFile : IGeoFileStore
+    {
+        public byte[]? Read(string name) => [];
+        public Stream? OpenRead(string name) => new MemoryStream();
+        public Task WriteAsync(string name, byte[] data, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    [Fact]
     public void Mark_StandsForTheSameListAndSession()
     {
         var list = new RoutingListStamp(7, "main", 3, [new GeoRule(GeoRuleKind.GeoSite, "category-ads")]);

@@ -24,7 +24,7 @@ class ReleasePolicyTests(unittest.TestCase):
         return refs
 
     def test_each_channel_uses_its_own_branch_for_tags_and_manual_runs(self):
-        for tag, channel, branch in [("v1.2.3.0", "stable", "master"), ("v1.2.3.4-beta.1", "beta", "beta"), ("v1.2.3.5-test.2", "test", "test")]:
+        for tag, channel, branch in [("v1.2.3.0", "stable", "master"), ("v2.2.2.2", "stable", "master"), ("v1.2.3.4-beta.1", "beta", "beta"), ("v1.2.3.5-test.2", "test", "test")]:
             for event in ["push", "workflow_dispatch"]:
                 with self.subTest(tag=tag, event=event):
                     ref = "refs/tags/" + tag if event == "push" else "refs/heads/" + branch

@@ -31,6 +31,27 @@ public sealed class DetachedUpdateCheckTests
     }
 
     [Fact]
+    public void AnOpenedWindowRefreshesAfterTheAgentReconnects()
+    {
+        var agent = new Agent();
+        var prefs = new UiPreferences { AcceptedTerms = LegalTexts.Version };
+        var general = new MainWindowViewModel(agent, prefs).General;
+        var snapshot = new StatusSnapshot("1.10.10.0", null, []) { UpdateUrl = "https://releases.test/update.json" };
+        general.BeginAutoUpdateChecks();
+        general.Apply(snapshot);
+
+        agent.Sent.Clear();
+        general.ResetUpdateConnection();
+        Assert.Empty(agent.Sent);
+        general.Apply(snapshot);
+        general.Apply(snapshot);
+
+        var check = Assert.Single(agent.Sent);
+        Assert.Equal(IpcContract.OpCheckUpdate, check.Op);
+        Assert.Equal(["silent", IpcContract.CheckUpdateDetached], check.Args);
+    }
+
+    [Fact]
     public async Task AWorkThatHangs_LeavesTheCallerAtOnce()
     {
         var run = new DetachedRun();

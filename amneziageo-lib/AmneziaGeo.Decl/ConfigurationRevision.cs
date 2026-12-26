@@ -20,6 +20,13 @@ public static class ConfigurationRevision
             return [];
         }
 
+        var original = before.TrimStart();
+        var updated = after.TrimStart();
+        if (XrayLinkCodec.IsLink(original) || XrayLinkCodec.IsLink(updated))
+        {
+            return ["Configuration"];
+        }
+
         var left = Values(before);
         var right = Values(after);
         var changed = left.Keys.Union(right.Keys, StringComparer.Ordinal)
@@ -44,6 +51,12 @@ public static class ConfigurationRevision
 
     private static string Normalize(string text)
     {
+        var trimmed = text.Trim();
+        if (XrayLinkCodec.IsLink(trimmed))
+        {
+            return trimmed;
+        }
+
         var lines = new List<string>();
         foreach (var raw in text.Split('\n'))
         {

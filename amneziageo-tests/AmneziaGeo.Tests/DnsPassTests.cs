@@ -153,6 +153,77 @@ public sealed class DnsPassTests
         Assert.Equal([Address], applier.Added);
     }
 
+    [WindowsFact("the first DNS query after an edit waits for the application")]
+    public Task AppRulesControlWaitsAndTtlWithoutReconnecting() => CheckRuleChangesAsync();
+
+    private static async Task CheckRuleChangesAsync()
+    {
+        var matcherLog = NullLogger<AppMatcher>.Instance;
+        var tunnel = new AppMatcher(["name="], matcherLog);
+        var direct = new AppMatcher([], matcherLog, past: true);
+        var log = NullLogger<AppDnsTracker>.Instance;
+        using var via = new AppDnsTracker(tunnel, log);
+        using var past = new AppDnsTracker(direct, log, past: true);
+        var applier = new PassApplier();
+        var live = new IdleLive();
+        var routing = new RoutingCache(applier, live, false, [], [], [], 300, NullLogger<RoutingCache>.Instance);
+        var proxy = new DnsProxy([], [], Resolver, Resolver, null, [], true, [], [], null,
+            NullLogger<DnsProxy>.Instance, stripV6: false, appDns: via, routing: routing, listen: false, passDns: past);
+        proxy.SetRouteTtl(12);
+        var queries = 0;
+        proxy.SetLentNames((_, _) => new FleetNameMatch(null, "second"), (_, _) =>
+        {
+            queries++;
+            return Task.FromResult<IReadOnlyList<string>>([Address]);
+        });
+        var waits = new List<string>();
+        via.Waiting += name =>
+        {
+            waits.Add("proxy");
+            via.NoteAsked(name);
+        };
+        past.Waiting += name =>
+        {
+            waits.Add("direct");
+            past.MarkName(name);
+            past.NoteAsked(name);
+        };
+
+        await CheckAsync(12).ConfigureAwait(false);
+        Assert.Empty(waits);
+        Assert.Empty(applier.Added);
+        direct.Reload(["name=probe.exe"]);
+        proxy.RefreshApplications(false, true);
+        await CheckAsync(0).ConfigureAwait(false);
+        Assert.Equal(["direct"], waits);
+        Assert.Equal([Address], applier.Added);
+
+        tunnel.Reload(["name=via.exe"]);
+        proxy.RefreshApplications(true, false);
+        await CheckAsync(0).ConfigureAwait(false);
+        Assert.Equal(["direct", "proxy"], waits);
+        Assert.True(past.IsTunneled(Name));
+
+        direct.Reload([]);
+        proxy.RefreshApplications(false, true);
+        Assert.False(past.IsTunneled(Name));
+        await CheckAsync(0).ConfigureAwait(false);
+        tunnel.Reload([]);
+        proxy.RefreshApplications(true, false);
+        var before = waits.Count;
+        await CheckAsync(12).ConfigureAwait(false);
+        Assert.Equal(before, waits.Count);
+        Assert.Equal(5, queries);
+
+        async Task CheckAsync(int expected)
+        {
+            var answer = await proxy.AnswerAsync(Query, CancellationToken.None).ConfigureAwait(false);
+            Assert.NotNull(answer);
+            var ttl = DnsMessage.MinTtl(answer);
+            Assert.Equal(expected, ttl);
+        }
+    }
+
     // The rule that names the test host itself.
     private static string ThisProgram => $"path={Environment.ProcessPath}";
 

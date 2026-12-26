@@ -12,6 +12,14 @@ internal static partial class ServiceExit
     private const uint ServiceQueryStatus = 0x0004;
     private const uint ServiceStopped = 1;
     private const uint ServiceSpecificError = 1066;
+    private const uint WintunCreationError = 3;
+
+    internal static string WintunCreationFault => Describe(ServiceSpecificError, WintunCreationError);
+
+    internal static bool IsWintunCreationFailure(uint win32, uint specific)
+    {
+        return win32 == ServiceSpecificError && specific == WintunCreationError;
+    }
 
     // The words the tunnel engine gives its own codes.
     private static readonly string[] _engineErrors =

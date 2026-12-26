@@ -90,7 +90,7 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     protected override bool CanDialConfig(ConfigItemViewModel? item)
     {
         // Кнопка карточки в режиме ждёт только агента: серверы поднимаются и падают порознь.
-        return MultiServer ? item is not null && IsConnected : base.CanDialConfig(item);
+        return MultiServer ? item?.Profile.CanConnect == true && IsConnected : base.CanDialConfig(item);
     }
 
     /// <inheritdoc/>
@@ -164,6 +164,11 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     /// </summary>
     internal async Task DialAsync(ConfigItemViewModel item, bool raise)
     {
+        if (raise && !item.Profile.CanConnect)
+        {
+            return;
+        }
+
         var going = raise ? ConnectionStatus.Connecting : ConnectionStatus.Disconnecting;
         var back = raise ? ConnectionStatus.Disconnected : ConnectionStatus.Connected;
         var card = item as FleetConfigItemViewModel;
@@ -210,6 +215,11 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
     /// <inheritdoc/>
     protected override async Task MoveTunnelAsync(ConfigItemViewModel row)
     {
+        if (!row.Profile.CanConnect)
+        {
+            return;
+        }
+
         if (!MultiServer)
         {
             await base.MoveTunnelAsync(row);
@@ -226,8 +236,10 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
                 return;
             }
 
-            card.Mark(ConnectionStatus.Disconnecting);
-            await WaitForMemberDownAsync(card);
+            if (!await WaitForDisconnectAsync(card.Name, fleetMember: true))
+            {
+                return;
+            }
         }
 
         await DialAsync(row);
@@ -275,20 +287,15 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
             return;
         }
 
-        await WaitForMemberDownAsync(item);
+        if (!await WaitForDisconnectAsync(item.Name, fleetMember: true))
+        {
+            return;
+        }
+
         ack = await _link.SendCommandAsync(new IpcCommand(FleetOps.Connect, [item.Name]));
         if (!ack.Ok)
         {
             ShowNotice(FleetNotice.Of(ack));
-        }
-    }
-
-    // Ждёт ухода сервера, но не дольше пятнадцати секунд.
-    private static async Task WaitForMemberDownAsync(ConfigItemViewModel item)
-    {
-        for (var at = 0; at < 75 && item.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting or ConnectionStatus.Disconnecting; at++)
-        {
-            await Task.Delay(200);
         }
     }
 

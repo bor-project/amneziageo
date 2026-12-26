@@ -19,12 +19,14 @@ internal sealed class AgentLog : IDisposable
     private volatile int _captureFloor = 5;
     private volatile bool _routeLog;
 
+    public event Action<string, int>? Appended;
+
     /// <summary>
     /// ctor
     /// </summary>
     public AgentLog(string databasePath)
     {
-        _store = new SqliteLogStore(databasePath);
+        _store = new SqliteLogStore(databasePath, appended: (table, count) => Appended?.Invoke(table, count));
     }
 
     /// <summary>

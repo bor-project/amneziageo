@@ -13,5 +13,14 @@ internal static class AndroidQrScanning
     public static void Register()
     {
         QrCameraScannerHost.Register((preview, decoded) => new AndroidQrScanner(preview, decoded));
+        QrCameraScannerHost.SetShown(MainActivity.Shown && MainActivity.Current is not null);
+        MainActivity.ShownChanged += shown =>
+        {
+            if (!shown)
+            {
+                QrCameraScannerHost.SetShown(false);
+            }
+        };
+        MainActivity.Resumed += () => QrCameraScannerHost.SetShown(true);
     }
 }

@@ -46,14 +46,14 @@ public sealed record LocalProxyOptions
     public string Credentials { get; init; } = string.Empty;
 
     /// <summary>
-    /// Whether clients have to authenticate.
+    /// Whether clients without an address rule have to authenticate.
     /// </summary>
     public bool RequiresAuth => !AllowAnonymous;
 
     /// <summary>
     /// Whether the settings admit nobody: a password is asked for and no account answers it.
     /// </summary>
-    public bool AdmitsNobody => RequiresAuth && Accounts().Count == 0;
+    public bool AdmitsNobody => RequiresAuth && Accounts().Count == 0 && ProxyCredentials.ParseIpAccounts(Credentials).Count == 0;
 
     /// <summary>
     /// Ports the listener takes, without the duplicate when both settings name one port.

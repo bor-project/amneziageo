@@ -115,30 +115,23 @@ internal sealed partial class ConfigRunner
         return await TryAddressesAsync(name, target, cacheStore, generation, ct).ConfigureAwait(false);
     }
 
-    private async Task<bool> AcceptVpnPeerAsync(string name, CancellationToken ct)
+    private async Task<bool> AcceptVpnPeerAsync(
+        string name,
+        ServiceStatusWatch service,
+        Process process,
+        uint pid,
+        CancellationToken ct)
     {
-        var watch = Stopwatch.StartNew();
-        while (watch.Elapsed < TimeSpan.FromSeconds(10))
+        var requireGuard = _handoff is not null;
+        var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, requireGuard, logger, ct).ConfigureAwait(false);
+        if (peer is null || !Matches(peer, _dialNode) || requireGuard && !peer.Guarded ||
+            process.HasExited || service.Read()?.RunningPid != pid)
         {
-            var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, logger, ct).ConfigureAwait(false);
-            if (peer is not null)
-            {
-                if (!Matches(peer, _dialNode))
-                {
-                    return false;
-                }
-
-                if (_handoff is null || peer.Guarded)
-                {
-                    _linkedPeer = _dialNode is null ? null : peer;
-                    return true;
-                }
-            }
-
-            await Task.Delay(_statusPoll, ct).ConfigureAwait(false);
+            return false;
         }
 
-        return false;
+        _linkedPeer = _dialNode is null ? null : peer;
+        return true;
     }
 
     internal static bool Matches(RuntimeSnapshotPipe.VpnPeer peer, LinkedVpnNode? node) =>

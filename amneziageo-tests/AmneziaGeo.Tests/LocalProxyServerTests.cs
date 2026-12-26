@@ -636,6 +636,78 @@ public sealed class LocalProxyServerTests : IDisposable
         Assert.Equal([5, 0xFF], await ReadAsync(client, 2));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task IpAccounts_AuthorizeThePeerAndOnlyItsOptionalPassword(bool requirePassword, bool anonymous)
+    {
+        var listed = IPAddress.Loopback;
+        var unlisted = IPAddress.Parse("127.0.0.2");
+        var named = new ProxyAccount("named", "named-pass");
+        var address = new ProxyIpAccount(listed, requirePassword ? "address:pass" : string.Empty);
+        var credentials = ProxyCredentials.Compose([named], [address]);
+        Assert.Equal(named, Assert.Single(ProxyCredentials.Parse(credentials)));
+        Assert.Equal(address, ProxyCredentials.ParseIpAccounts(credentials)[listed]);
+
+        var options = Options() with { Credentials = credentials, AllowAnonymous = anonymous };
+        Listen(new TestOutbound(_destination), options);
+
+        var header = await ConnectHttpAsync(options.HttpPort, listed).ConfigureAwait(true);
+        var expected = requirePassword ? "HTTP/1.1 407" : "HTTP/1.1 200";
+        Assert.StartsWith(expected, header, StringComparison.Ordinal);
+
+        header = await ConnectHttpAsync(options.HttpPort, unlisted).ConfigureAwait(true);
+        expected = anonymous ? "HTTP/1.1 200" : "HTTP/1.1 407";
+        Assert.StartsWith(expected, header, StringComparison.Ordinal);
+
+        var client = await DialAsync(options.SocksPort, listed).ConfigureAwait(true);
+        var hello = new byte[] { 5, 2, 0, 2 };
+        var ct = TestContext.Current.CancellationToken;
+        await client.SendAsync(hello, SocketFlags.None, ct).ConfigureAwait(true);
+        var method = await ReadAsync(client, 2).ConfigureAwait(true);
+        Assert.Equal([5, requirePassword ? (byte)2 : (byte)0], method);
+
+        if (requirePassword)
+        {
+            header = await ConnectHttpAsync(options.HttpPort, listed, ":address:pass").ConfigureAwait(true);
+            Assert.StartsWith("HTTP/1.1 200", header, StringComparison.Ordinal);
+            header = await ConnectHttpAsync(options.HttpPort, listed, "named:named-pass").ConfigureAwait(true);
+            Assert.StartsWith("HTTP/1.1 407", header, StringComparison.Ordinal);
+
+            var addressPair = Credentials("unused", "address:pass");
+            await client.SendAsync(addressPair, SocketFlags.None, ct).ConfigureAwait(true);
+            var ack = await ReadAsync(client, 2).ConfigureAwait(true);
+            Assert.Equal([1, 0], ack);
+        }
+
+        if (!anonymous)
+        {
+            header = await ConnectHttpAsync(options.HttpPort, unlisted, "named:named-pass").ConfigureAwait(true);
+            Assert.StartsWith("HTTP/1.1 200", header, StringComparison.Ordinal);
+            header = await ConnectHttpAsync(options.HttpPort, unlisted, ":address:pass").ConfigureAwait(true);
+            Assert.StartsWith("HTTP/1.1 407", header, StringComparison.Ordinal);
+
+            var other = await DialAsync(options.SocksPort, unlisted).ConfigureAwait(true);
+            var anonymousHello = new byte[] { 5, 1, 0 };
+            await other.SendAsync(anonymousHello, SocketFlags.None, ct).ConfigureAwait(true);
+            var refused = await ReadAsync(other, 2).ConfigureAwait(true);
+            Assert.Equal([5, 0xff], refused);
+        }
+    }
+
+    private async Task<string> ConnectHttpAsync(int port, IPAddress source, string? pair = null)
+    {
+        var client = await DialAsync(port, source).ConfigureAwait(false);
+        var authorization = pair is null
+            ? string.Empty
+            : $"Proxy-Authorization: Basic {Convert.ToBase64String(Encoding.UTF8.GetBytes(pair))}\r\n";
+        var request = $"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n{authorization}\r\n";
+        await SendTextAsync(client, request).ConfigureAwait(false);
+        return await ReadHeadAsync(client).ConfigureAwait(false);
+    }
+
     [Fact]
     public void OnePortForBothFronts_IsBoundOnce()
     {
@@ -657,6 +729,115 @@ public sealed class LocalProxyServerTests : IDisposable
         Assert.False(second.Apply(options));
         Assert.False(second.Running);
         Assert.Contains("taken", second.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ATransientAcceptError_PreservesExistingConnectionsAndAcceptsNewOnes()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var failure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var journal = new ConcurrentQueue<string>();
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, journal.Enqueue, Accept);
+        _servers.Add(server);
+        Assert.True(server.Apply(options));
+
+        var first = await HttpTunnelAsync(port).ConfigureAwait(true);
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        await failure.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        var ping = "ping"u8.ToArray();
+        await first.SendAsync(ping, SocketFlags.None, ct).ConfigureAwait(true);
+        var echo = await ReadAsync(first, ping.Length).ConfigureAwait(true);
+        Assert.Equal(ping, echo);
+
+        await HttpTunnelAsync(port).ConfigureAwait(true);
+        Assert.True(server.Running);
+        Assert.Empty(server.Error);
+        Assert.Contains(journal, line => line.Contains("ConnectionAborted", StringComparison.Ordinal));
+        var accepted = Volatile.Read(ref attempts);
+        Assert.True(accepted >= 3);
+
+        ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref attempts) == 2)
+            {
+                failure.SetResult();
+                throw new SocketException((int)SocketError.ConnectionAborted);
+            }
+
+            return listener.AcceptAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task StoppingDuringAnAcceptRetry_CancelsTheRetry()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var failure = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, _ => { }, Accept);
+        _servers.Add(server);
+        Assert.True(server.Apply(options));
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        var token = await failure.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+
+        server.Stop();
+
+        var delay = TimeSpan.FromMilliseconds(500);
+        await Task.Delay(delay, ct).ConfigureAwait(true);
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.False(server.Running);
+        Assert.Empty(server.Error);
+
+        ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            Interlocked.Increment(ref attempts);
+            failure.TrySetResult(ct);
+            throw new SocketException((int)SocketError.ConnectionAborted);
+        }
+    }
+
+    [Fact]
+    public async Task AnUnexpectedListenerClose_ReportsTheFaultAndStopsListening()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var journal = new ConcurrentQueue<string>();
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, journal.Enqueue, Accept);
+        _servers.Add(server);
+        server.ListenerFailed += _ => failed.SetResult();
+        Assert.True(server.Apply(options));
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        await failed.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        Assert.False(server.Running);
+        Assert.Contains("could not accept connections", server.Error, StringComparison.Ordinal);
+        Assert.Contains(journal, line => line.Contains("listener closed", StringComparison.Ordinal));
+
+        static ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            listener.Dispose();
+            return listener.AcceptAsync(ct);
+        }
+    }
+
+    private async Task<Socket> HttpTunnelAsync(int port)
+    {
+        var client = await DialAsync(port).ConfigureAwait(true);
+        await SendTextAsync(client, "CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n").ConfigureAwait(true);
+        var header = await ReadHeadAsync(client).ConfigureAwait(true);
+        Assert.StartsWith("HTTP/1.1 200", header, StringComparison.Ordinal);
+        return client;
     }
 
     private LocalProxyServer Listen(IProxyOutbound outbound, LocalProxyOptions options)
@@ -749,11 +930,18 @@ public sealed class LocalProxyServerTests : IDisposable
         return message;
     }
 
-    private async Task<Socket> DialAsync(int port)
+    private async Task<Socket> DialAsync(int port, IPAddress? source = null)
     {
         var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         _clients.Add(client);
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, port));
+        if (source is not null)
+        {
+            var local = new IPEndPoint(source, 0);
+            client.Bind(local);
+        }
+
+        var target = new IPEndPoint(IPAddress.Loopback, port);
+        await client.ConnectAsync(target).ConfigureAwait(false);
         return client;
     }
 

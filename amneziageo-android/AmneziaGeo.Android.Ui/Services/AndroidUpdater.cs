@@ -44,6 +44,9 @@ internal sealed class AndroidUpdater : IDisposable
     private bool _disposed;
     private bool _applying;
     private bool _checking;
+    private long _checkCompleted;
+
+    public long CheckCompleted => Interlocked.Read(ref _checkCompleted);
 
     /// <summary>
     /// ctor
@@ -298,6 +301,7 @@ internal sealed class AndroidUpdater : IDisposable
             lock (_gate)
             {
                 _checking = false;
+                Interlocked.Increment(ref _checkCompleted);
                 if (!silent)
                 {
                     Checking = false;
@@ -312,12 +316,22 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// Starts downloading the resolved package and returns at once.
     /// </summary>
-    public IpcAck StartDownload(CancellationToken ct)
+    public IpcAck StartDownload(string? expectedVersion, CancellationToken ct)
     {
         var source = default(CancellationTokenSource);
         lock (_gate)
         {
-            if (_checking || Installing || _applying)
+            if (_checking)
+            {
+                return CheckBusy();
+            }
+
+            if (expectedVersion is not null && (!OfferIsCurrent || Version != expectedVersion))
+            {
+                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
+            }
+
+            if (Installing || _applying)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
             }
@@ -369,11 +383,21 @@ internal sealed class AndroidUpdater : IDisposable
     /// <summary>
     /// Verifies the downloaded package and opens an install session for it.
     /// </summary>
-    public async Task<IpcAck> InstallAsync(CancellationToken ct)
+    public async Task<IpcAck> InstallAsync(string? expectedVersion, CancellationToken ct)
     {
         lock (_gate)
         {
-            if (_checking || Downloading)
+            if (_checking)
+            {
+                return CheckBusy();
+            }
+
+            if (expectedVersion is not null && (!OfferIsCurrent || Version != expectedVersion))
+            {
+                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
+            }
+
+            if (Downloading)
             {
                 return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
             }
@@ -404,6 +428,12 @@ internal sealed class AndroidUpdater : IDisposable
         }
     }
 
+    private IpcAck CheckBusy()
+    {
+        var message = IpcMessage.Key("Agent_UpdateOperationRunning");
+        return new IpcAck(false, message) { UpdateCheckAfter = CheckCompleted };
+    }
+
     // Verifies the package and opens an install session for it.
     private async Task<IpcAck> ApplyAsync(CancellationToken ct)
     {
@@ -413,6 +443,11 @@ internal sealed class AndroidUpdater : IDisposable
             Failed = true;
             _push();
             return new IpcAck(false, IpcMessage.Key("Agent_UpdateVerifyFailed", _name));
+        }
+
+        if (!OfferIsCurrent)
+        {
+            return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
         }
 
         var context = Application.Context;

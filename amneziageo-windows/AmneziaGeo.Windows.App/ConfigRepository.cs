@@ -286,7 +286,7 @@ internal sealed class ConfigRepository(IStateStore store, ServiceManager service
             throw new InvalidOperationException("not a valid WireGuard/AmneziaWG configuration");
         }
 
-        WgConfigValidator.Validate(text);
+        ProfileImport.Validate(text);
     }
 
     // Выбирает IPv6 для новой конфигурации.

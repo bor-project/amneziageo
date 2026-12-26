@@ -23,7 +23,7 @@ internal sealed partial class ConfigTransportViewModel
 
     public void ApplyProxyPlan(ProxyFailoverPlan? plan)
     {
-        if (plan is not null && _proxyPlanEdits == 0 && !_draftProxyPlanChanged)
+        if (_proxyPlanEdits == 0 && !_draftProxyPlanChanged && !ReferenceEquals(_proxyPlan, plan))
         {
             SetProxyPlan(plan);
         }
@@ -160,9 +160,9 @@ internal sealed partial class ConfigTransportViewModel
         }
     }
 
-    private void SetProxyPlan(ProxyFailoverPlan plan)
+    private void SetProxyPlan(ProxyFailoverPlan? plan)
     {
-        if (_proxyPlan is { } current && current.Automatic == plan.Automatic
+        if (plan is not null && _proxyPlan is { } current && current.Automatic == plan.Automatic
             && current.Enabled == plan.Enabled && current.Order.SequenceEqual(plan.Order)
             && current.Disabled.SequenceEqual(plan.Disabled) && current.Manual.SequenceEqual(plan.Manual))
         {

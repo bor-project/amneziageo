@@ -51,7 +51,7 @@ public static class SubscriptionMerge
         }
 
         var taken = new HashSet<string>(configNames, StringComparer.Ordinal);
-        var byKey = ByKey(members, texts);
+        var byKey = ByKey(members, texts, fetched);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var kept = new HashSet<string>(StringComparer.Ordinal);
         var plan = new List<SubscriptionChange>();
@@ -145,7 +145,8 @@ public static class SubscriptionMerge
 
     private static Dictionary<string, SubscriptionMember> ByKey(
         IReadOnlyList<SubscriptionMember> members,
-        IReadOnlyDictionary<string, string>? texts)
+        IReadOnlyDictionary<string, string>? texts,
+        IReadOnlyList<VpnLinkCodec.Imported> fetched)
     {
         var map = new Dictionary<string, SubscriptionMember>(StringComparer.Ordinal);
         if (texts is null)
@@ -161,12 +162,66 @@ public static class SubscriptionMerge
             }
         }
 
+        // Сопоставляет переехавший узел только при однозначном совпадении в обеих версиях подписки.
+        var existing = new Dictionary<string, SubscriptionMember?>(StringComparer.Ordinal);
+        foreach (var member in members)
+        {
+            if (member.Present && texts.TryGetValue(member.ConfigName, out var text)
+                && XrayLinkCodec.TryRead(text, out var endpoint))
+            {
+                var identity = XrayIdentity(endpoint);
+                if (!existing.TryAdd(identity, member))
+                {
+                    existing[identity] = null;
+                }
+            }
+        }
+
+        if (existing.Count > 0)
+        {
+            var addresses = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var item in fetched)
+            {
+                if (XrayLinkCodec.TryRead(item.ConfText, out var endpoint))
+                {
+                    var identity = XrayIdentity(endpoint);
+                    var current = ClientKey(item.ConfText);
+                    if (!addresses.TryAdd(identity, current) && addresses[identity] != current)
+                    {
+                        addresses[identity] = null;
+                    }
+                }
+            }
+
+            foreach (var (identity, current) in addresses)
+            {
+                if (current is not null && existing.GetValueOrDefault(identity) is { } member)
+                {
+                    map.TryAdd(current, member);
+                }
+            }
+        }
+
         return map;
+    }
+
+    private static string XrayIdentity(Uri endpoint)
+    {
+        var query = System.Web.HttpUtility.ParseQueryString(endpoint.Query);
+        var type = query["type"]?.Trim().ToLowerInvariant();
+        var id = endpoint.UserInfo.ToLowerInvariant();
+        return type is null or "" or "tcp" or "raw" ? $"vless:{id}" : $"vless:{id}/{type}";
     }
 
     // Ключ клиента из [Interface]: он один на узел и переживает и переименование, и переезд сервера.
     private static string ClientKey(string confText)
     {
+        if (XrayLinkCodec.TryRead(confText, out var endpoint))
+        {
+            var identity = XrayIdentity(endpoint);
+            return $"{identity}@{endpoint.Authority}";
+        }
+
         foreach (var rawLine in confText.Split('\n'))
         {
             var line = rawLine.Trim();
@@ -238,6 +293,11 @@ public static class SubscriptionMerge
     /// </summary>
     public static bool SameText(string? held, string fetched)
     {
+        if (XrayLinkCodec.IsLink(fetched) || XrayLinkCodec.IsLink(held))
+        {
+            return string.Equals(held, fetched, StringComparison.Ordinal);
+        }
+
         return held is not null && Lines(held).SequenceEqual(Lines(fetched), StringComparer.Ordinal);
     }
 

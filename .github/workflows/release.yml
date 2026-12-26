@@ -98,7 +98,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0   # engine version = `git describe --tags` of the amneziawg-windows submodule
 
-      - name: Setup HTTP GET Go toolchain
+      - name: Setup Go for Windows native builds
         uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
@@ -115,10 +115,7 @@ jobs:
         shell: pwsh
         run: ./amneziageo-windows/tools/build-engine-win7.ps1 -Arch ${{ matrix.arch }}
 
-      - name: Build the access point gateway (gateway.exe)
-        # gateway.exe is a build output of the gateway Go module, which stands on the sing-tun
-        # submodule; it is gitignored and the App project stops the build without it. Go comes from
-        # the runner's PATH, and failing that from the .deps the engine build above filled.
+      - name: Build the gateway stack (AmneziaGeo.Gateway.dll)
         shell: pwsh
         run: ./amneziageo-windows/tools/build-gateway.ps1 -Arch ${{ matrix.arch }}
 

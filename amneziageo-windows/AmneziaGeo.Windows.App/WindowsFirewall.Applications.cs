@@ -7,6 +7,7 @@ namespace AmneziaGeo.Windows.App;
 internal sealed partial class WindowsFirewall
 {
     private IntPtr _applicationEngine;
+    private Guid _applicationLayer;
     private IReadOnlyList<ApplicationFilterTarget> _applicationTargets = [];
     private const uint MatchApplicationRange = 5;
     private const uint ApplicationRangeType = 258;
@@ -15,11 +16,12 @@ internal sealed partial class WindowsFirewall
     /// <summary>
     /// Replaces the blocked files and directories.
     /// </summary>
-    public bool BlockApplications(IReadOnlyList<ApplicationFilterTarget> targets)
+    public bool BlockApplications(IReadOnlyList<ApplicationFilterTarget> targets, bool verify = false)
     {
         lock (_gate)
         {
-            if (_applicationTargets.SequenceEqual(targets))
+            if (_applicationTargets.SequenceEqual(targets)
+                && (!verify || targets.Count == 0 || ApplicationLayerExists()))
             {
                 return true;
             }
@@ -53,6 +55,7 @@ internal sealed partial class WindowsFirewall
 
                 var previous = _applicationEngine;
                 _applicationEngine = next;
+                _applicationLayer = layer;
                 next = IntPtr.Zero;
                 _applicationTargets = targets.ToArray();
                 if (previous != IntPtr.Zero)
@@ -77,6 +80,25 @@ internal sealed partial class WindowsFirewall
             }
         }
     }
+
+    private bool ApplicationLayerExists()
+    {
+        if (_applicationEngine == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        var result = FwpmSubLayerGetByKey0(_applicationEngine, in _applicationLayer, out var data);
+        if (data != IntPtr.Zero)
+        {
+            FwpmFreeMemory0(ref data);
+        }
+
+        return result == 0;
+    }
+
+    [LibraryImport("fwpuclnt.dll")]
+    private static partial uint FwpmSubLayerGetByKey0(IntPtr engineHandle, in Guid key, out IntPtr subLayer);
 
     private void AddApplicationBlock(IntPtr engine, Guid sublayer, ApplicationFilterTarget target)
     {
@@ -142,6 +164,7 @@ internal sealed partial class WindowsFirewall
             _applicationEngine = IntPtr.Zero;
         }
 
+        _applicationLayer = Guid.Empty;
         _applicationTargets = [];
     }
 

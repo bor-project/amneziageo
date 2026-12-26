@@ -14,7 +14,12 @@ public readonly record struct LogRow(long Id, long UnixMs, string? Level, string
 /// <summary>
 /// A window of log rows, newest first, plus whether older rows exist before it.
 /// </summary>
-public sealed record LogPage(IReadOnlyList<LogRow> Rows, bool HasOlder);
+public sealed record LogPage(IReadOnlyList<LogRow> Rows, bool HasOlder, bool IsDelta = false);
+
+/// <summary>
+/// Bounds of the viewer's newest page.
+/// </summary>
+public readonly record struct LogTail(long OldestId, long NewestId);
 
 /// <summary>
 /// SQLite-backed structured log store: the agent log (ageo, leveled), the resolver log (dns, leveled), the routing log (routes, levelless) and
@@ -64,6 +69,13 @@ public sealed class SqliteLogStore : IDisposable
     private Task? _writerLoop;
 
     private readonly string _databasePath;
+    private readonly Action<string>? _changed;
+    private readonly Action<string, int>? _appended;
+
+    /// <summary>
+    /// Reports committed changes to a journal table.
+    /// </summary>
+    public event Action<string>? Changed;
 
     private readonly ConnectionGate _gate = new();
 
@@ -87,10 +99,16 @@ public sealed class SqliteLogStore : IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public SqliteLogStore(string databasePath, bool verify = false)
+    public SqliteLogStore(
+        string databasePath,
+        bool verify = false,
+        Action<string>? changed = null,
+        Action<string, int>? appended = null)
     {
         _databasePath = databasePath;
         _verify = verify;
+        _changed = changed;
+        _appended = appended;
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -364,19 +382,33 @@ public sealed class SqliteLogStore : IDisposable
     /// <summary>
     /// Reads a window of rows newest-first: the live tail when beforeId is null, otherwise rows with id below
     /// it (page older). minLevelId (leveled tables) hides rows less severe than it; search matches message or source.
+    /// A valid tail cursor returns only newer rows.
     /// </summary>
-    public async Task<LogPage> QueryAsync(string table, long? beforeId, int limit, int? minLevelId, string? search, CancellationToken ct = default)
+    public async Task<LogPage> QueryAsync(
+        string table,
+        long? beforeId,
+        int limit,
+        int? minLevelId,
+        string? search,
+        CancellationToken ct = default,
+        LogTail? tail = null)
     {
         var name = Validate(table);
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
             var connection = lease.Connection;
+            using var transaction = tail is not null && beforeId is null ? connection.BeginTransaction(deferred: true) : null;
+            var older = transaction is not null && tail is { } known
+                ? await FindTailHistoryAsync(connection, transaction, name, known, minLevelId, search, ct).ConfigureAwait(false)
+                : null;
+            var afterId = older.HasValue ? tail?.NewestId : null;
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
+                command.Transaction = transaction;
                 var (from, columns) = Projection(name);
-                var where = BuildFilter(command, name, beforeId, minLevelId, search);
+                var where = BuildFilter(command, name, beforeId, minLevelId, search, afterId);
 
                 // One row past the limit tells us whether older content exists without a second count query.
                 command.CommandText = $"SELECT {columns} FROM {from}{where} ORDER BY {IdColumn(name)} DESC LIMIT $limit;";
@@ -398,8 +430,37 @@ public sealed class SqliteLogStore : IDisposable
                     rows.RemoveAt(rows.Count - 1);
                 }
 
-                return new LogPage(rows, hasOlder);
+                return new LogPage(rows, hasOlder || older == true, older.HasValue);
             }
+        }
+    }
+
+    private static async Task<bool?> FindTailHistoryAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        string table,
+        LogTail tail,
+        int? minLevelId,
+        string? search,
+        CancellationToken ct)
+    {
+        var command = connection.CreateCommand();
+        await using (command.ConfigureAwait(false))
+        {
+            command.Transaction = transaction;
+            var (from, _) = Projection(table);
+            var older = BuildFilter(command, table, tail.OldestId, minLevelId, search);
+            command.CommandText =
+                $"""
+                SELECT CASE
+                    WHEN NOT EXISTS (SELECT 1 FROM {table} WHERE id = $before)
+                      OR NOT EXISTS (SELECT 1 FROM {table} WHERE id = $newest) THEN NULL
+                    ELSE EXISTS (SELECT 1 FROM {from}{older})
+                END;
+                """;
+            command.Parameters.AddWithValue("$newest", tail.NewestId);
+            var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            return value is long exists ? exists != 0 : null;
         }
     }
 
@@ -487,6 +548,8 @@ public sealed class SqliteLogStore : IDisposable
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        NotifyChanged(name);
     }
 
     /// <summary>
@@ -518,6 +581,7 @@ public sealed class SqliteLogStore : IDisposable
                 var removed = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 if (removed > 0)
                 {
+                    NotifyChanged(name);
                     await ReleaseFreePagesAsync(connection, ct).ConfigureAwait(false);
                 }
 
@@ -544,6 +608,7 @@ public sealed class SqliteLogStore : IDisposable
             var moved = await MoveRowsAsync(connection, sources, ct).ConfigureAwait(false);
             if (moved > 0)
             {
+                _appended?.Invoke(DnsTable, moved);
                 await ReleaseFreePagesAsync(connection, ct).ConfigureAwait(false);
             }
 
@@ -783,6 +848,7 @@ public sealed class SqliteLogStore : IDisposable
         // writes, into the file under its new name, and every row from here on would be lost with it.
         if (File.Exists(_databasePath) && await TryWriteBatchAsync(batch, ct).ConfigureAwait(false))
         {
+            NotifyWritten(batch);
             return;
         }
 
@@ -794,8 +860,35 @@ public sealed class SqliteLogStore : IDisposable
 
         if (await TryWriteBatchAsync(batch, ct).ConfigureAwait(false))
         {
+            NotifyWritten(batch);
             ReportRecovery();
         }
+    }
+
+    private void NotifyWritten(IReadOnlyList<Pending> batch)
+    {
+        if (_changed is null && _appended is null && Changed is null)
+        {
+            return;
+        }
+
+        var writes = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in batch)
+        {
+            writes[row.Table] = writes.GetValueOrDefault(row.Table) + 1;
+        }
+
+        foreach (var (table, count) in writes)
+        {
+            NotifyChanged(table);
+            _appended?.Invoke(table, count);
+        }
+    }
+
+    private void NotifyChanged(string table)
+    {
+        _changed?.Invoke(table);
+        Changed?.Invoke(table);
     }
 
     // Records that the store cannot be written to, where it is still readable once the log itself is not.
@@ -928,7 +1021,13 @@ public sealed class SqliteLogStore : IDisposable
     }
 
     // Appends a WHERE clause for the id cursor, min-severity (leveled tables), and search substring; binds parameters.
-    private static string BuildFilter(SqliteCommand command, string table, long? beforeId, int? minLevelId, string? search)
+    private static string BuildFilter(
+        SqliteCommand command,
+        string table,
+        long? beforeId,
+        int? minLevelId,
+        string? search,
+        long? afterId = null)
     {
         var leveled = IsLeveled(table);
         var idCol = IdColumn(table);
@@ -939,6 +1038,12 @@ public sealed class SqliteLogStore : IDisposable
         {
             clauses.Add($"{idCol} < $before");
             command.Parameters.AddWithValue("$before", cursor);
+        }
+
+        if (afterId is { } since)
+        {
+            clauses.Add($"{idCol} > $after");
+            command.Parameters.AddWithValue("$after", since);
         }
 
         if (leveled && minLevelId is { } min)

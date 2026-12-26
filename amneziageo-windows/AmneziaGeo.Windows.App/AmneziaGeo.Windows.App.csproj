@@ -3,9 +3,7 @@
   <!-- Native engine deps (tunnel.dll/wintun.dll): arch mapping + not-built guard. -->
   <Import Project="..\Engine.targets" />
 
-  <!-- gateway.exe: arch mapping + not-built guard. -->
   <Import Project="..\Gateway.targets" />
-  <Import Project="..\XHttp.targets" />
 
   <ItemGroup>
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Decl\AmneziaGeo.Decl.csproj" />
@@ -24,15 +22,11 @@
   <ItemGroup>
     <None Include="..\amneziawg-windows\$(TunnelArch)\tunnel.dll" Link="tunnel.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\amneziawg-windows\.deps\wintun\bin\$(WintunArch)\wintun.dll" Link="wintun.dll" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Bundles the legacy WebSocket client for x64. -->
-    <None Include="tools\wstunnel.exe" Link="wstunnel.exe" CopyToOutputDirectory="PreserveNewest" Condition="'$(RuntimeIdentifier)' != 'win-arm64'" />
-    <!-- gateway.exe: the adapter and userspace stack the shared access point's clients are carried through,
-         so what they open is opened again by this machine under its own routing. Built by
-         tools\build-gateway.ps1; the $(GatewayArch) mapping and the not-built guard live in Gateway.targets. -->
-    <None Include="..\gateway\bin\$(GatewayArch)\gateway.exe" Link="gateway.exe" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\gateway\bin\$(GatewayArch)\AmneziaGeo.Gateway.dll" Link="AmneziaGeo.Gateway.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Native.Quic.MsQuic.OpenSSL" Version="2.6.5" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.13" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
@@ -137,6 +131,18 @@
          post-geo-refresh heap compaction in MemoryReclaim. -->
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
+
+  <Target Name="StageOpenSslMsQuic" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_OpenSslMsQuic>$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/build/native/bin/$(TunnelArch)/msquic.dll</_OpenSslMsQuic>
+    </PropertyGroup>
+    <ItemGroup>
+      <None Include="$(_OpenSslMsQuic)" Link="msquic.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+      <None Include="$(_OpenSslMsQuic)" Link="native/quic/msquic.dll" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/LICENSE" Link="licenses/msquic/LICENSE" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/THIRD-PARTY-NOTICES" Link="licenses/msquic/THIRD-PARTY-NOTICES" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" Trim="false" />

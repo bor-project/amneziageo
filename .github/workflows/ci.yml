@@ -27,7 +27,7 @@ jobs:
           path: amneziageo-windows/amneziawg-windows/.deps
           key: awg-deps-${{ hashFiles('amneziageo-windows/tools/build-engine-win7.ps1') }}
 
-      - name: Setup HTTP GET Go toolchain
+      - name: Setup Go for Windows native builds
         uses: actions/setup-go@v7
         with:
           go-version: '1.27.3'
@@ -37,10 +37,7 @@ jobs:
         shell: pwsh
         run: ./amneziageo-windows/tools/build-engine-win7.ps1 -Arch x64
 
-      - name: Build the access point gateway (gateway.exe)
-        # gateway.exe is a build output of the gateway Go module, which stands on the sing-tun
-        # submodule; it is gitignored and the App project stops the build without it. Go comes from
-        # the runner's PATH, and failing that from the .deps the engine build above filled.
+      - name: Build the gateway stack (AmneziaGeo.Gateway.dll)
         shell: pwsh
         run: ./amneziageo-windows/tools/build-gateway.ps1 -Arch x64
 
@@ -48,10 +45,6 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-
-      - name: Prepare the HTTP GET runtime
-        shell: pwsh
-        run: ./amneziageo-windows/tools/build-http-get.ps1 -Arch x64
 
       - name: Build the solution
         run: dotnet build AmneziaGeo.Windows.slnx -c Release

@@ -945,7 +945,7 @@ public static partial class ServerOfferStore
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        if (ConfigServices.Target(text) is not { } point)
+        if (ConfigServices.HelloTarget(text) is not { } point)
         {
             return null;
         }
@@ -957,7 +957,10 @@ public static partial class ServerOfferStore
     /// Returns the matching offer and flags a public profile bound to another target.
     /// </summary>
     public static async Task<(KeptOffer? Kept, bool LinkedTargetChanged)> ReadBindingAsync(
-        IStateStore store, string config, ServiceTarget point, CancellationToken ct)
+        IStateStore store,
+        string config,
+        IHelloTarget point,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(point);
@@ -977,7 +980,9 @@ public static partial class ServerOfferStore
             }
 
             var hasOffer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object;
-            if (!string.Equals(mark.GetString(), point.Mark(), StringComparison.Ordinal))
+            var currentMark = point.Mark();
+            var previousMark = mark.GetString();
+            if (!string.Equals(previousMark, currentMark, StringComparison.Ordinal))
             {
                 var linked = hasOffer && body.TryGetProperty("features", out var features)
                     && features.ValueKind == JsonValueKind.Object && features.TryGetProperty(LinkedNodes.Access, out _);
@@ -994,7 +999,9 @@ public static partial class ServerOfferStore
                 ? DateTimeOffset.FromUnixTimeSeconds(at)
                 : DateTimeOffset.MinValue;
 
-            var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
+            var servicesPort = point is ServiceTarget
+                ? (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0
+                : 0;
             var changed = servicesPort != Count(root, "servicesPort");
             return (new KeptOffer(offer, changed ? DateTimeOffset.MinValue : asked, heard && !changed,
                 changed ? 0 : waits, Count(root, "misses"), Count(root, "foreign"), tried), false);
@@ -1009,37 +1016,62 @@ public static partial class ServerOfferStore
     /// <summary>
     /// Keeps what the services of a config offered.
     /// </summary>
-    public static Task WriteAsync(IStateStore store, string config, ServiceTarget point, ServerOffer offer, DateTimeOffset asked, CancellationToken ct = default) =>
+    public static Task WriteAsync(
+        IStateStore store,
+        string config,
+        IHelloTarget point,
+        ServerOffer offer,
+        DateTimeOffset asked,
+        CancellationToken ct = default) =>
         WriteAsync(store, config, point, offer, asked, true, 0, ct);
 
     /// <summary>
     /// Keeps what the services of a config offered, or that they never answered and how many connects waited for them.
     /// </summary>
-    public static Task WriteAsync(IStateStore store, string config, ServiceTarget point, ServerOffer offer, DateTimeOffset asked, bool heard, int waits, CancellationToken ct = default) =>
-        KeepAsync(store, config, point, new KeptOffer(offer, asked, heard, waits), ct);
+    public static Task WriteAsync(
+        IStateStore store,
+        string config,
+        IHelloTarget point,
+        ServerOffer offer,
+        DateTimeOffset asked,
+        bool heard,
+        int waits,
+        CancellationToken ct = default)
+    {
+        var kept = new KeptOffer(offer, asked, heard, waits);
+        return KeepAsync(store, config, point, kept, ct);
+    }
 
     /// <summary>
     /// Keeps an offer of a config with what came of the questions after it.
     /// </summary>
-    public static async Task KeepAsync(IStateStore store, string config, ServiceTarget point, KeptOffer kept, CancellationToken ct = default)
+    public static async Task KeepAsync(
+        IStateStore store,
+        string config,
+        IHelloTarget point,
+        KeptOffer kept,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(point);
         ArgumentNullException.ThrowIfNull(kept);
 
         var offer = kept.Offer;
-        if (offer.Ours)
+        if (offer.Ours && point is ServiceTarget target)
         {
-            var (previous, _) = await ReadBindingAsync(store, config, point, ct).ConfigureAwait(false);
-            offer = LinkedNodes.Reconcile(offer, previous?.Offer, point, DateTimeOffset.UtcNow);
+            var (previous, _) = await ReadBindingAsync(store, config, target, ct).ConfigureAwait(false);
+            offer = LinkedNodes.Reconcile(offer, previous?.Offer, target, DateTimeOffset.UtcNow);
         }
 
-        var servicesPort = (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0;
+        var mark = point.Mark();
+        var servicesPort = point is ServiceTarget
+            ? (await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false))?.ServicesPort ?? 0
+            : 0;
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteString("mark", point.Mark());
+            writer.WriteString("mark", mark);
             writer.WriteNumber("servicesPort", servicesPort);
             writer.WriteNumber("asked", kept.Asked.ToUnixTimeSeconds());
             if (!kept.Heard)

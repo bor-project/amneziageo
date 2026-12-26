@@ -14,7 +14,7 @@ public sealed class SubscriptionTests
     private const string ClientKey = "QW1uZXppYUdlbyBzdWIgY2xpZW50IGtleSAwMDAwMSE=";
     private const string ServerKey = "QW1uZXppYUdlbyBzdWIgc2VydmVyIGtleSAwMDAwMSE=";
     private const string PresharedKey = "QW1uZXppYUdlbyBzdWIgc2hhcmVkIGtleSAwMDAwMSE=";
-    private const string Foreign = "vless://11111111-2222-3333-4444-555555555555@example.net:2096?type=xhttp&security=tls#vless";
+    private const string Foreign = "unknown://11111111-2222-3333-4444-555555555555@example.net:2096?type=xhttp&security=tls#vless";
 
     private static string AwgConfig()
     {

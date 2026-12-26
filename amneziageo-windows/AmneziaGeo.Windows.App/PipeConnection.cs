@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Windows.App;
 

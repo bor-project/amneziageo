@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Threading.Channels;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -69,7 +70,7 @@ public sealed class WindowsProtectionTests
     }
 
     [Fact]
-    public void MissingCarrierNeedsARecordedBlockToShowAnyProtectionWarning()
+    public void WebSocketTimeoutNeedsARecordedNetworkBlockToShowAProtectionWarning()
     {
         var check = new WindowsProtection { Carrier = ProtectedComponent.WebSocket, StartingCarrier = true };
         var error = new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "failed to listen");
@@ -79,8 +80,24 @@ public sealed class WindowsProtectionTests
         Assert.Null(ordinary);
         var matched = WindowsProtection.Resolve(Target, signal, "Kaspersky");
         Assert.NotNull(matched);
-        Assert.Equal(ProtectionIssue.LaunchDenied, matched.Issue);
+        Assert.Equal(ProtectionIssue.NetworkDenied, matched.Issue);
         Assert.Equal("Kaspersky", matched.Product);
+    }
+
+    [Fact]
+    public void WebSocketPreflightDenialPreservesTheCodeAndNetworkOperation()
+    {
+        var check = new WindowsProtection { Carrier = ProtectedComponent.WebSocket, StartingCarrier = true };
+        var detail = new TransportProxyDiagnostic("connect", "access-denied");
+        var fault = new TransportProxyFault("proxy-no-answer", detail);
+        var error = new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, fault.Message, fault);
+        var signal = check.StartupFailure(error, Start);
+        Assert.NotNull(signal);
+        Assert.Equal((int)SocketError.AccessDenied, signal.Code);
+        Assert.Equal(ProtectionIssue.NetworkDenied, WindowsProtection.Operation(signal));
+        var ambiguous = WindowsProtection.Resolve(Target, signal, null);
+        Assert.Equal(ProtectionIssue.InterferenceSuspected, ambiguous?.Issue);
+        Assert.Null(ambiguous?.Product);
     }
 
     [Fact]
@@ -127,9 +144,10 @@ public sealed class WindowsProtectionTests
         var load = WindowsProtection.Resolve(Target, busy, "Kaspersky");
         Assert.Null(load?.Product);
         Assert.Equal(ProtectionIssue.GatewayOverload, load?.Issue);
-        check.WebSocket(ProtectionIssue.LaunchDenied, 226);
+        check.WebSocketAccessChanged(SocketError.AccessDenied);
         Assert.Equal(ProtectedComponent.WebSocket, check.Current.Component);
-        check.WebSocket(ProtectionIssue.None, 0);
+        Assert.Equal(ProtectionIssue.InterferenceSuspected, check.Current.Issue);
+        check.WebSocketAccessChanged(SocketError.Success);
         Assert.Same(busy, check.Current);
         check.Gateway(ProtectionIssue.None, 0);
         Assert.False(check.Current.Pending);

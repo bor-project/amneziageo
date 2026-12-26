@@ -1243,7 +1243,8 @@ internal sealed partial class TunnelRunner(
             blockRefresh = applicationBlocks.RunAsync(sessionCts.Token);
             if (selectedProxy is not null && proxyTransport is not null && wsServerIp is not null)
             {
-                var start = new ProxyTransportStart(selectedProxy, wsServerIp, name, original, store, logger);
+                var start = new ProxyTransportStart(selectedProxy, wsServerIp, name, original, store, logger,
+                    _protection.WebSocketAccessChanged);
                 carrier = await StartCarrierAsync(proxyTransport, start, sessionCts.Token).ConfigureAwait(false);
                 _protection.StartingCarrier = false;
             }
@@ -1448,8 +1449,13 @@ internal sealed partial class TunnelRunner(
 
         try
         {
-            await TransportProxyProbes.EnsureTargetAsync(start.Proxy, start.Address, ct).ConfigureAwait(false);
             _protection.Carrier = transport.Component;
+            if (transport.Component == ProtectedComponent.WebSocket)
+            {
+                _protection.StartingCarrier = true;
+            }
+
+            await TransportProxyProbes.EnsureTargetAsync(start.Proxy, start.Address, ct).ConfigureAwait(false);
             _protection.StartingCarrier = true;
             return await transport.StartAsync(start, ct).ConfigureAwait(false);
         }

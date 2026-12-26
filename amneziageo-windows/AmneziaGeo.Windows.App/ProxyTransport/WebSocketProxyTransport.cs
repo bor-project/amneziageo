@@ -73,10 +73,14 @@ internal sealed class WebSocketProxyTransport : IWindowsProxyTransport
                 WsFrontOutcome.Refused => WsCarrier.RefusalFault(probe.Detail),
                 _ => "proxy-no-answer",
             };
-            throw new TransportProxyFault(fault);
+            var diagnostic = probe.Outcome == WsFrontOutcome.AccessDenied
+                ? new TransportProxyDiagnostic("connect", "access-denied")
+                : null;
+            throw new TransportProxyFault(fault, diagnostic);
         }
 
-        var carrier = WsCarrier.Start(front, start.Address, port, token, null, start.Note, refreshLegacy: refresh);
+        var carrier = WsCarrier.Start(front, start.Address, port, token, null, start.Note, refreshLegacy: refresh,
+            networkAccessChanged: start.WebSocketAccessChanged);
         return new Session(carrier);
 
         async Task<WsEndpoint?> RefreshAsync(WsEndpoint dialled, CancellationToken stop)

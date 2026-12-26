@@ -230,6 +230,11 @@ public static class TransportProxyProbes
                     return fault == "proxy-rejected" && destination is null ? Unsupported() : Failed(fault);
                 }
 
+                if (outcome == WsFrontOutcome.AccessDenied)
+                {
+                    return Failed("proxy-no-answer", new("connect", "access-denied"));
+                }
+
                 return outcome == WsFrontOutcome.Ok ? new TransportProxyProbeResult(TransportProxyAvailability.Available)
                     : Failed(outcome switch
                     {
@@ -375,7 +380,12 @@ public static class TransportProxyProbes
             if (current is SocketException socket)
             {
                 var reason = socket.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData or SocketError.TryAgain ? "dns"
-                    : socket.SocketErrorCode == SocketError.ConnectionRefused ? "connection-refused" : "network";
+                    : socket.SocketErrorCode switch
+                    {
+                        SocketError.ConnectionRefused => "connection-refused",
+                        SocketError.AccessDenied => "access-denied",
+                        _ => "network"
+                    };
                 return Failed("proxy-no-answer", new("connect", reason));
             }
         }

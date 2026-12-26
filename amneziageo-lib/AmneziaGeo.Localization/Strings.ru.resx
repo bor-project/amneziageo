@@ -3264,6 +3264,7 @@
   <data name="Proxies_Reason_body-limit" xml:space="preserve"><value>Ответ превышает 4096 байт.</value></data>
   <data name="Proxies_Reason_timeout" xml:space="preserve"><value>Истекло время ожидания.</value></data>
   <data name="Proxies_Reason_dns" xml:space="preserve"><value>Не удалось определить IP-адрес прокси.</value></data>
+  <data name="Proxies_Reason_access-denied" xml:space="preserve"><value>Операционная система запретила доступ к сети. Проверьте отчёт программы защиты и повторите попытку.</value></data>
   <data name="Proxies_Reason_connection-refused" xml:space="preserve"><value>Сервер отклонил TCP-соединение.</value></data>
   <data name="Proxies_Reason_network" xml:space="preserve"><value>Сеть прокси недоступна.</value></data>
   <data name="Proxies_Reason_certificate-missing" xml:space="preserve"><value>Сервер не предоставил сертификат.</value></data>

@@ -41,6 +41,11 @@ public enum WsFrontOutcome
     /// The front answered and refused the upgrade.
     /// </summary>
     Refused,
+
+    /// <summary>
+    /// The local socket was denied network access.
+    /// </summary>
+    AccessDenied,
 }
 
 /// <summary>
@@ -106,6 +111,7 @@ public sealed class WsCarrier : IDisposable
     private static readonly byte[] Secret = RandomNumberGenerator.GetBytes(32);
 
     private readonly Action? _gone;
+    private readonly Action<SocketError>? _networkAccessChanged;
     private readonly Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? _refreshLegacy;
     private readonly IPAddress _address;
     private readonly int _targetPort;
@@ -149,9 +155,11 @@ public sealed class WsCarrier : IDisposable
         Func<Socket, bool>? bypass,
         Action<string, Exception?>? note,
         Action? gone,
-        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy)
+        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy,
+        Action<SocketError>? networkAccessChanged)
     {
         _refreshLegacy = refreshLegacy;
+        _networkAccessChanged = networkAccessChanged;
         _held = new StrongBox<WsEndpoint>(front);
         _gone = gone;
         _address = address;
@@ -215,9 +223,10 @@ public sealed class WsCarrier : IDisposable
         Action<string, Exception?>? note,
         Func<CancellationToken, Task<WsEndpoint?>>? ask = null,
         Action? gone = null,
-        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy = null)
+        Func<WsEndpoint, CancellationToken, Task<WsEndpoint?>>? refreshLegacy = null,
+        Action<SocketError>? networkAccessChanged = null)
     {
-        var carrier = new WsCarrier(front, address, targetPort, token, bypass, note, gone, refreshLegacy);
+        var carrier = new WsCarrier(front, address, targetPort, token, bypass, note, gone, refreshLegacy, networkAccessChanged);
         Run(carrier.Pump, "ws carrier out");
         return carrier;
     }
@@ -911,7 +920,9 @@ public sealed class WsCarrier : IDisposable
         }
         catch (Exception ex) when (deadline.IsCancellationRequested || ex is SocketException or IOException or ObjectDisposedException or ArgumentException or InvalidOperationException)
         {
-            return (null, WsFrontOutcome.NoAnswer, string.Empty, deadline.IsCancellationRequested ? null : ex);
+            var timedOut = deadline.IsCancellationRequested;
+            var outcome = !timedOut && AccessDenied(ex) ? WsFrontOutcome.AccessDenied : WsFrontOutcome.NoAnswer;
+            return (null, outcome, string.Empty, timedOut ? null : ex);
         }
         finally
         {
@@ -939,6 +950,19 @@ public sealed class WsCarrier : IDisposable
     // The front the carrier dials now.
     private WsEndpoint Front => Volatile.Read(ref _held).Value;
 
+    private static bool AccessDenied(Exception? error)
+    {
+        for (var cause = error; cause is not null; cause = cause.InnerException)
+        {
+            if (cause is SocketException { SocketErrorCode: SocketError.AccessDenied })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     // The carrier's own dial, with the outcome written to the log the way the tunnel reads it.
     private Stream? Open(bool beside)
     {
@@ -949,6 +973,18 @@ public sealed class WsCarrier : IDisposable
         {
             dialled = moved;
             dial = Dial(dialled, _address, _targetPort, _token, _bypass, ct);
+        }
+
+        if (!beside && !ct.IsCancellationRequested)
+        {
+            if (dial.Outcome == WsFrontOutcome.AccessDenied)
+            {
+                _networkAccessChanged?.Invoke(SocketError.AccessDenied);
+            }
+            else if (dial.Outcome == WsFrontOutcome.Ok)
+            {
+                _networkAccessChanged?.Invoke(SocketError.Success);
+            }
         }
 
         var front = $"{dialled.Host}:{dialled.Port}";
@@ -1233,6 +1269,11 @@ public sealed class WsCarrier : IDisposable
         var front = $"{Front.Host}:{Front.Port}";
         if (inUse)
         {
+            if (heir is null && AccessDenied(ex))
+            {
+                _networkAccessChanged?.Invoke(SocketError.AccessDenied);
+            }
+
             _note?.Invoke(heir is null
                 ? $"the websocket to {front} ended; the tunnel opens another one on its next packet"
                 : $"the websocket to {front} ended; the tunnel moves to the one opened beside it", ex);

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using Xunit;
@@ -214,6 +215,82 @@ public sealed class TransportProxyWsTests
         Assert.NotNull(captured);
         Assert.True(captured.SafeHandle.IsClosed);
         Assert.False(listener.Pending());
+    }
+
+    [Fact]
+    public async Task LocalSocketDenialSurvivesBothWebSocketPreflightPaths()
+    {
+        var selected = Resolved("vpn.example.net");
+        var front = WsEndpoint.From(selected);
+        var address = IPAddress.Loopback;
+        var denial = (int)SocketError.AccessDenied;
+        var token = TestContext.Current.CancellationToken;
+        var check = await TransportProxyProbes.CheckTargetAsync(selected, token,
+            connect: (_, _) => ValueTask.FromException<Stream>(new SocketException(denial))).ConfigureAwait(false);
+        var probe = await WsCarrier.ProbeAsync(front, address, selected.TargetPort, null,
+            _ => throw new SocketException(denial), token).ConfigureAwait(false);
+
+        Assert.Equal(WsFrontOutcome.AccessDenied, probe.Outcome);
+        Assert.Equal("proxy-no-answer", check.Fault);
+        var diagnostic = Assert.IsType<TransportProxyDiagnostic>(check.Diagnostic);
+        Assert.Equal(new TransportProxyDiagnostic("connect", "access-denied"), diagnostic);
+        Assert.True(diagnostic.Valid);
+    }
+
+    [Fact]
+    public async Task CarrierReportsAccessDeniedThenClearsItOnTheNextSuccessfulUpgrade()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var certificate = Certificate(key);
+        var address = IPAddress.Loopback;
+        using var listener = new TcpListener(address, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var pin = Convert.ToHexString(SHA256.HashData(certificate.RawData));
+        var front = WsEndpoint.From(Resolved("vpn.example.net")) with { Port = port, Pin = pin };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = deadline.Token;
+        var access = Channel.CreateUnbounded<SocketError>();
+        var attempts = 0;
+        var denial = (int)SocketError.AccessDenied;
+        var named = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = UpgradeAsync(listener, certificate, named, token);
+        try
+        {
+            using var carrier = WsCarrier.Start(front, address, 51820, null, AllowOnRetry, null,
+                networkAccessChanged: code => access.Writer.TryWrite(code));
+            using var client = new UdpClient();
+            var endpoint = new IPEndPoint(address, carrier.LocalPort);
+            var packet = new byte[] { 1 };
+            await client.SendAsync(packet.AsMemory(), endpoint, token).ConfigureAwait(false);
+            var failure = await access.Reader.ReadAsync(token).ConfigureAwait(false);
+            Assert.Equal(SocketError.AccessDenied, failure);
+            await Task.Delay(TimeSpan.FromMilliseconds(1100), token).ConfigureAwait(false);
+            await client.SendAsync(packet.AsMemory(), endpoint, token).ConfigureAwait(false);
+            var success = await access.Reader.ReadAsync(token).ConfigureAwait(false);
+            Assert.Equal(SocketError.Success, success);
+        }
+        finally
+        {
+            await deadline.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await serving.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+        }
+
+        bool AllowOnRetry(Socket _)
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new SocketException(denial);
+            }
+
+            return true;
+        }
     }
 
     [Fact]

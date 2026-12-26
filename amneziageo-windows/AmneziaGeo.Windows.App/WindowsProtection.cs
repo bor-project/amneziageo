@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Net.Sockets;
 using System.Text.Json;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
 
@@ -19,11 +20,12 @@ internal sealed record ProtectionSignal(
     ProtectionIssue Issue,
     int Code,
     DateTime SinceUtc,
-    bool CheckLaunch = false)
+    bool CheckLaunch = false,
+    bool CheckNetwork = false)
 {
     internal static readonly ProtectionSignal Clear = new(ProtectedComponent.Tunnel, ProtectionIssue.None, 0, DateTime.MinValue);
 
-    internal bool Pending => Issue != ProtectionIssue.None || CheckLaunch;
+    internal bool Pending => Issue != ProtectionIssue.None || CheckLaunch || CheckNetwork;
 
     internal static ProtectionSignal? Read(string? value, DateTime attempt, ILogger logger)
     {
@@ -97,6 +99,12 @@ internal sealed class WindowsProtection
         SetSignal(ref _transport, ProtectedComponent.WebSocket, issue, code);
     }
 
+    internal void WebSocketAccessChanged(SocketError code)
+    {
+        var issue = code == SocketError.AccessDenied ? ProtectionIssue.InterferenceSuspected : ProtectionIssue.None;
+        WebSocket(issue, (int)code);
+    }
+
     private void SetSignal(
         ref ProtectionSignal source,
         ProtectedComponent component,
@@ -161,13 +169,26 @@ internal sealed class WindowsProtection
         }
 
         var component = StartingCarrier ? Carrier : ProtectedComponent.Tunnel;
-        return new ProtectionSignal(component, issue, code, started, StartingCarrier);
+        var webSocket = component == ProtectedComponent.WebSocket;
+        var checkNetwork = webSocket && error is ConnectFailureException { Reason: ConnectFailureReason.UnderlayUnreachable };
+        if (webSocket && issue == ProtectionIssue.None && !checkNetwork)
+        {
+            return null;
+        }
+
+        return new ProtectionSignal(component, issue, code, started, CheckLaunch: StartingCarrier && !webSocket,
+            CheckNetwork: checkNetwork);
     }
 
     internal static int Code(Exception error)
     {
         for (var cause = error; cause is not null; cause = cause.InnerException)
         {
+            if (cause is TransportProxyFault { Diagnostic: { Stage: "connect", Reason: "access-denied" } })
+            {
+                return (int)SocketError.AccessDenied;
+            }
+
             if (cause is Win32Exception native)
             {
                 return native.NativeErrorCode;
@@ -218,6 +239,11 @@ internal sealed class WindowsProtection
         if (signal.Issue is ProtectionIssue.GatewayOverload or ProtectionIssue.GatewayLoop)
         {
             return signal.Issue;
+        }
+
+        if (signal.CheckNetwork)
+        {
+            return ProtectionIssue.NetworkDenied;
         }
 
         return signal.CheckLaunch || signal.Component == ProtectedComponent.Gateway

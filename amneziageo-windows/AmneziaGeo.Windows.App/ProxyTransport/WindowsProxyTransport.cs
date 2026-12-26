@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
@@ -30,7 +31,8 @@ internal sealed record ProxyTransportStart(
     string Name,
     string Config,
     IStateStore Store,
-    ILogger Logger)
+    ILogger Logger,
+    Action<SocketError>? WebSocketAccessChanged = null)
 {
     internal void Note(string message, Exception? error)
     {

@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -115,13 +116,21 @@ internal static class RuntimeSnapshotPipe
     /// </summary>
     public static async Task ServeAsync(string tunnel, Func<string, CancellationToken, Task<string>> handler, ILogger logger, CancellationToken ct)
     {
+        var path = Name(tunnel);
+        var user = ReadUser() ?? throw new InvalidOperationException("The tunnel account has no user SID.");
+        var security = new PipeSecurity();
+        security.SetOwner(user);
+        var access = new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow);
+        security.AddAccessRule(access);
+
         while (!ct.IsCancellationRequested)
         {
             var server = default(NamedPipeServerStream);
             try
             {
-                server = new NamedPipeServerStream(Name(tunnel), PipeDirection.InOut, MaxInstances,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                server = NamedPipeServerStreamAcl.Create(
+                    path, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                    inBufferSize: 0, outBufferSize: 0, security);
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -138,11 +147,26 @@ internal static class RuntimeSnapshotPipe
             }
 
             // Answer off the accept loop, so the next instance is listening before this one has replied.
-            _ = Task.Run(() => AnswerAsync(server, tunnel, handler, logger, ct), CancellationToken.None);
+            _ = Task.Run(() => AnswerAsync(server, tunnel, user, handler, logger, ct), CancellationToken.None);
         }
     }
 
-    private static async Task AnswerAsync(NamedPipeServerStream server, string tunnel, Func<string, CancellationToken, Task<string>> handler, ILogger logger, CancellationToken ct)
+    private static SecurityIdentifier? ReadUser()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.User;
+    }
+
+    private static bool IsServiceOperation(string operation) =>
+        operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer;
+
+    private static async Task AnswerAsync(
+        NamedPipeServerStream server,
+        string tunnel,
+        SecurityIdentifier user,
+        Func<string, CancellationToken, Task<string>> handler,
+        ILogger logger,
+        CancellationToken ct)
     {
         try
         {
@@ -150,14 +174,13 @@ internal static class RuntimeSnapshotPipe
             {
                 using var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true);
                 var op = (await reader.ReadLineAsync(ct).ConfigureAwait(false))?.Trim() ?? string.Empty;
-                if (op is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer)
+                if (IsServiceOperation(op))
                 {
-                    using var service = WindowsIdentity.GetCurrent();
                     var allowed = false;
                     server.RunAsClient(() =>
                     {
                         using var caller = WindowsIdentity.GetCurrent(true);
-                        allowed = service.User is not null && service.User == caller?.User;
+                        allowed = user == caller?.User;
                     });
                     if (!allowed)
                     {
@@ -293,14 +316,19 @@ internal static class RuntimeSnapshotPipe
         try
         {
             var path = Name(tunnel);
-            var options = PipeOptions.Asynchronous;
-            if (operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer)
+            using var client = new NamedPipeClientStream(
+                ".", path, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
+            if (IsServiceOperation(operation))
             {
-                options |= PipeOptions.CurrentUserOnly;
+                var security = client.GetAccessControl();
+                var owner = (SecurityIdentifier?)security.GetOwner(typeof(SecurityIdentifier));
+                if (owner is null || owner != ReadUser())
+                {
+                    throw new UnauthorizedAccessException("The runtime pipe is not owned by the service account.");
+                }
             }
 
-            using var client = new NamedPipeClientStream(".", path, PipeDirection.InOut, options, TokenImpersonationLevel.Identification);
-            await client.ConnectAsync(deadline.Token).ConfigureAwait(false);
             if (expectedPid is { } pid && !ServiceStatusWatch.OwnsPipe(client.SafePipeHandle, pid))
             {
                 return null;

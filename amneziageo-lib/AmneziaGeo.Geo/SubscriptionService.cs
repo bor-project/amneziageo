@@ -407,7 +407,7 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
                 {
                     if (member.Present && seen.Add(member.ConfigName))
                     {
-                        var text = await store.GetConfigTextAsync(member.ConfigName, ct).ConfigureAwait(false);
+                        var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
                         if (text is not null)
                         {
                             targets.Add((member.ConfigName, text));

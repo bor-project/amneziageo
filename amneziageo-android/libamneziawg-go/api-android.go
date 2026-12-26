@@ -17,6 +17,9 @@ typedef int (*ag_protect_fn)(int fd);
 
 static int ag_call_protect(ag_protect_fn fn, int fd) { return fn(fd); }
 
+typedef void (*ag_live_fn)(int handle);
+static void ag_call_live(ag_live_fn fn, int handle) { fn(handle); }
+
 // Хост называет владельца потока: 1 - наш собственный процесс, 2 - приложение из правил, 0 - остальные.
 typedef int (*ag_owner_fn)(int proto, unsigned int src, unsigned short srcPort, unsigned int dst, unsigned short dstPort);
 
@@ -31,6 +34,8 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -50,15 +55,28 @@ const coresList = "/sys/devices/system/cpu/possible"
 
 // Движок, слой вердиктов под ним, привязка его сокетов и ключи его пиров.
 type tunnel struct {
-	dev   *device.Device
-	tun   *verdictTun
-	bind  *protect.Bind
-	peers []device.NoisePublicKey
+	dev      *device.Device
+	tun      *verdictTun
+	bind     *protect.Bind
+	peers    []device.NoisePublicKey
+	activity *peerActivity
+}
+
+type peerActivity struct {
+	seen atomic.Bool
+	tell atomic.Pointer[func()]
+}
+
+func (a *peerActivity) received() {
+	a.seen.Store(true)
+	if tell := a.tell.Load(); tell != nil {
+		(*tell)()
+	}
 }
 
 var (
-	tunnelHandles = make(map[int32]*tunnel)
-	nextHandle    int32
+	tunnelHandles sync.Map
+	nextHandle    atomic.Int32
 	logTagText    = C.CString(logTag)
 )
 
@@ -72,12 +90,17 @@ func warnXHttpPressure(message string) {
 	androidLog(C.ANDROID_LOG_WARN, logTagText, message)
 }
 
-func newAndroidLogger(level int) *device.Logger {
+func newAndroidLogger(level int, activity *peerActivity) *device.Logger {
 	tag := logTagText
 	logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf}
-	if level >= device.LogLevelVerbose {
+	if activity != nil || level >= device.LogLevelVerbose {
 		logger.Verbosef = func(format string, args ...any) {
-			androidLog(C.ANDROID_LOG_DEBUG, tag, fmt.Sprintf(format, args...))
+			if activity != nil && probe.HandshakeActivity(format) {
+				activity.received()
+			}
+			if level >= device.LogLevelVerbose {
+				androidLog(C.ANDROID_LOG_DEBUG, tag, fmt.Sprintf(format, args...))
+			}
 		}
 	}
 	if level >= device.LogLevelError {
@@ -111,7 +134,8 @@ func settleProcs() {
 
 //export wgTurnOn
 func wgTurnOn(settings *C.char, tunFd int32, logLevel int32, fn C.ag_protect_fn) int32 {
-	logger := newAndroidLogger(int(logLevel))
+	activity := &peerActivity{}
+	logger := newAndroidLogger(int(logLevel), activity)
 	settleProcs()
 
 	tunDevice, _, err := tun.CreateUnmonitoredTUNFromFD(int(tunFd))
@@ -145,26 +169,31 @@ func wgTurnOn(settings *C.char, tunFd int32, logLevel int32, fn C.ag_protect_fn)
 		logger.Errorf("The host did not excuse the sockets of the engine from the tunnel")
 	}
 
-	handle := nextHandle
-	nextHandle++
-	tunnelHandles[handle] = &tunnel{dev: dev, tun: verdictDevice, bind: bind, peers: renew.Peers(text)}
+	handle := nextHandle.Add(1) - 1
+	tunnelHandles.Store(handle, &tunnel{dev: dev, tun: verdictDevice, bind: bind, peers: renew.Peers(text), activity: activity})
 	logger.Verbosef("Tunnel %d started", handle)
 	return handle
 }
 
 //export wgTurnOff
 func wgTurnOff(handle int32) {
-	t, ok := tunnelHandles[handle]
-	if !ok {
-		return
+	value, ok := tunnelHandles.LoadAndDelete(handle)
+	if ok {
+		value.(*tunnel).dev.Close()
 	}
-	delete(tunnelHandles, handle)
-	t.dev.Close()
+}
+
+func readTunnel(handle int32) (*tunnel, bool) {
+	value, ok := tunnelHandles.Load(handle)
+	if !ok {
+		return nil, false
+	}
+	return value.(*tunnel), true
 }
 
 //export wgGetConfig
 func wgGetConfig(handle int32) *C.char {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return nil
 	}
@@ -179,7 +208,7 @@ func wgGetConfig(handle int32) *C.char {
 //
 //export wgRenew
 func wgRenew(handle int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -190,7 +219,7 @@ func wgRenew(handle int32) int32 {
 //
 //export wgRebind
 func wgRebind(handle int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -206,7 +235,7 @@ func wgRebind(handle int32) int32 {
 
 //export wgSetVerdicts
 func wgSetVerdicts(handle int32, spec *C.char) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -216,7 +245,7 @@ func wgSetVerdicts(handle int32, spec *C.char) int32 {
 
 //export wgPrepareSwap
 func wgPrepareSwap(handle int32, on int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -227,7 +256,7 @@ func wgPrepareSwap(handle int32, on int32) int32 {
 
 //export wgSwapTun
 func wgSwapTun(handle int32, tunFd int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -243,7 +272,7 @@ func wgSwapTun(handle int32, tunFd int32) int32 {
 
 //export wgSetVerdictTtl
 func wgSetVerdictTtl(handle int32, seconds int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok || seconds < 1 {
 		return -1
 	}
@@ -253,7 +282,7 @@ func wgSetVerdictTtl(handle int32, seconds int32) int32 {
 
 //export wgTunnelStats
 func wgTunnelStats(handle int32) *C.char {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return nil
 	}
@@ -279,7 +308,7 @@ func wgReturnMemory() {
 
 //export wgSetRelay
 func wgSetRelay(handle int32, port int32, split int32, fn C.ag_owner_fn) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -297,7 +326,7 @@ func wgSetRelay(handle int32, port int32, split int32, fn C.ag_owner_fn) int32 {
 
 //export wgSetTcpDirect
 func wgSetTcpDirect(handle int32, enable int32) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -307,9 +336,39 @@ func wgSetTcpDirect(handle int32, enable int32) int32 {
 	return 0
 }
 
+//export wgWatchPeerActivity
+func wgWatchPeerActivity(handle int32, fn C.ag_live_fn) int32 {
+	t, ok := readTunnel(handle)
+	if !ok {
+		return -1
+	}
+	if fn == nil {
+		t.activity.tell.Store(nil)
+		return 0
+	}
+
+	tell := func() { C.ag_call_live(fn, C.int(handle)) }
+	t.activity.tell.Store(&tell)
+	if t.activity.seen.Load() {
+		tell()
+	}
+	return 0
+}
+
+//export wgWatchLiveAddresses
+func wgWatchLiveAddresses(handle int32, fn C.ag_live_fn) int32 {
+	t, ok := readTunnel(handle)
+	if !ok || fn == nil {
+		return -1
+	}
+
+	t.tun.watchLive(func() { C.ag_call_live(fn, C.int(handle)) })
+	return 0
+}
+
 //export wgLiveAddresses
 func wgLiveAddresses(handle int32) *C.char {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return nil
 	}
@@ -318,7 +377,7 @@ func wgLiveAddresses(handle int32) *C.char {
 
 //export wgPreloadLive
 func wgPreloadLive(handle int32, text *C.char) int32 {
-	t, ok := tunnelHandles[handle]
+	t, ok := readTunnel(handle)
 	if !ok {
 		return -1
 	}
@@ -329,7 +388,7 @@ func wgPreloadLive(handle int32, text *C.char) int32 {
 //
 //export wgProbe
 func wgProbe(settings *C.char, fn C.ag_protect_fn, waitMs int32, logLevel int32) int32 {
-	logger := newAndroidLogger(int(logLevel))
+	logger := newAndroidLogger(int(logLevel), nil)
 	return int32(probe.Run(C.GoString(settings), func(dev *device.Device) {
 		bind, ok := dev.Bind().(*conn.StdNetBind)
 		if !ok {

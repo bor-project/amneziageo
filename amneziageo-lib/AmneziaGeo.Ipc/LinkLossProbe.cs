@@ -190,6 +190,20 @@ public sealed class LinkLossProbe
         }
     }
 
+    private TaskCompletionSource? _firstAnswer;
+
+    public Task WaitForFirstAnswerAsync(CancellationToken ct)
+    {
+        if (Answering)
+        {
+            return Task.CompletedTask;
+        }
+
+        var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = Interlocked.CompareExchange(ref _firstAnswer, created, null) ?? created;
+        return Answering ? Task.CompletedTask : answer.Task.WaitAsync(ct);
+    }
+
     /// <summary>
     /// Whether any target has answered. Nothing here separates a target the tunnel does not carry from one that
     /// simply never replies, and both leave the share unknown for the whole session - a state worth reading,
@@ -238,7 +252,11 @@ public sealed class LinkLossProbe
             // two paths into one share.
             if (trip >= 0)
             {
-                _chosen ??= target;
+                if (_chosen is null)
+                {
+                    Volatile.Write(ref _chosen, target);
+                    Volatile.Read(ref _firstAnswer)?.TrySetResult();
+                }
                 _answered = true;
             }
 

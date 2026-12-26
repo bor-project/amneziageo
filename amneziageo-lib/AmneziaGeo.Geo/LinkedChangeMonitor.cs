@@ -24,7 +24,8 @@ public sealed class LinkedChangeMonitor
     public async Task RunScheduledAsync(
         Func<CancellationToken, CancellationToken, Task<DateTimeOffset?>> watch,
         Action<Exception> report,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool reconcileWhenIdle = true)
     {
         try
         {
@@ -32,7 +33,7 @@ public sealed class LinkedChangeMonitor
             {
                 var change = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 Volatile.Write(ref _changed, change);
-                var due = DateTimeOffset.UtcNow + AfterFailure;
+                var due = default(DateTimeOffset?);
                 try
                 {
                     using var interrupt = new CancellationTokenSource();
@@ -43,7 +44,11 @@ public sealed class LinkedChangeMonitor
                     }
 
                     var planned = await round.ConfigureAwait(false);
-                    due = planned ?? DateTimeOffset.UtcNow + ReconcileInterval;
+                    due = planned;
+                    if (due is null && reconcileWhenIdle)
+                    {
+                        due = DateTimeOffset.UtcNow + ReconcileInterval;
+                    }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
@@ -51,7 +56,13 @@ public sealed class LinkedChangeMonitor
                     due = DateTimeOffset.UtcNow + AfterFailure;
                 }
 
-                var remaining = due - DateTimeOffset.UtcNow;
+                if (due is null)
+                {
+                    await change.Task.WaitAsync(ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                var remaining = due.Value - DateTimeOffset.UtcNow;
                 if (remaining > TimeSpan.Zero && !change.Task.IsCompleted)
                 {
                     using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);

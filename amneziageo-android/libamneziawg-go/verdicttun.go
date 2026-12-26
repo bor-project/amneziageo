@@ -31,17 +31,8 @@ const defaultVerdictTtl = 300 * time.Second
 // сессию.
 const hotEntries = 2048
 
-// Шаг уборки записей.
-const (
-	minSweepInterval = 5 * time.Second
-	maxSweepInterval = 60 * time.Second
-)
-
 // Таймаут ожидания подменяемого tun.
-const (
-	swapWait = 5 * time.Second
-	swapStep = 20 * time.Millisecond
-)
+const swapWait = 5 * time.Second
 
 type verdict uint8
 
@@ -205,15 +196,16 @@ type touch struct {
 
 // Что реально используется; запись живёт, пока по ней идёт трафик.
 type liveSet struct {
-	mu    sync.RWMutex
-	items map[uint32]*touch
-	ttl   atomic.Int64
-	max   int
-	swept atomic.Int64
+	mu      sync.RWMutex
+	items   map[uint32]*touch
+	ttl     atomic.Int64
+	max     int
+	changes chan struct{}
+	direct  atomic.Uint64
 }
 
 func newLiveSet(ttl time.Duration, max int) *liveSet {
-	l := &liveSet{items: make(map[uint32]*touch), max: max}
+	l := &liveSet{items: make(map[uint32]*touch), max: max, changes: make(chan struct{}, 1)}
 	l.ttl.Store(int64(ttl))
 	return l
 }
@@ -221,24 +213,29 @@ func newLiveSet(ttl time.Duration, max int) *liveSet {
 // Меняет окно простоя на живом туннеле.
 func (l *liveSet) setTtl(ttl time.Duration) {
 	l.ttl.Store(int64(ttl))
+	l.direct.Add(1)
+	l.signal()
 }
 
-// Текущее окно простоя.
-func (l *liveSet) window() time.Duration {
-	return time.Duration(l.ttl.Load())
+func (l *liveSet) signal() {
+	select {
+	case l.changes <- struct{}{}:
+	default:
+	}
 }
 
 // Отметка идёт по каждому пакету, поэтому запись обновляется не чаще раза в секунду.
 func (l *liveSet) note(addr uint32, v verdict, nanos int64) {
 	l.mu.RLock()
 	item, ok := l.items[addr]
-	l.mu.RUnlock()
 	if ok {
 		if nanos-item.last.Load() >= int64(time.Second) {
 			item.last.Store(nanos)
 		}
+		l.mu.RUnlock()
 		return
 	}
+	l.mu.RUnlock()
 
 	l.mu.Lock()
 	if item, ok = l.items[addr]; !ok {
@@ -248,31 +245,64 @@ func (l *liveSet) note(addr uint32, v verdict, nanos int64) {
 		item = &touch{v: v}
 		item.last.Store(nanos)
 		l.items[addr] = item
-	}
-	l.mu.Unlock()
-}
-
-// Уборка записей по расписанию.
-func (l *liveSet) sweep(nanos int64) {
-	l.mu.Lock()
-	l.sweepLocked(nanos)
-	l.mu.Unlock()
-}
-
-func (l *liveSet) sweepLocked(nanos int64) {
-	l.swept.Store(nanos)
-	if len(l.items) <= hotEntries {
-		return
-	}
-
-	deadline := nanos - l.ttl.Load()
-	floor := l.hotFloorLocked()
-	for addr, item := range l.items {
-		last := item.last.Load()
-		if last < deadline && last < floor {
-			delete(l.items, addr)
+		if v == verdictDirect {
+			l.direct.Add(1)
+		}
+		if v == verdictDirect || len(l.items) == hotEntries+1 {
+			l.signal()
 		}
 	}
+	l.mu.Unlock()
+}
+
+// Возвращает срок следующей очистки.
+func (l *liveSet) sweep(nanos int64) int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sweepLocked(nanos)
+}
+
+func (l *liveSet) sweepLocked(nanos int64) int64 {
+	if len(l.items) <= hotEntries {
+		return 0
+	}
+
+	ttl := l.ttl.Load()
+	floor := l.hotFloorLocked()
+	var next int64
+	for addr, item := range l.items {
+		last := item.last.Load()
+		if last >= floor {
+			continue
+		}
+
+		due := last + ttl
+		if due <= nanos {
+			delete(l.items, addr)
+			if item.v == verdictDirect {
+				l.direct.Add(1)
+				l.signal()
+			}
+		} else if next == 0 || due < next {
+			next = due
+		}
+	}
+	return next
+}
+
+func (l *liveSet) updateTable(table *verdictTable) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for addr, item := range l.items {
+		v, listed := table.lookup(addr)
+		if !listed || v != item.v {
+			delete(l.items, addr)
+			if item.v == verdictDirect {
+				l.direct.Add(1)
+			}
+		}
+	}
+	l.signal()
 }
 
 // Касание, ниже которого запись выходит из числа самых свежих.
@@ -296,6 +326,10 @@ func (l *liveSet) take(addr uint32, v verdict, last int64) bool {
 	item := &touch{v: v}
 	item.last.Store(last)
 	l.items[addr] = item
+	if v == verdictDirect {
+		l.direct.Add(1)
+	}
+	l.signal()
 	return true
 }
 
@@ -308,11 +342,8 @@ func (l *liveSet) size() int {
 
 // Строки «адрес роль возраст-в-секундах» для стороны хоста.
 func (l *liveSet) snapshot(nanos int64) string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if nanos-l.swept.Load() > l.ttl.Load() {
-		l.sweepLocked(nanos)
-	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	var out strings.Builder
 	for addr, item := range l.items {
 		out.WriteString(formatIPv4(addr))
@@ -331,7 +362,8 @@ type verdictTun struct {
 	events  chan tun.Event
 	passing sync.Mutex
 	ended   bool
-	pending atomic.Bool
+	swapMu  sync.Mutex
+	swapped chan struct{}
 
 	mu    sync.RWMutex
 	table *verdictTable
@@ -347,8 +379,9 @@ type verdictTun struct {
 	owners  owners.Cache
 	heads   datagram.Heads
 
-	stop chan struct{}
-	once sync.Once
+	stop       chan struct{}
+	once       sync.Once
+	liveNotice atomic.Pointer[func()]
 
 	blocked atomic.Uint64
 	passed  atomic.Uint64
@@ -374,39 +407,70 @@ func (d *verdictTun) device() tun.Device {
 
 // Объявляет подмену tun.
 func (d *verdictTun) prepareSwap(on bool) {
-	d.pending.Store(on)
+	d.swapMu.Lock()
+	defer d.swapMu.Unlock()
+	if on {
+		if d.swapped == nil {
+			d.swapped = make(chan struct{})
+		}
+	} else {
+		d.finishSwapLocked()
+	}
+}
+
+func (d *verdictTun) finishSwapLocked() {
+	if d.swapped != nil {
+		close(d.swapped)
+		d.swapped = nil
+	}
 }
 
 // Ставит под движок новый системный tun и закрывает прежний.
 func (d *verdictTun) swap(next tun.Device) {
+	d.swapMu.Lock()
 	previous := d.device()
 	if previous == next {
-		d.pending.Store(false)
+		d.finishSwapLocked()
+		d.swapMu.Unlock()
 		return
 	}
 
 	d.inner.Store(&next)
-	d.pending.Store(false)
+	d.finishSwapLocked()
+	d.swapMu.Unlock()
 	go d.relayEvents(next)
 	previous.Close()
 }
 
 // Ждёт обещанный tun.
 func (d *verdictTun) awaitSwap(previous tun.Device) bool {
-	for waited := time.Duration(0); waited < swapWait; waited += swapStep {
-		if d.device() != previous {
-			return true
-		}
-
-		if !d.pending.Load() {
-			return false
-		}
-
-		time.Sleep(swapStep)
+	d.swapMu.Lock()
+	if d.device() != previous {
+		d.swapMu.Unlock()
+		return true
 	}
 
-	d.pending.Store(false)
-	return false
+	swapped := d.swapped
+	d.swapMu.Unlock()
+	if swapped == nil {
+		return false
+	}
+
+	deadline := time.NewTimer(swapWait)
+	defer deadline.Stop()
+	select {
+	case <-swapped:
+	case <-d.stop:
+		return false
+	case <-deadline.C:
+		d.swapMu.Lock()
+		if d.swapped == swapped {
+			d.finishSwapLocked()
+		}
+		d.swapMu.Unlock()
+	}
+
+	return d.device() != previous
 }
 
 // Пробрасывает события системного tun движку.
@@ -492,26 +556,42 @@ func (d *verdictTun) preload(text string) int {
 	return taken
 }
 
-// Отпускает простаивающие записи по расписанию.
+// Отпускает простаивающие записи по ближайшему сроку.
 func (d *verdictTun) sweeping() {
+	var sent uint64
 	for {
-		interval := d.live.window() / 5
-		if interval < minSweepInterval {
-			interval = minSweepInterval
-		}
-		if interval > maxSweepInterval {
-			interval = maxSweepInterval
+		next := d.live.sweep(time.Now().UnixNano())
+		revision := d.live.direct.Load()
+		if notice := d.liveNotice.Load(); notice != nil && revision != sent {
+			sent = revision
+			(*notice)()
 		}
 
-		timer := time.NewTimer(interval)
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if next != 0 {
+			timer = time.NewTimer(time.Until(time.Unix(0, next)))
+			expired = timer.C
+		}
 		select {
 		case <-d.stop:
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			return
-		case <-timer.C:
-			d.live.sweep(time.Now().UnixNano())
+		case <-d.live.changes:
+		case <-expired:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
+}
+
+func (d *verdictTun) watchLive(notice func()) {
+	d.liveNotice.Store(&notice)
+	d.live.direct.Add(1)
+	d.live.signal()
 }
 
 // Кто отпускает наш сокет мимо туннеля.
@@ -701,6 +781,7 @@ func (d *verdictTun) snapshot() string {
 func (d *verdictTun) setTable(table *verdictTable) {
 	d.mu.Lock()
 	d.table = table
+	d.live.updateTable(table)
 	d.mu.Unlock()
 }
 
@@ -714,11 +795,7 @@ func (d *verdictTun) verdictFor(addr uint32) (verdict, bool) {
 func (d *verdictTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	inner := d.device()
 	n, err := inner.Read(bufs, sizes, offset)
-	for err != nil && (d.device() != inner || d.pending.Load()) {
-		if d.device() == inner && !d.awaitSwap(inner) {
-			break
-		}
-
+	for err != nil && d.awaitSwap(inner) {
 		inner = d.device()
 		n, err = inner.Read(bufs, sizes, offset)
 	}

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
 namespace AmneziaGeo.Android.Engine;
@@ -8,6 +9,8 @@ namespace AmneziaGeo.Android.Engine;
 internal static partial class AwgEngine
 {
     private const string Lib = "amneziawg-go";
+    private static readonly ConcurrentDictionary<int, Action> _liveWatchers = new();
+    private static readonly ConcurrentDictionary<int, Action> _peerWatchers = new();
 
     // Кто отпускает сокет мимо туннеля.
     private static Func<int, bool>? _protect;
@@ -48,6 +51,8 @@ internal static partial class AwgEngine
     /// </summary>
     public static void TurnOff(int handle)
     {
+        _liveWatchers.TryRemove(handle, out _);
+        _peerWatchers.TryRemove(handle, out _);
         TurnOffNative(handle);
     }
 
@@ -113,6 +118,68 @@ internal static partial class AwgEngine
     public static string? LiveAddresses(int handle)
     {
         return Take(LiveAddressesNative(handle));
+    }
+
+    public static unsafe bool WatchLiveAddresses(int handle, Action changed)
+    {
+        _liveWatchers[handle] = changed;
+        if (WatchLiveAddressesNative(handle, &LiveAddressesChanged) == 0)
+        {
+            return true;
+        }
+
+        _liveWatchers.TryRemove(handle, out _);
+        return false;
+    }
+
+    public static void StopWatchingLiveAddresses(int handle)
+    {
+        _liveWatchers.TryRemove(handle, out _);
+    }
+
+    public static unsafe bool WatchPeerActivity(int handle, Action changed)
+    {
+        _peerWatchers[handle] = changed;
+        try
+        {
+            if (WatchPeerActivityNative(handle, &PeerActivity) == 0)
+            {
+                return true;
+            }
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            global::Android.Util.Log.Warn("AwgEngine", "peer activity notifications are unavailable: " + ex);
+        }
+
+        _peerWatchers.TryRemove(handle, out _);
+        return false;
+    }
+
+    public static unsafe void StopWatchingPeerActivity(int handle)
+    {
+        if (_peerWatchers.TryRemove(handle, out _))
+        {
+            WatchPeerActivityNative(handle, null);
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void PeerActivity(int handle)
+    {
+        if (_peerWatchers.TryGetValue(handle, out var changed))
+        {
+            changed();
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static void LiveAddressesChanged(int handle)
+    {
+        if (_liveWatchers.TryGetValue(handle, out var changed))
+        {
+            changed();
+        }
     }
 
     /// <summary>
@@ -299,6 +366,12 @@ internal static partial class AwgEngine
 
     [LibraryImport(Lib, EntryPoint = "wgLiveAddresses")]
     private static partial IntPtr LiveAddressesNative(int handle);
+
+    [LibraryImport(Lib, EntryPoint = "wgWatchPeerActivity")]
+    private static unsafe partial int WatchPeerActivityNative(int handle, delegate* unmanaged<int, void> changed);
+
+    [LibraryImport(Lib, EntryPoint = "wgWatchLiveAddresses")]
+    private static unsafe partial int WatchLiveAddressesNative(int handle, delegate* unmanaged<int, void> changed);
 
     [LibraryImport(Lib, EntryPoint = "wgPreloadLive", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int PreloadLiveNative(int handle, string text);

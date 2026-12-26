@@ -9,6 +9,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(DebugCommands)' == 'true' or ('$(DebugCommands)' == '' and ('$(Configuration)' == 'Debug' or '$(ReleaseChannel)' == 'test'))">
+    <DefineConstants>$(DefineConstants);DEBUG_COMMANDS</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Geo\AmneziaGeo.Geo.csproj" />
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Ipc\AmneziaGeo.Ipc.csproj" />

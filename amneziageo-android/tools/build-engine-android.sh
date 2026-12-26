@@ -199,7 +199,7 @@ for abi in $ABIS; do
 
   missing=""
   for symbol in wgTurnOn wgTurnOff wgGetConfig wgRenew wgSetVerdicts wgPrepareSwap wgSwapTun wgSetVerdictTtl \
-    wgTunnelStats wgSetTcpDirect wgSetRelay wgLiveAddresses wgPreloadLive wgRebind wgProbe wgMemory \
+    wgTunnelStats wgSetTcpDirect wgSetRelay wgLiveAddresses wgWatchLiveAddresses wgWatchPeerActivity wgPreloadLive wgRebind wgProbe wgMemory \
     wgReturnMemory agXHttpStart agXHttpStop agXHttpIsRunning agXHttpProbe; do
     grep -qa "$symbol" "$so" || missing="$missing $symbol"
   done

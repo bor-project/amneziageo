@@ -162,7 +162,7 @@ function Get-ElfInfo($b) {
 Write-Host ''
 Write-Host '== result =='
 $exports = @('wgTurnOn', 'wgTurnOff', 'wgGetConfig', 'wgRenew', 'wgSetVerdicts', 'wgPrepareSwap',
-    'wgSwapTun', 'wgSetVerdictTtl', 'wgTunnelStats', 'wgSetTcpDirect', 'wgSetRelay', 'wgLiveAddresses',
+    'wgSwapTun', 'wgSetVerdictTtl', 'wgTunnelStats', 'wgSetTcpDirect', 'wgSetRelay', 'wgLiveAddresses', 'wgWatchLiveAddresses', 'wgWatchPeerActivity',
     'wgPreloadLive', 'wgRebind', 'wgProbe', 'wgMemory', 'wgReturnMemory', 'agXHttpStart', 'agXHttpStop', 'agXHttpIsRunning', 'agXHttpProbe')
 foreach ($a in $Abi) {
     $so = Join-Path $outRoot "$a\libamneziawg-go.so"

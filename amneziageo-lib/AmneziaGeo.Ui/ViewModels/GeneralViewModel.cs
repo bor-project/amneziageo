@@ -781,8 +781,10 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         UpdateDownloadPercent = 0;
         UpdateDownloading = true;
         UpdateStatus = Loc.Instance.Get("MainVm_UpdateDownloading");
-        var command = new IpcCommand(IpcContract.OpDownloadUpdate, []);
-        var started = await StartUpdateTransferAsync(_offer.Version, command, cts.Token);
+        var version = _offer.Version;
+        var args = OperatingSystem.IsAndroid() ? new[] { version } : Array.Empty<string>();
+        var command = new IpcCommand(IpcContract.OpDownloadUpdate, args);
+        var started = await StartUpdateTransferAsync(version, command, cts.Token);
         _downloadCts = null;
 
         if (!started)
@@ -854,6 +856,10 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                     {
                         break;
                     }
+                }
+                else if (OperatingSystem.IsAndroid())
+                {
+                    break;
                 }
                 else
                 {
@@ -1032,7 +1038,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// Verifies the already-downloaded setup against the published hash, then launches it and quits the app.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanInstallUpdate))]
-    private async Task ApplyUpdate()
+    private async Task ApplyUpdate(CancellationToken ct)
     {
         if (!CanInstallUpdate || string.IsNullOrEmpty(_downloadedSetupPath))
         {
@@ -1047,12 +1053,26 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             _installingVersion = UpdateVersion;
             _agentPhase = "MainVm_UpdateInstalling";
             UpdateStatus = Loc.Instance.Get("MainVm_UpdateInstalling");
-            var started = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpApplyUpdate, []));
-            if (!started.Ok)
+            if (OperatingSystem.IsAndroid())
             {
-                _installingVersion = null;
-                _agentPhase = string.Empty;
-                UpdateStatus = started.Message;
+                var requestedVersion = _offer.Version;
+                var command = new IpcCommand(IpcContract.OpApplyUpdate, [requestedVersion]);
+                if (!await StartUpdateTransferAsync(requestedVersion, command, ct, installing: true))
+                {
+                    _installingVersion = null;
+                    _agentPhase = string.Empty;
+                }
+            }
+            else
+            {
+                var command = new IpcCommand(IpcContract.OpApplyUpdate, []);
+                var started = await _connection.SendCommandAsync(command);
+                if (!started.Ok)
+                {
+                    _installingVersion = null;
+                    _agentPhase = string.Empty;
+                    UpdateStatus = started.Message;
+                }
             }
 
             return;
@@ -1208,7 +1228,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     {
         if (await WaitForUpdateReadyAsync(installing: true) && CanInstallUpdate)
         {
-            await ApplyUpdate();
+            await ApplyUpdate(CancellationToken.None);
         }
     }
 

@@ -24,7 +24,7 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
     private long _busyAt = System.Environment.TickCount64;
     private bool _resting = true;
     private bool _asked;
-    private volatile bool _shown;
+    private bool _shown;
 
     /// <summary>
     /// ctor
@@ -64,10 +64,11 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
             return;
         }
 
-        var rest = new FrameRest(frames, source.Task.Result) { _shown = MainActivity.Shown };
+        var rest = new FrameRest(frames, source.Task.Result);
         listen.Invoke(compositor, [new Action(rest.Busy)]);
         MainActivity.ShownChanged += rest.Shown;
         _attached = rest;
+        rest.Shown(MainActivity.Shown);
         global::Android.Util.Log.Info(Tag, "the window rests its frames while nothing on it changes");
     }
 
@@ -86,9 +87,15 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
         lock (_gate)
         {
             _choreographer.RemoveFrameCallback(this);
+            if (!_shown)
+            {
+                _choreographer.RemoveFrameCallback(_frames);
+                return;
+            }
+
             if (!_resting)
             {
-                if (_shown && !FramePace.Rests(System.Environment.TickCount64, _busyAt))
+                if (!FramePace.Rests(System.Environment.TickCount64, _busyAt))
                 {
                     _choreographer.PostFrameCallback(this);
                     return;
@@ -96,11 +103,7 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
 
                 _resting = true;
                 _choreographer.RemoveFrameCallback(_frames);
-                if (_shown)
-                {
-                    _choreographer.PostFrameCallbackDelayed(this, FramePace.BeatMs);
-                }
-
+                _choreographer.PostFrameCallbackDelayed(this, FramePace.BeatMs);
                 return;
             }
 
@@ -109,14 +112,10 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
                 _asked = false;
                 _resting = false;
             }
-            else if (_shown)
+            else
             {
                 beat = true;
                 _choreographer.PostFrameCallbackDelayed(this, FramePace.BeatMs);
-            }
-            else
-            {
-                return;
             }
 
             _choreographer.RemoveFrameCallback(_frames);
@@ -156,10 +155,19 @@ internal sealed class FrameRest : Java.Lang.Object, Choreographer.IFrameCallback
     // Follows the window onto the screen and off it.
     private void Shown(bool shown)
     {
-        _shown = shown;
-        if (shown)
+        lock (_gate)
         {
-            Busy();
+            _shown = shown;
+            if (!shown)
+            {
+                _asked = false;
+                _resting = true;
+                _choreographer.RemoveFrameCallback(this);
+                _choreographer.RemoveFrameCallback(_frames);
+                return;
+            }
         }
+
+        Busy();
     }
 }

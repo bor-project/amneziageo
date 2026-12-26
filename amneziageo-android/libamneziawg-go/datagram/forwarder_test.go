@@ -43,10 +43,10 @@ type answer struct {
 }
 
 // Пересыльщик со своим tun.
-func forwarder(t *testing.T, mtu int, idle, every time.Duration, control Control) (*Forwarder, *sink) {
+func forwarder(t *testing.T, mtu int, idle time.Duration, control Control) (*Forwarder, *sink) {
 	t.Helper()
 	tun := &sink{packets: make(chan []byte, 64)}
-	f := start(tun, mtu, control, idle, every)
+	f := start(tun, mtu, control, idle)
 	t.Cleanup(f.Close)
 	return f, tun
 }
@@ -54,7 +54,7 @@ func forwarder(t *testing.T, mtu int, idle, every time.Duration, control Control
 // Пересыльщик с обычными сроками и без отметки сокетов.
 func plain(t *testing.T) (*Forwarder, *sink) {
 	t.Helper()
-	return forwarder(t, 1420, Idle, sweepEvery, nil)
+	return forwarder(t, 1420, Idle, nil)
 }
 
 // Сокет на петле, который играет чужую сторону.
@@ -268,7 +268,7 @@ func TestAnotherPortOfTheAppLeavesFromAnotherSocket(t *testing.T) {
 }
 
 func TestASocketTheAppStillSendsFromIsKept(t *testing.T) {
-	f, _ := forwarder(t, 1420, 300*time.Millisecond, 50*time.Millisecond, nil)
+	f, _ := forwarder(t, 1420, 300*time.Millisecond, nil)
 	far := peer(t)
 	f.Send(outgoing(40000, at(far), "start"))
 	_, first := heard(t, far)
@@ -283,7 +283,7 @@ func TestASocketTheAppStillSendsFromIsKept(t *testing.T) {
 }
 
 func TestASocketThatStillHearsAnswersIsKept(t *testing.T) {
-	f, tun := forwarder(t, 1420, 300*time.Millisecond, 50*time.Millisecond, nil)
+	f, tun := forwarder(t, 1420, 300*time.Millisecond, nil)
 	far := peer(t)
 	f.Send(outgoing(40000, at(far), "start"))
 	_, first := heard(t, far)
@@ -303,7 +303,7 @@ func TestASocketThatStillHearsAnswersIsKept(t *testing.T) {
 }
 
 func TestASocketLeftSilentIsClosed(t *testing.T) {
-	f, _ := forwarder(t, 1420, 200*time.Millisecond, 50*time.Millisecond, nil)
+	f, _ := forwarder(t, 1420, 200*time.Millisecond, nil)
 	far := peer(t)
 	f.Send(outgoing(40000, at(far), "once"))
 	_, first := heard(t, far)
@@ -329,7 +329,7 @@ func TestEverySocketIsMarkedOnceBeforeItSends(t *testing.T) {
 		}
 		return conn.Control(func(uintptr) { marked.Add(1) })
 	}
-	f, _ := forwarder(t, 1420, Idle, sweepEvery, control)
+	f, _ := forwarder(t, 1420, Idle, control)
 	first, second := peer(t), peer(t)
 
 	f.Send(outgoing(40000, at(first), "one"))
@@ -353,7 +353,7 @@ func TestEverySocketIsMarkedOnceBeforeItSends(t *testing.T) {
 
 func TestASocketThatCouldNotBeMarkedSendsNothing(t *testing.T) {
 	control := func(string, string, syscall.RawConn) error { return syscall.EPERM }
-	f, _ := forwarder(t, 1420, Idle, sweepEvery, control)
+	f, _ := forwarder(t, 1420, Idle, control)
 	far := peer(t)
 
 	if !f.Send(outgoing(40000, at(far), "one")) {
@@ -370,7 +370,7 @@ func TestASocketThatCouldNotBeMarkedSendsNothing(t *testing.T) {
 }
 
 func TestAnAnswerLongerThanTheTunComesBackInPieces(t *testing.T) {
-	f, tun := forwarder(t, 576, Idle, sweepEvery, nil)
+	f, tun := forwarder(t, 576, Idle, nil)
 	far := peer(t)
 	f.Send(outgoing(40000, at(far), "ask"))
 	_, seen := heard(t, far)
@@ -413,7 +413,7 @@ func TestTheLongestAnswerComesBackWhole(t *testing.T) {
 }
 
 func TestEachLongAnswerHasANumberOfItsOwn(t *testing.T) {
-	f, tun := forwarder(t, 576, Idle, sweepEvery, nil)
+	f, tun := forwarder(t, 576, Idle, nil)
 	far := peer(t)
 	f.Send(outgoing(40000, at(far), "ask"))
 	_, seen := heard(t, far)

@@ -93,26 +93,19 @@ internal sealed partial class XHttpEngine : IDisposable
                 Pending.Add(handle);
             }
 
-            _ = ReapAsync(handle);
+            _ = Task.Run(() => Reap(handle));
         }
     }
 
-    private static async Task ReapAsync(int handle)
+    private static void Reap(int handle)
     {
-        for (var attempt = 0; attempt < 60; attempt++)
+        if (StopNative(handle, 10_000) == 0)
         {
-            if (StopNative(handle, 100) == 0)
+            lock (Gate)
             {
-                lock (Gate)
-                {
-                    Pending.Remove(handle);
-                    Active.Remove(handle);
-                }
-
-                return;
+                Pending.Remove(handle);
+                Active.Remove(handle);
             }
-
-            await Task.Delay(100).ConfigureAwait(false);
         }
     }
 

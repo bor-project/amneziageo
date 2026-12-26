@@ -9,6 +9,8 @@ public sealed class GeoRecheck(TimeSpan pause, int tries)
     private DateTimeOffset _at = DateTimeOffset.MaxValue;
     private int _left;
 
+    public DateTimeOffset? NextAt => _at == DateTimeOffset.MaxValue ? null : _at;
+
     /// <summary>
     /// Returns the sources to ask again at the moment given; empty while none is due.
     /// </summary>

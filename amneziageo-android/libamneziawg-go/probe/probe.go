@@ -27,8 +27,8 @@ const (
 // Размер пакета пустого tun.
 const idleMtu = 1280
 
-// Шаг опроса рукопожатия.
-const pollStep = 100 * time.Millisecond
+// Пауза между уведомлением об ответе и проверкой состояния пира.
+const confirmDelay = 50 * time.Millisecond
 
 // Пустой tun: из него ничего не приходит, записанное в него пропадает.
 type idleTun struct {
@@ -87,6 +87,11 @@ func Split(settings string) (own string, peers string) {
 	return device.String(), rest.String()
 }
 
+// HandshakeActivity распознаёт уведомление движка об ответе пира.
+func HandshakeActivity(format string) bool {
+	return format == "%v - Received handshake response" || format == "%v - Receiving keepalive packet"
+}
+
 // Run поднимает движок на пустом tun и ждёт рукопожатия пира; opened зовётся до того, как пир назван.
 func Run(settings string, opened func(*device.Device), wait time.Duration, logger *device.Logger) int {
 	own, peers := Split(settings)
@@ -94,7 +99,19 @@ func Run(settings string, opened func(*device.Device), wait time.Duration, logge
 		return Failed
 	}
 
-	dev := device.NewDevice(newIdleTun(), conn.NewDefaultBind(), logger)
+	activity := make(chan struct{}, 1)
+	watched := *logger
+	watched.Verbosef = func(format string, args ...any) {
+		if HandshakeActivity(format) {
+			select {
+			case activity <- struct{}{}:
+			default:
+			}
+		}
+
+		logger.Verbosef(format, args...)
+	}
+	dev := device.NewDevice(newIdleTun(), conn.NewDefaultBind(), &watched)
 	defer dev.Close()
 
 	if err := dev.IpcSet(own); err != nil {
@@ -113,16 +130,34 @@ func Run(settings string, opened func(*device.Device), wait time.Duration, logge
 		return Failed
 	}
 
-	deadline := time.Now().Add(wait)
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
 	for {
 		if shaken(dev) {
 			return Answered
 		}
-		if !time.Now().Before(deadline) {
-			return Silent
+
+		select {
+		case <-deadline.C:
+			return verdict(dev)
+		case <-activity:
 		}
-		time.Sleep(pollStep)
+
+		confirm := time.NewTimer(confirmDelay)
+		select {
+		case <-deadline.C:
+			confirm.Stop()
+			return verdict(dev)
+		case <-confirm.C:
+		}
 	}
+}
+
+func verdict(dev *device.Device) int {
+	if shaken(dev) {
+		return Answered
+	}
+	return Silent
 }
 
 // Ответил ли пир рукопожатием.

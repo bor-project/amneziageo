@@ -179,7 +179,7 @@ func TestAPieceWithoutItsHeadOpensNoSocket(t *testing.T) {
 }
 
 func TestADatagramMissingAPieceIsDroppedWhole(t *testing.T) {
-	f, _ := forwarder(t, 1420, Idle, 20*time.Millisecond, nil)
+	f, _ := forwarder(t, 1420, Idle, nil)
 	f.pieces.mu.Lock()
 	f.pieces.wait = 60 * time.Millisecond
 	f.pieces.mu.Unlock()

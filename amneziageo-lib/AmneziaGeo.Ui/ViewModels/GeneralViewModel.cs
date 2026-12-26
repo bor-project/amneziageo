@@ -32,6 +32,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private event Action? UpdateStateChanged;
     private bool _hasUpdateSnapshot;
     private long? _updateCheckCompleted;
+    private long _updateConnectionRevision;
     private string? _bannerUpdateVersion;
     private string? _downloadedSetupPath;
     private string? _downloadedVersion;
@@ -54,7 +55,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private string _agentPhase = string.Empty;
     private string? _installingVersion;
 
-    // Windows: set while this window verifies and starts the setup.
+    // Tracks an installation request from this window.
     private bool _applying;
     private bool _manualChecking;
     private bool _agentChecking;
@@ -346,11 +347,11 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// </summary>
     public bool ShowDownloadButton => !UpdateDownloading && !UpdateDownloaded && !UpdateInstalling;
 
-    public bool CanCheckUpdate => HasUpdateUrl && !UpdateChecking && !_agentUpdateBusy && !UpdateDownloading && !UpdateInstalling;
+    public bool CanCheckUpdate => HasUpdateUrl && !_applying && !UpdateChecking && !_agentUpdateBusy && !UpdateDownloading && !UpdateInstalling;
 
-    public bool CanDownloadUpdate => !UpdateChecking && !_agentUpdateBusy && !UpdateInstalling && !UpdateDownloading && !UpdateDownloaded;
+    public bool CanDownloadUpdate => !_applying && !UpdateChecking && !_agentUpdateBusy && !UpdateInstalling && !UpdateDownloading && !UpdateDownloaded;
 
-    public bool CanInstallUpdate => UpdateDownloaded && !UpdateChecking && !_agentUpdateBusy && !UpdateInstalling;
+    public bool CanInstallUpdate => UpdateDownloaded && !_applying && !UpdateChecking && !_agentUpdateBusy && !UpdateInstalling;
 
     public string CheckUpdateText => Loc.Instance.Get(UpdateChecking
         ? "MainVm_UpdateChecking"
@@ -393,12 +394,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         UpdateUrl = snapshot.UpdateUrl;
         _agentChecking = snapshot.UpdateChecking;
         _agentUpdateBusy = snapshot.UpdateDownloading || snapshot.UpdateInstalling;
-        OnPropertyChanged(nameof(CanCheckUpdate));
-        OnPropertyChanged(nameof(CanDownloadUpdate));
-        OnPropertyChanged(nameof(CanInstallUpdate));
-        CheckUpdateCommand.NotifyCanExecuteChanged();
-        DownloadUpdateCommand.NotifyCanExecuteChanged();
-        ApplyUpdateCommand.NotifyCanExecuteChanged();
+        NotifyUpdateActionsChanged();
         UpdateChecking = _manualChecking || _agentChecking;
 
         CheckUpdatesOnOpen();
@@ -450,6 +446,16 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         _hasUpdateSnapshot = true;
         _updateCheckCompleted = snapshot.UpdateCheckCompleted;
         UpdateStateChanged?.Invoke();
+    }
+
+    private void NotifyUpdateActionsChanged()
+    {
+        OnPropertyChanged(nameof(CanCheckUpdate));
+        OnPropertyChanged(nameof(CanDownloadUpdate));
+        OnPropertyChanged(nameof(CanInstallUpdate));
+        CheckUpdateCommand.NotifyCanExecuteChanged();
+        DownloadUpdateCommand.NotifyCanExecuteChanged();
+        ApplyUpdateCommand.NotifyCanExecuteChanged();
     }
 
     // Offers the banner once per version: the mark is kept in the preferences, so a restart brings it back no more.
@@ -612,6 +618,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
     internal void ResetUpdateConnection()
     {
+        _updateConnectionRevision++;
         _hasUpdateSnapshot = false;
         _updateCheckCompleted = null;
         UpdateUrl = string.Empty;
@@ -805,16 +812,20 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     {
         const string busy = "Agent_UpdateOperationRunning";
         var waiting = Stopwatch.StartNew();
+        var linuxInstall = installing && OperatingSystem.IsLinux();
+        var requestedOffer = linuxInstall ? _offer : null;
 
         bool StillCurrent()
         {
             return _offer.Downloadable && _offer.Version == version
-                && (!installing || UpdateDownloaded && _downloadedVersion == version);
+                && (!installing || UpdateDownloaded && _downloadedVersion == version)
+                && (requestedOffer is null || requestedOffer == _offer);
         }
 
-        bool WaitSettled(long completed)
+        bool WaitSettled(long completed, long connectionRevision)
         {
-            return _hasUpdateSnapshot && (!StillCurrent() || _updateCheckCompleted > completed);
+            return _hasUpdateSnapshot && (!StillCurrent() || _updateCheckCompleted > completed
+                || linuxInstall && _updateConnectionRevision != connectionRevision);
         }
         try
         {
@@ -826,6 +837,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                     return false;
                 }
 
+                var connectionRevision = _updateConnectionRevision;
                 var ack = await _connection.SendCommandRawAsync(command);
                 if (ack.Ok)
                 {
@@ -852,12 +864,12 @@ internal sealed partial class GeneralViewModel : ViewModelBase
                         break;
                     }
 
-                    if (!await WaitForUpdateStateAsync(() => WaitSettled(completed), remaining, ct))
+                    if (!await WaitForUpdateStateAsync(() => WaitSettled(completed, connectionRevision), remaining, ct))
                     {
                         break;
                     }
                 }
-                else if (OperatingSystem.IsAndroid())
+                else if (linuxInstall || OperatingSystem.IsAndroid())
                 {
                     break;
                 }
@@ -1050,29 +1062,25 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         UpdateCheckFailed = false;
         if (_agentUpdates)
         {
-            _installingVersion = UpdateVersion;
+            var requestedVersion = _offer.Version;
+            var command = new IpcCommand(IpcContract.OpApplyUpdate, [requestedVersion]);
+            _applying = true;
+            _installingVersion = requestedVersion;
             _agentPhase = "MainVm_UpdateInstalling";
             UpdateStatus = Loc.Instance.Get("MainVm_UpdateInstalling");
-            if (OperatingSystem.IsAndroid())
+            NotifyUpdateActionsChanged();
+            try
             {
-                var requestedVersion = _offer.Version;
-                var command = new IpcCommand(IpcContract.OpApplyUpdate, [requestedVersion]);
                 if (!await StartUpdateTransferAsync(requestedVersion, command, ct, installing: true))
                 {
                     _installingVersion = null;
                     _agentPhase = string.Empty;
                 }
             }
-            else
+            finally
             {
-                var command = new IpcCommand(IpcContract.OpApplyUpdate, []);
-                var started = await _connection.SendCommandAsync(command);
-                if (!started.Ok)
-                {
-                    _installingVersion = null;
-                    _agentPhase = string.Empty;
-                    UpdateStatus = started.Message;
-                }
+                _applying = false;
+                NotifyUpdateActionsChanged();
             }
 
             return;
@@ -1226,7 +1234,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     /// </summary>
     public async Task RunApplyDownloadedAsync()
     {
-        if (await WaitForUpdateReadyAsync(installing: true) && CanInstallUpdate)
+        if (!_applying && await WaitForUpdateReadyAsync(installing: true) && CanInstallUpdate)
         {
             await ApplyUpdate(CancellationToken.None);
         }

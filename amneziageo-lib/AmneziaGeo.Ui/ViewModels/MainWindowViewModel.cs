@@ -1158,6 +1158,11 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        if (OperatingSystem.IsLinux())
+        {
+            General.ResetUpdateConnection();
+        }
+
         Home.Reset();
         Probe.Reset();
         Config.Reset();

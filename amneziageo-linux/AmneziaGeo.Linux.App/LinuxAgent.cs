@@ -1536,7 +1536,10 @@ internal sealed class LinuxAgent : IDisposable
                 return _updater.Cancel();
 
             case IpcContract.OpApplyUpdate:
-                return await _updater.InstallAsync(ct).ConfigureAwait(false);
+            {
+                var expectedVersion = args.Count > 0 ? args[0] : null;
+                return await _updater.InstallAsync(expectedVersion, ct).ConfigureAwait(false);
+            }
 
             // The agent owns the download here, so a client report changes nothing.
             case IpcContract.OpReportUpdateDownload:

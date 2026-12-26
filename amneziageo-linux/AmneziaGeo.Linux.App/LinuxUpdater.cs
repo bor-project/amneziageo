@@ -433,13 +433,18 @@ internal sealed class LinuxUpdater : IDisposable
     /// <summary>
     /// Verifies the downloaded packages and lets apt install them from a transient unit.
     /// </summary>
-    public async Task<IpcAck> InstallAsync(CancellationToken ct)
+    public async Task<IpcAck> InstallAsync(string? expectedVersion, CancellationToken ct)
     {
         lock (_gate)
         {
             if (_checking || Downloading)
             {
                 return Busy();
+            }
+
+            if (expectedVersion is not null && (!OfferIsCurrent || Version != expectedVersion))
+            {
+                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOfferChanged"));
             }
 
             if (Installing || _applying)

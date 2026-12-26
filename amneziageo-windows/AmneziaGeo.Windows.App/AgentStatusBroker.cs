@@ -3283,7 +3283,9 @@ internal partial class AgentStatusBroker(
     }
 
     private GeoProgressPublisher CreateGeoProgressPublisher() =>
-        new GeoProgressPublisher(() => BroadcastIfChangedAsync(CancellationToken.None, includeTray: false), logger);
+        new GeoProgressPublisher(
+            () => BroadcastIfChangedAsync(CancellationToken.None, includeTray: false),
+            ex => logger.LogWarning(ex, "the rule database download status could not be sent"));
 
     private sealed class SourceProgress : IProgress<GeoDownload>
     {

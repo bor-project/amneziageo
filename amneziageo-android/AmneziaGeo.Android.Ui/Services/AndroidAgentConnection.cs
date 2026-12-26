@@ -85,6 +85,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private string? _signalRebuilding;
     private readonly GeoConfigurator _geo;
     private readonly GeoFileUpdater _geoUpdater;
+    private readonly GeoProgressPublisher _geoProgress;
     private readonly AndroidGeoFileStore _geoFiles;
     private readonly GeoUpdateChecker _geoChecker;
     private readonly AndroidAgentLog _log;
@@ -119,11 +120,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private IReadOnlyDictionary<string, SubscriptionMember> _members = new Dictionary<string, SubscriptionMember>(StringComparer.Ordinal);
 
     // Subscriptions whose server holds another revision than the one read last.
-    private IReadOnlySet<string> _stale = new HashSet<string>(StringComparer.Ordinal);
+    private IReadOnlyDictionary<string, string> _stale = new Dictionary<string, string>(StringComparer.Ordinal);
     private IReadOnlyList<GeoSource> _geoSources = [];
     private IReadOnlyList<GeoFileMetadata> _geoFileMeta = [];
-    private readonly HashSet<string> _updatingSources = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string?> _sourceErrors = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _updatingSources = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _sourceErrors = new(StringComparer.Ordinal);
 
     // Per-source download volume while a base is being fetched.
     private readonly ConcurrentDictionary<string, GeoDownload> _sourceProgress = new(StringComparer.Ordinal);
@@ -262,6 +263,15 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         _geo = new GeoConfigurator(_store, geoFiles);
         _log = new AndroidAgentLog(System.IO.Path.Combine(dir, "log.db"));
         _log.Context = NetworkContext;
+        _geoProgress = new GeoProgressPublisher(() =>
+        {
+            if (!_disposed)
+            {
+                PushSnapshot();
+            }
+
+            return Task.CompletedTask;
+        }, ex => _log.Warn("geo", "the rule database download status could not be sent", ex));
         _updater = new AndroidUpdater(_httpClient, _log, PushSnapshot, AppVersion, UpdateServers, Save);
         _offers = new ServerOffers(
             _store,
@@ -358,6 +368,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         SyncTunnelState();
         _ticks.PostDelayed(WatchTick, HeadPace.WatchMs(MainActivity.Shown));
         _ = EnsureInitAsync().ContinueWith(_ => PushSnapshot(), TaskScheduler.Default);
+        _ = _geoProgress.RunAsync(_geoChecks.Token);
         _ = CheckGeoUpdatesAsync(_geoChecks.Token);
         WatchSubscriptions(MainActivity.Shown);
     }
@@ -2130,6 +2141,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             : -1;
         var reading = bound ? _link : LinkReading.Empty;
         var member = _members.GetValueOrDefault(name);
+        var staleRevision = member is null ? null : _stale.GetValueOrDefault(member.Subscription);
         var shown = bound ? _linkNow : LinkNow.Unknown;
         var offer = _offered.GetValueOrDefault(name);
         var dns = _dns.GetValueOrDefault(name);
@@ -2161,7 +2173,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             RttMs: shown.RttMs,
             Subscription: member?.Subscription ?? string.Empty,
             SubscriptionGone: member is { Present: false },
-            SubscriptionStale: member is not null && _stale.Contains(member.Subscription),
+            SubscriptionStale: staleRevision is not null,
+            SubscriptionOfferedRevision: staleRevision,
             ConfigMtu: WgConfigEditor.GetMtu(config),
             MtuMode: transport?.MtuMode ?? MtuMode.Auto,
             ResolvedMtu: MtuPlan.ResolveForLearnedLink(transport, config),
@@ -2203,7 +2216,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     {
         await PreloadAsync().ConfigureAwait(false);
         await _log.InitializeAsync().ConfigureAwait(false);
-        _ = Task.Run(PruneLogsAsync);
+        var ct = _geoChecks.Token;
+        _ = Task.Run(() => _log.RunRetentionAsync(ct), ct);
         _log.Info("agent", "android agent started");
         _ = Task.Run(() => CrashLog.ReportPastExits(_log));
         await _store.InitializeAsync().ConfigureAwait(false);
@@ -2218,28 +2232,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         await RefreshTransportsAsync().ConfigureAwait(false);
         await RefreshRoutingSummariesAsync().ConfigureAwait(false);
         await RefreshGeoSourcesAsync().ConfigureAwait(false);
-    }
-
-    // Cuts the logs to their caps at start and on a schedule after it.
-    private async Task PruneLogsAsync()
-    {
-        while (!_disposed)
-        {
-            try
-            {
-                var pruned = await _log.PruneAsync().ConfigureAwait(false);
-                if (pruned.Total > 0)
-                {
-                    _log.Debug("agent", $"dropped the oldest {pruned.Agent} log entries, {pruned.Dns} resolver entries and {pruned.Routes} routing entries past the retention limit");
-                }
-            }
-            catch (Exception ex)
-            {
-                _log.Warn("agent", "old log entries could not be removed: " + ex);
-            }
-
-            await Task.Delay(LogRetention.Interval).ConfigureAwait(false);
-        }
     }
 
     // Rebuilds the stored lists when the app started covering a rule token differently than the run that wrote them.
@@ -2275,7 +2267,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             var updated = meta is null
                 ? null
                 : meta.UpdatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-            var updating = _updatingSources.Contains(source.Name);
+            var updating = _updatingSources.ContainsKey(source.Name);
             var error = !updating && _sourceErrors.TryGetValue(source.Name, out var e) ? e : null;
             var volume = _sourceProgress.GetValueOrDefault(source.Name);
             list.Add(new SourceEntry(source.Name, source.Kind, source.Url, updated, meta?.CategoryCount ?? 0, updating,
@@ -2305,6 +2297,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var name = NextSourceName(kind, position);
         var source = new GeoSource(name, kind, url, position);
         await _store.SaveGeoSourceAsync(source).ConfigureAwait(false);
+        await RefreshGeoSourcesAsync().ConfigureAwait(false);
         await UpdateOneSourceAsync(source).ConfigureAwait(false);
         await AfterSourcesChangedAsync().ConfigureAwait(false);
         return _sourceErrors.TryGetValue(name, out var err) && err is not null ? new IpcAck(false, err) : Ok();
@@ -2333,7 +2326,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         await EnsureInitAsync().ConfigureAwait(false);
         await _store.RemoveGeoSourceAsync(args[0]).ConfigureAwait(false);
-        _sourceErrors.Remove(args[0]);
+        _sourceErrors.TryRemove(args[0], out _);
         await AfterSourcesChangedAsync().ConfigureAwait(false);
         return Ok();
     }
@@ -2376,8 +2369,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Fail();
         }
 
-        _updatingSources.Add(source.Name);
-        PushSnapshot();
         await UpdateOneSourceAsync(source).ConfigureAwait(false);
         await AfterSourcesChangedAsync().ConfigureAwait(false);
         return Ok();
@@ -2393,7 +2384,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     {
         foreach (var source in targets)
         {
-            _updatingSources.Add(source.Name);
+            _updatingSources.TryAdd(source.Name, 0);
         }
 
         PushSnapshot();
@@ -2406,47 +2397,63 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         return Ok();
     }
 
-    // Downloads one geo base, recording any failure against its name and clearing the in-flight flag.
     private async Task UpdateOneSourceAsync(GeoSource source)
     {
+        var ct = _geoChecks.Token;
+        if (_updatingSources.TryAdd(source.Name, 0))
+        {
+            await _geoProgress.PublishAsync(ct).ConfigureAwait(false);
+        }
+
         try
         {
-            await _geoUpdater.UpdateAsync(source, new SourceProgress(_sourceProgress, source.Name)).ConfigureAwait(false);
-            _sourceErrors.Remove(source.Name);
+            var progress = new SourceProgress(_sourceProgress, source.Name, _geoProgress);
+            await _geoUpdater.UpdateAsync(source, progress, ct).ConfigureAwait(false);
+            _sourceErrors.TryRemove(source.Name, out _);
+        }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
             _sourceErrors[source.Name] = ex.Message;
+            _log.Warn("geo", "the rule database could not be updated", ex);
         }
         finally
         {
-            _updatingSources.Remove(source.Name);
             _sourceProgress.TryRemove(source.Name, out _);
+            _updatingSources.TryRemove(source.Name, out _);
+            await _geoProgress.PublishAsync(ct).ConfigureAwait(false);
         }
     }
 
-    // Пушит снимок, пока идут загрузки: иначе объём в списке источников стоит на месте.
-    private async Task ProgressPumpAsync(CancellationToken ct)
+    private sealed class SourceProgress : IProgress<GeoDownload>
     {
-        while (!ct.IsCancellationRequested)
+        private readonly ConcurrentDictionary<string, GeoDownload> _map;
+        private readonly string _name;
+        private readonly GeoProgressPublisher _publisher;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public SourceProgress(
+            ConcurrentDictionary<string, GeoDownload> map,
+            string name,
+            GeoProgressPublisher publisher)
         {
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(700), ct).ConfigureAwait(false);
-            }
-            catch (System.OperationCanceledException)
-            {
-                return;
-            }
-
-            PushSnapshot();
+            _map = map;
+            _name = name;
+            _publisher = publisher;
         }
-    }
 
-    // Складывает ход загрузки одного источника.
-    private sealed class SourceProgress(ConcurrentDictionary<string, GeoDownload> map, string name) : IProgress<GeoDownload>
-    {
-        public void Report(GeoDownload value) => map[name] = value;
+        public void Report(GeoDownload value)
+        {
+            if (!_map.TryGetValue(_name, out var previous) || value != previous)
+            {
+                _map[_name] = value;
+                _publisher.Notify();
+            }
+        }
     }
 
     // Есть ли база на диске.
@@ -2552,7 +2559,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         _log.Info("geo", $"a newer file stands for {stale.Count} rule database(s), downloading");
         foreach (var source in stale)
         {
-            _updatingSources.Add(source.Name);
+            _updatingSources.TryAdd(source.Name, 0);
         }
 
         PushSnapshot();
@@ -2724,24 +2731,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         foreach (var source in missing)
         {
-            _updatingSources.Add(source.Name);
+            _updatingSources.TryAdd(source.Name, 0);
         }
 
         PushSnapshot();
-        var pump = new CancellationTokenSource();
-        var ticker = ProgressPumpAsync(pump.Token);
-        try
+        foreach (var source in missing)
         {
-            foreach (var source in missing)
-            {
-                await UpdateOneSourceAsync(source).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            pump.Cancel();
-            await ticker.ConfigureAwait(false);
-            pump.Dispose();
+            await UpdateOneSourceAsync(source).ConfigureAwait(false);
         }
 
         await AfterSourcesChangedAsync().ConfigureAwait(false);
@@ -4008,7 +4004,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
         _configurationUpdates = updates;
         _members = members;
-        _stale = await SubscriptionBinding.StaleAsync(_store, CancellationToken.None).ConfigureAwait(false);
+        var subscriptions = await _store.ListSubscriptionsAsync().ConfigureAwait(false);
+        _stale = subscriptions.Where(item => item.Stale)
+            .ToDictionary(item => item.Name, item => item.Offered, StringComparer.Ordinal);
     }
 
     // Stores the selected configuration's routing list.

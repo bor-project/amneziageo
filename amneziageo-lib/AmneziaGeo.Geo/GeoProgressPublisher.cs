@@ -1,27 +1,26 @@
 using System.Diagnostics;
 using System.Threading.Channels;
-using Microsoft.Extensions.Logging;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Geo;
 
 /// <summary>
 /// Publishes download progress when it changes.
 /// </summary>
-internal sealed class GeoProgressPublisher
+public sealed class GeoProgressPublisher
 {
     private static readonly TimeSpan _interval = TimeSpan.FromMilliseconds(700);
 
     private readonly Channel<byte> _changes = Channel.CreateBounded<byte>(1);
     private readonly Func<Task> _publish;
-    private readonly ILogger _logger;
+    private readonly Action<Exception> _onError;
 
     /// <summary>
     /// ctor
     /// </summary>
-    public GeoProgressPublisher(Func<Task> publish, ILogger logger)
+    public GeoProgressPublisher(Func<Task> publish, Action<Exception> onError)
     {
         _publish = publish;
-        _logger = logger;
+        _onError = onError;
     }
 
     public void Notify()
@@ -59,8 +58,14 @@ internal sealed class GeoProgressPublisher
             return;
         }
 
-        await Task.Delay(_interval, ct).ConfigureAwait(false);
-        await TryPublishAsync().ConfigureAwait(false);
+        try
+        {
+            await Task.Delay(_interval, ct).ConfigureAwait(false);
+            await TryPublishAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
     }
 
     private async Task<bool> TryPublishAsync()
@@ -72,7 +77,7 @@ internal sealed class GeoProgressPublisher
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "the rule database download status could not be sent");
+            _onError(ex);
             return false;
         }
     }

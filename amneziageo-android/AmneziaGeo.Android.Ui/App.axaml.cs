@@ -150,8 +150,10 @@ public sealed partial class App : Avalonia.Application
         Loc.Instance.ApplyStartupCulture(prefs.Language);
         var viewModel = new MainWindowViewModel(connection, prefs);
         MainActivity.ShownChanged += viewModel.WindowShown;
+        MainActivity.ShownChanged += viewModel.Config.SetSubscriptionReadsEnabled;
         MainActivity.Resumed += viewModel.General.Background.Reload;
         viewModel.WindowShown(MainActivity.Shown);
+        viewModel.Config.SetSubscriptionReadsEnabled(MainActivity.Shown);
         Stage("view models", clock);
 
         var mainView = new SharedMainView

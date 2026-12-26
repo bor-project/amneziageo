@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Threading.Channels;
 
 using AmneziaGeo.Dal;
 
@@ -16,6 +17,7 @@ internal sealed class AndroidAgentLog : IDisposable
 
     private readonly SqliteLogStore _store;
     private readonly RecentLog _recent = new();
+    private readonly Channel<byte> _retention = Channel.CreateBounded<byte>(1);
     private volatile int _captureFloor = 5;
     private volatile bool _routeLog;
 
@@ -24,7 +26,8 @@ internal sealed class AndroidAgentLog : IDisposable
     /// </summary>
     public AndroidAgentLog(string databasePath)
     {
-        _store = new SqliteLogStore(databasePath);
+        var batch = new LogRetentionBatch(() => _retention.Writer.TryWrite(0));
+        _store = new SqliteLogStore(databasePath, appended: batch.OnAppended);
         Current = this;
     }
 
@@ -77,7 +80,10 @@ internal sealed class AndroidAgentLog : IDisposable
     /// <summary>
     /// Logs a warning row.
     /// </summary>
-    public void Warn(string source, string message) => Agent(4, source, message);
+    public void Warn(string source, string message, Exception? error = null)
+    {
+        Agent(4, source, error is null ? message : $"{message}{Environment.NewLine}{error}");
+    }
 
     /// <summary>
     /// Logs an error row, with the exception when one is given.
@@ -162,9 +168,33 @@ internal sealed class AndroidAgentLog : IDisposable
     public Task<string> RenderAllAsync(string table, CancellationToken ct = default) => _store.RenderAsync(table, Render, ct);
 
     /// <summary>
-    /// Drops the oldest rows of every log table past its cap.
+    /// Maintains journal retention.
     /// </summary>
-    public Task<LogPruned> PruneAsync(CancellationToken ct = default) => LogRetention.PruneAsync(_store, LogRetention.MaxRows, ct);
+    public Task RunRetentionAsync(CancellationToken ct) =>
+        LogRetention.RunAsync(_retention.Reader, PruneAsync, TimeProvider.System, ct);
+
+    private async Task<bool> PruneAsync(CancellationToken ct)
+    {
+        try
+        {
+            var pruned = await LogRetention.PruneAsync(_store, LogRetention.MaxRows, ct).ConfigureAwait(false);
+            if (pruned.Total > 0)
+            {
+                Debug("agent", $"dropped the oldest {pruned.Agent} log entries, {pruned.Dns} resolver entries and {pruned.Routes} routing entries past the retention limit");
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Warn("agent", "old log entries could not be removed", ex);
+            return false;
+        }
+    }
 
     /// <summary>
     /// Renders one row: "yyyy-MM-dd HH:mm:ss.fff [LVL] source message"; routes carry no level or source.

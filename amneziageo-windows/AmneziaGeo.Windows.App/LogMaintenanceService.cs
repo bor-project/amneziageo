@@ -10,8 +10,6 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class LogMaintenanceService : BackgroundService
 {
-    private static readonly TimeSpan ReconcileInterval = TimeSpan.FromMinutes(10);
-
     private readonly SqliteLogStore _store;
     private readonly LogSettings _settings;
     private readonly LogRetentionSignal _writes;
@@ -40,47 +38,11 @@ internal sealed class LogMaintenanceService : BackgroundService
     {
         var changes = Channel.CreateBounded<byte>(1);
         using var listener = SettingChangeSignal.Listen(_writes.Name, Wake, _logger);
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
-            {
-                changes.Reader.TryRead(out _);
-                var succeeded = await PruneAsync(stoppingToken).ConfigureAwait(false);
-                var interval = succeeded ? ReconcileInterval : LogRetention.Interval;
-                await WaitForNextPassAsync(changes.Reader, interval, stoppingToken).ConfigureAwait(false);
-            }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-        }
+        await LogRetention.RunAsync(changes.Reader, PruneAsync, _clock, stoppingToken).ConfigureAwait(false);
 
         void Wake()
         {
             changes.Writer.TryWrite(0);
-        }
-    }
-
-    private async Task WaitForNextPassAsync(
-        ChannelReader<byte> changes,
-        TimeSpan interval,
-        CancellationToken ct)
-    {
-        var completed = _clock.GetTimestamp();
-        using var timeout = new CancellationTokenSource(interval, _clock);
-        using var wait = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, ct);
-        try
-        {
-            await changes.WaitToReadAsync(wait.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
-        {
-            return;
-        }
-
-        var remaining = LogRetention.Interval - _clock.GetElapsedTime(completed);
-        if (remaining > TimeSpan.Zero)
-        {
-            await Task.Delay(remaining, _clock, ct).ConfigureAwait(false);
         }
     }
 

@@ -22,7 +22,7 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// In-process agent for the Android head: persists configs, projects status snapshots, and drives
 /// the tunnel through <see cref="GeoVpnService"/>.
 /// </summary>
-internal sealed class AndroidAgentConnection : IAgentConnection
+internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSource, ILogFollowSource
 {
     private readonly Dictionary<string, string> _configs = new(StringComparer.Ordinal);
     private readonly ConfigNameClaims _configNames;
@@ -219,6 +219,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
     public event Action<StatusSnapshot>? SnapshotReceived;
 
+    public event Action<LinkUpdate>? LinkSampleReceived;
+
     /// <summary>
     /// The in-process agent instance.
     /// </summary>
@@ -413,6 +415,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         MainActivity.ShownChanged -= WatchSubscriptions;
         WatchSubscriptions(false);
         WatchLinks(false);
+        VpnBridge.RequestWatch(Application.Context, string.Empty, null);
         _ticks.RemoveCallbacksAndMessages(null);
         if (_events is not null)
         {
@@ -753,6 +756,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection
 
             case IpcContract.OpLinkNow:
                 return LookAtLink();
+
+            case IpcContract.OpWatchLink:
+                return WatchLink(args);
 
             case IpcContract.OpProbeServers:
                 return await ProbeServersAsync(CancellationToken.None).ConfigureAwait(false);
@@ -1415,7 +1421,19 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         }
     }
 
-    // Asks the tunnel to keep its echoes at the watched pace and answers with what it showed last.
+    private IpcAck WatchLink(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0)
+        {
+            return Fail();
+        }
+
+        var name = MainActivity.Shown && _active && _boundTarget is { } bound
+            && args.Skip(1).Contains(bound, StringComparer.Ordinal) ? bound : null;
+        VpnBridge.RequestWatch(Application.Context, args[0], name);
+        return Ok();
+    }
+
     private IpcAck LookAtLink()
     {
         if (!_active || _boundTarget is not { Length: > 0 } name)
@@ -1423,7 +1441,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             return new IpcAck(true, string.Empty);
         }
 
-        VpnBridge.RequestWatch(Application.Context);
         return new IpcAck(true, _linkNow.ToRow(name));
     }
 
@@ -1558,9 +1575,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             return;
         }
 
-        if (VpnBridge.ReadNow(intent) is { } shown)
+        if (VpnBridge.ReadLinkSample(intent) is { } sample)
         {
-            _linkNow = shown;
+            if (_active && sample.Config == _boundTarget)
+            {
+                _linkNow = sample.Now;
+                LinkSampleReceived?.Invoke(sample);
+            }
+
             return;
         }
 
@@ -1943,7 +1965,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection
             ServerListsOf: ShownServerLists?.Config ?? string.Empty,
             ServerLists: ShownServerLists?.Lists,
             FoundApps: _appFinds,
-            TransportProxies: _transportProxies);
+            TransportProxies: _transportProxies)
+        {
+            SupportsLogFollow = true
+        };
 
         SnapshotReceived?.Invoke(Latest);
     }
@@ -5887,18 +5912,16 @@ internal sealed class AndroidAgentConnection : IAgentConnection
         var minLevelId = SqliteLogStore.IsLeveled(table) && args.Count > 3 ? AndroidAgentLog.MinId(args[3]) : null;
         var search = args.Count > 4 && args[4].Length > 0 ? args[4] : null;
 
-        var page = await _log.QueryAsync(table, beforeId, limit, minLevelId, search).ConfigureAwait(false);
-        var lines = page.Rows.Select(AndroidAgentLog.Render).ToList();
-        var firstId = page.Rows.Count > 0 ? page.Rows[^1].Id : 0L;
-        var matchCount = search is null ? 0 : await _log.CountAsync(table, minLevelId, search).ConfigureAwait(false);
+        var window = await AndroidLogFollow.ReadWindowAsync(
+            _log, table, beforeId, limit, minLevelId, search, null, CancellationToken.None).ConfigureAwait(false);
+        var json = JsonSerializer.Serialize(window, IpcJson.Options);
+        return new IpcAck(true, json);
+    }
 
-        return new IpcAck(true, JsonSerializer.Serialize(new
-        {
-            lines,
-            firstId,
-            hasOlder = page.HasOlder,
-            matchCount,
-        }));
+    public async Task<ILogFollowSession> OpenLogFollowAsync(CancellationToken ct)
+    {
+        await EnsureInitAsync().WaitAsync(ct).ConfigureAwait(false);
+        return new AndroidLogFollow(_log);
     }
 
     // Clears one log table.

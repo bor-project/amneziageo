@@ -28,6 +28,21 @@ internal static class QrCameraScannerHost
 {
     private static QrCameraScannerFactory? _factory;
 
+    internal static event Action? VisibilityChanged;
+
+    internal static bool IsShown { get; private set; } = true;
+
+    internal static void SetShown(bool shown)
+    {
+        if (IsShown == shown)
+        {
+            return;
+        }
+
+        IsShown = shown;
+        VisibilityChanged?.Invoke();
+    }
+
     /// <summary>
     /// Whether a camera scanner is available on this platform.
     /// </summary>

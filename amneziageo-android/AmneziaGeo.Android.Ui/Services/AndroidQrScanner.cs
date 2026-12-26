@@ -20,12 +20,24 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// CameraX QR scanner for Android: binds an RGBA image-analysis use case, previews frames, and decodes QR codes
 /// from them with the shared ZXing decoder (no Google Play Services, so it works on Huawei/EMUI too).
 /// </summary>
-internal sealed class AndroidQrScanner(Action<AvBitmap> onPreview, Action<string> onDecoded) : IQrCameraScanner
+internal sealed class AndroidQrScanner : IQrCameraScanner
 {
+    private readonly Action<AvBitmap> _onPreview;
+    private readonly Action<string> _onDecoded;
     private ProcessCameraProvider? _provider;
     private IExecutorService? _executor;
     private ScannerLifecycleOwner? _lifecycle;
+    private ImageAnalysis? _analysis;
     private volatile bool _disposed;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public AndroidQrScanner(Action<AvBitmap> onPreview, Action<string> onDecoded)
+    {
+        _onPreview = onPreview;
+        _onDecoded = onDecoded;
+    }
 
     /// <inheritdoc/>
     public async Task StartAsync()
@@ -46,7 +58,6 @@ internal sealed class AndroidQrScanner(Action<AvBitmap> onPreview, Action<string
         var provider = await GetProviderAsync(activity);
         if (_disposed)
         {
-            provider.UnbindAll();
             return;
         }
 
@@ -57,28 +68,14 @@ internal sealed class AndroidQrScanner(Action<AvBitmap> onPreview, Action<string
         builder.SetBackpressureStrategy(ImageAnalysis.StrategyKeepOnlyLatest);
         builder.SetOutputImageFormat(ImageAnalysis.OutputImageFormatRgba8888);
         var analysis = builder.Build()!;
-        analysis.SetAnalyzer(_executor, new FrameAnalyzer(onPreview, onDecoded));
+        _analysis = analysis;
+        var analyzer = new FrameAnalyzer(_onPreview, _onDecoded, () => _disposed);
+        analysis.SetAnalyzer(_executor, analyzer);
 
         var lifecycle = new ScannerLifecycleOwner();
         _lifecycle = lifecycle;
-
-        // BindToLifecycle and the lifecycle registry must be driven on the main thread.
-        var tcs = new TaskCompletionSource<bool>();
-        activity.RunOnUiThread(() =>
-        {
-            try
-            {
-                lifecycle.Start();
-                provider.UnbindAll();
-                provider.BindToLifecycle(lifecycle, CameraSelector.DefaultBackCamera!, analysis);
-                tcs.TrySetResult(true);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
-        await tcs.Task;
+        lifecycle.Start();
+        provider.BindToLifecycle(lifecycle, CameraSelector.DefaultBackCamera!, analysis);
     }
 
     private static Task<ProcessCameraProvider> GetProviderAsync(Context context)
@@ -100,43 +97,47 @@ internal sealed class AndroidQrScanner(Action<AvBitmap> onPreview, Action<string
     }
 
     /// <inheritdoc/>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         _disposed = true;
-        var provider = _provider;
-        var lifecycle = _lifecycle;
-        var executor = _executor;
-        _provider = null;
-        _lifecycle = null;
-        _executor = null;
-
-        var activity = MainActivity.Current;
-        if (provider is not null && activity is not null)
+        try
         {
-            var tcs = new TaskCompletionSource<bool>();
-            activity.RunOnUiThread(() =>
+            if (_analysis is { } analysis)
             {
-                try
-                {
-                    provider.UnbindAll();
-                    lifecycle?.Destroy();
-                }
-                catch (Exception)
-                {
-                }
-
-                tcs.TrySetResult(true);
-            });
-            await tcs.Task;
+                analysis.ClearAnalyzer();
+                _provider?.Unbind(analysis);
+            }
+        }
+        finally
+        {
+            _lifecycle?.Destroy();
+            _executor?.Shutdown();
+            _analysis = null;
+            _provider = null;
+            _lifecycle = null;
+            _executor = null;
         }
 
-        executor?.Shutdown();
+        return ValueTask.CompletedTask;
     }
 
     // Converts each RGBA analysis frame to an Avalonia bitmap for preview and decodes a QR from it.
-    private sealed class FrameAnalyzer(Action<AvBitmap> onPreview, Action<string> onDecoded) : JavaObject, ImageAnalysis.IAnalyzer
+    private sealed class FrameAnalyzer : JavaObject, ImageAnalysis.IAnalyzer
     {
+        private readonly Action<AvBitmap> _onPreview;
+        private readonly Action<string> _onDecoded;
+        private readonly Func<bool> _stopped;
         private string? _last;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public FrameAnalyzer(Action<AvBitmap> onPreview, Action<string> onDecoded, Func<bool> stopped)
+        {
+            _onPreview = onPreview;
+            _onDecoded = onDecoded;
+            _stopped = stopped;
+        }
 
         public void Analyze(IImageProxy? image)
         {
@@ -147,23 +148,28 @@ internal sealed class AndroidQrScanner(Action<AvBitmap> onPreview, Action<string
 
             try
             {
+                if (_stopped())
+                {
+                    return;
+                }
+
                 var bitmap = ToBitmap(image);
                 if (bitmap is null)
                 {
                     return;
                 }
 
-                onPreview(bitmap);
                 var text = QrCodec.Decode(bitmap);
-                if (text is not null && text != _last)
+                _onPreview(bitmap);
+                if (!_stopped() && text is not null && text != _last)
                 {
                     _last = text;
-                    onDecoded(text);
+                    _onDecoded(text);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // A bad frame must not stop capture.
+                System.Diagnostics.Trace.TraceError("{0}", ex);
             }
             finally
             {

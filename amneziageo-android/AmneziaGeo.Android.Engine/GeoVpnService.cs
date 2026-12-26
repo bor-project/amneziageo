@@ -265,6 +265,7 @@ public sealed class GeoVpnService : VpnService
     private VpnBridge.Listener? _cards;
     private VpnBridge.Listener? _switches;
     private VpnBridge.Listener? _watches;
+    private IDisposable? _linkObservation;
     private VpnBridge.Listener? _notices;
     private VpnBridge.Listener? _transportUpdates;
     private VpnBridge.Listener? _sessionRenames;
@@ -399,7 +400,7 @@ public sealed class GeoVpnService : VpnService
         VpnBridge.Listen(this, _cards, VpnBridge.ActionCards);
         _switches = new VpnBridge.Listener { Handler = _ => RunSwitch() };
         VpnBridge.Listen(this, _switches, VpnBridge.ActionSwitch);
-        _watches = new VpnBridge.Listener { Handler = _ => Watch() };
+        _watches = new VpnBridge.Listener { Handler = Watch };
         VpnBridge.Listen(this, _watches, VpnBridge.ActionWatch);
         _notices = new VpnBridge.Listener { Handler = TakeNotice };
         VpnBridge.Listen(this, _notices, VpnBridge.ActionNotice);
@@ -3487,16 +3488,27 @@ public sealed class GeoVpnService : VpnService
         return 0;
     }
 
-    // Keeps the echoes of the tunnel at the watched pace and tells the head what the link shows right now.
-    private void Watch()
+    private void Watch(Intent intent)
     {
-        if (_loss is not { } loss)
+        var watch = intent.GetStringExtra(VpnBridge.ExtraLinkWatch);
+        var name = intent.GetStringExtra(VpnBridge.ExtraLinkConfig);
+        var request = DialState().Request;
+        lock (_releaseGate)
         {
-            return;
-        }
+            var previous = _linkObservation;
+            _linkObservation = null;
+            if (watch is { Length: > 0 } && name is { Length: > 0 }
+                && request?.Name == name && _loss is { } loss)
+            {
+                _linkObservation = loss.Observe(reading =>
+                {
+                    var sample = new LinkUpdate(watch, name, reading);
+                    VpnBridge.PublishLinkSample(this, sample);
+                });
+            }
 
-        loss.Watch();
-        VpnBridge.PublishNow(this, loss.Now);
+            previous?.Dispose();
+        }
     }
 
     // Tells the head when the peer last answered, what the link carries, and how often the session is
@@ -4847,6 +4859,8 @@ public sealed class GeoVpnService : VpnService
             _keepalive?.Cancel();
             _keepalive?.Dispose();
             _keepalive = null;
+            _linkObservation?.Dispose();
+            _linkObservation = null;
             _loss = null;
             _relay?.Dispose();
             _relay = null;

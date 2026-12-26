@@ -8,7 +8,7 @@ namespace AmneziaGeo.Windows.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource, ILinkSampleSource, ILogChangeSource
+internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource, ILinkSampleSource, ILogChangeSource, ILogFollowSource
 {
     // Real UI presence; the agent keeps the tunnel up only while a UI is attached.
     private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
@@ -115,7 +115,8 @@ internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource,
         }
     }
 
-    public Task<LogFollowClient> OpenLogFollowAsync(CancellationToken ct) => LogFollowClient.ConnectAsync(ct);
+    public async Task<ILogFollowSession> OpenLogFollowAsync(CancellationToken ct) =>
+        await LogFollowClient.ConnectAsync(ct).ConfigureAwait(false);
 
     // Hands a client log row to the agent.
     private async Task<bool> SendLogAsync(ClientLogRow row)

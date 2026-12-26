@@ -41,9 +41,17 @@ public sealed record LogWindow
 }
 
 /// <summary>
+/// Waits for a change to the journal window.
+/// </summary>
+public interface ILogFollowSession : IDisposable
+{
+    Task<LogWindow> WaitAsync(LogFollowQuery query, CancellationToken ct);
+}
+
+/// <summary>
 /// Waits for journal rows on a separate pipe.
 /// </summary>
-public sealed class LogFollowClient : IDisposable
+public sealed class LogFollowClient : ILogFollowSession
 {
     private readonly NamedPipeClientStream _pipe;
     private readonly StreamReader _reader;

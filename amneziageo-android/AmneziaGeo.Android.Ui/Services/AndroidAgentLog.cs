@@ -146,12 +146,6 @@ internal sealed class AndroidAgentLog : IDisposable
     }
 
     /// <summary>
-    /// Reads a window of one log table newest-first.
-    /// </summary>
-    public Task<LogPage> QueryAsync(string table, long? beforeId, int limit, int? minLevelId, string? search, CancellationToken ct = default) =>
-        _store.QueryAsync(table, beforeId, limit, minLevelId, search, ct);
-
-    /// <summary>
     /// Counts rows matching the level/search filter.
     /// </summary>
     public Task<int> CountAsync(string table, int? minLevelId, string? search, CancellationToken ct = default) =>

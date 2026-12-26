@@ -36,6 +36,7 @@ internal sealed partial class ScanView : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        QrCameraScannerHost.VisibilityChanged += Sync;
         _window = TopLevel.GetTopLevel(this) as Window;
         _visibilityPath = [this, .. this.GetVisualAncestors()];
         foreach (var visual in _visibilityPath)
@@ -61,6 +62,7 @@ internal sealed partial class ScanView : UserControl
             visual.PropertyChanged -= OnVisibilityChanged;
         }
 
+        QrCameraScannerHost.VisibilityChanged -= Sync;
         _visibilityPath = [];
         _window = null;
 
@@ -77,7 +79,8 @@ internal sealed partial class ScanView : UserControl
     }
 
     private ScanViewModel? VisibleScanModel =>
-        _visibilityPath.Length != 0
+        QrCameraScannerHost.IsShown
+            && _visibilityPath.Length != 0
             && _window?.WindowState != WindowState.Minimized
             && Array.TrueForAll(_visibilityPath, static visual => visual.IsVisible)
             ? DataContext as ScanViewModel
@@ -156,6 +159,10 @@ internal sealed partial class ScanView : UserControl
         if (IsCurrent(model, session))
         {
             model.Preview = bitmap;
+        }
+        else
+        {
+            bitmap.Dispose();
         }
     }
 

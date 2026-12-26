@@ -52,6 +52,7 @@ internal partial class LogsViewModel : ViewModelBase
     private bool _queuedFollowOnly;
     private readonly DispatcherTimer _pollTimer;
     private readonly ILogChangeSource? _changeSource;
+    private readonly ILogFollowSource? _followSource;
     private string? _watchedTable;
     private bool _watchBusy;
     private bool _watchUnavailable;
@@ -59,7 +60,7 @@ internal partial class LogsViewModel : ViewModelBase
     private bool _supportsLogFollow;
     private CancellationTokenSource? _logWait;
 
-    private bool CanWaitForLog => CanFollow && IsStoredLog && _supportsLogFollow && _changeSource is not null;
+    private bool CanWaitForLog => CanFollow && IsStoredLog && _supportsLogFollow && _followSource is not null;
 
     private bool CanFollow => IsActive && !_resting && LogFollow && !IsFrozen;
 
@@ -89,9 +90,14 @@ internal partial class LogsViewModel : ViewModelBase
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += (_, _) => OnPollTick();
         _changeSource = connection as ILogChangeSource;
+        _followSource = connection as ILogFollowSource;
         if (_changeSource is not null)
         {
             _changeSource.LogChanged += OnLogChanged;
+        }
+
+        if (_changeSource is not null || _followSource is not null)
+        {
             _connection.Connected += () => Dispatcher.UIThread.Post(ResetWatch);
         }
     }
@@ -1056,7 +1062,7 @@ internal partial class LogsViewModel : ViewModelBase
         {
             StopLogWait();
         }
-        else if (_logWait is null && !_loadBusy && !_reloadQueued && _changeSource is { } source)
+        else if (_logWait is null && !_loadBusy && !_reloadQueued && _followSource is { } source)
         {
             var wait = new CancellationTokenSource();
             _logWait = wait;
@@ -1076,7 +1082,7 @@ internal partial class LogsViewModel : ViewModelBase
         wait?.Cancel();
     }
 
-    private async Task FollowLogAsync(ILogChangeSource source, CancellationTokenSource wait)
+    private async Task FollowLogAsync(ILogFollowSource source, CancellationTokenSource wait)
     {
         var ct = wait.Token;
         var retry = new StatusPipeRetryDelay();

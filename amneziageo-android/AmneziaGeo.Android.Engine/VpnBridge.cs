@@ -211,6 +211,9 @@ public static class VpnBridge
     /// </summary>
     public const string ActionWatch = "org.amneziageo.android.VPN_WATCH";
 
+    internal const string ExtraLinkWatch = "linkWatch";
+    internal const string ExtraLinkConfig = "linkConfig";
+
     /// <summary>
     /// Broadcast that hands a running tunnel the words of its notification.
     /// </summary>
@@ -329,11 +332,26 @@ public static class VpnBridge
     /// <summary>
     /// Reports to the head what the link shows right now.
     /// </summary>
-    public static void PublishNow(Context context, LinkNow now)
+    public static void PublishLinkSample(Context context, LinkUpdate sample)
     {
         var intent = Broadcast(context, ActionEvent);
-        PutNow(intent, now);
+        intent.PutExtra(ExtraLinkWatch, sample.Watch);
+        intent.PutExtra(ExtraLinkConfig, sample.Config);
+        PutNow(intent, sample.Now);
         context.SendBroadcast(intent);
+    }
+
+    /// <summary>
+    /// Reads the sample for a card subscription.
+    /// </summary>
+    public static LinkUpdate? ReadLinkSample(Intent intent)
+    {
+        var watch = intent.GetStringExtra(ExtraLinkWatch);
+        var config = intent.GetStringExtra(ExtraLinkConfig);
+        var reading = ReadNow(intent);
+        return watch is not null && config is not null && reading is { } now
+            ? new LinkUpdate(watch, config, now)
+            : null;
     }
 
     /// <summary>
@@ -1762,9 +1780,15 @@ public static class VpnBridge
     public static void RequestCards(Context context) => context.SendBroadcast(Broadcast(context, ActionCards));
 
     /// <summary>
-    /// Asks a running tunnel to keep its echoes at the watched pace and to say what the link shows.
+    /// Subscribes to readings for a visible card.
     /// </summary>
-    public static void RequestWatch(Context context) => context.SendBroadcast(Broadcast(context, ActionWatch));
+    public static void RequestWatch(Context context, string watch, string? config)
+    {
+        var intent = Broadcast(context, ActionWatch);
+        intent.PutExtra(ExtraLinkWatch, watch);
+        intent.PutExtra(ExtraLinkConfig, config);
+        context.SendBroadcast(intent);
+    }
 
     /// <summary>
     /// Asks the service to read its transport refresh.

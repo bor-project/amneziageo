@@ -72,6 +72,11 @@ public sealed class SqliteLogStore : IDisposable
     private readonly Action<string>? _changed;
     private readonly Action<string, int>? _appended;
 
+    /// <summary>
+    /// Reports committed changes to a journal table.
+    /// </summary>
+    public event Action<string>? Changed;
+
     private readonly ConnectionGate _gate = new();
 
     // Set while the store cannot be written to, cleared when it can again.
@@ -544,7 +549,7 @@ public sealed class SqliteLogStore : IDisposable
             }
         }
 
-        _changed?.Invoke(name);
+        NotifyChanged(name);
     }
 
     /// <summary>
@@ -576,7 +581,7 @@ public sealed class SqliteLogStore : IDisposable
                 var removed = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 if (removed > 0)
                 {
-                    _changed?.Invoke(name);
+                    NotifyChanged(name);
                     await ReleaseFreePagesAsync(connection, ct).ConfigureAwait(false);
                 }
 
@@ -862,7 +867,7 @@ public sealed class SqliteLogStore : IDisposable
 
     private void NotifyWritten(IReadOnlyList<Pending> batch)
     {
-        if (_changed is null && _appended is null)
+        if (_changed is null && _appended is null && Changed is null)
         {
             return;
         }
@@ -875,9 +880,15 @@ public sealed class SqliteLogStore : IDisposable
 
         foreach (var (table, count) in writes)
         {
-            _changed?.Invoke(table);
+            NotifyChanged(table);
             _appended?.Invoke(table, count);
         }
+    }
+
+    private void NotifyChanged(string table)
+    {
+        _changed?.Invoke(table);
+        Changed?.Invoke(table);
     }
 
     // Records that the store cannot be written to, where it is still readable once the log itself is not.

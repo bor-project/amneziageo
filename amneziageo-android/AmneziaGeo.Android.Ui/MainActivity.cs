@@ -77,6 +77,11 @@ public sealed class MainActivity : AvaloniaMainActivity
             return Task.FromResult(true);
         }
 
+        if (_cameraPermission is { } pending)
+        {
+            return pending.Task;
+        }
+
         var tcs = new TaskCompletionSource<bool>();
         _cameraPermission = tcs;
         RunOnUiThread(() => ActivityCompat.RequestPermissions(this, [global::Android.Manifest.Permission.Camera], CameraRequestCode));

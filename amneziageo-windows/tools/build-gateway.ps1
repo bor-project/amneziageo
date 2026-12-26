@@ -53,7 +53,7 @@ try {
         }
 
         $output = Join-Path $module "bin\$target\AmneziaGeo.Gateway.dll"
-        & $go build -mod=readonly -tags with_gvisor -buildmode c-shared -trimpath -ldflags '-s -w' -o $output bridge.go
+        & $go build -overlay overlay.json -mod=readonly -tags with_gvisor -buildmode c-shared -trimpath -ldflags '-s -w' -o $output bridge.go
         if ($LASTEXITCODE -ne 0) {
             throw "Gateway build failed for $target."
         }

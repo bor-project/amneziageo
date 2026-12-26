@@ -8,7 +8,6 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Threading.Channels;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Ipc;
@@ -17,30 +16,19 @@ namespace AmneziaGeo.Ipc;
 [SupportedOSPlatform("windows")]
 internal sealed class HttpProxySession : IProxyTransportSession
 {
-    private const int MaxDatagram = 2048;
     private const int MaxGetUpload = 4096;
     private const int MaxPostUpload = 32768;
     private const int MaxUploadWindow = 4;
-    private const int QueuePackets = 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RecoveryBudget = TimeSpan.FromSeconds(45);
 
-    private readonly Socket _udp;
+    private readonly DatagramLoopback _udp;
     private readonly HttpGetConnection _connection;
     private readonly DatagramProxyStart _start;
     private readonly string _session = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _disposeGate = new();
-    private readonly Channel<byte[]> _upload = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueuePackets)
-    {
-        SingleReader = true,
-        SingleWriter = true,
-    });
-    private IPEndPoint? _peer;
     private Task? _disposing;
-    private long _drops;
-    private long _dropBytes;
-    private long _lastPressure;
     private ulong _serverDrops;
     private long _lastServerPressure;
     private int _limit = MaxGetUpload;
@@ -54,24 +42,19 @@ internal sealed class HttpProxySession : IProxyTransportSession
         _start = start;
         var proxy = start.Proxy.Record.Proxy;
         _connection = new HttpGetConnection(proxy, (endpoint, ct) => DatagramProxyTransport.ConnectAsync(start.Address, endpoint.Port, ct));
-        _udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         try
         {
-            _udp.ReceiveBufferSize = 2 * 1024 * 1024;
-            var endpoint = new IPEndPoint(IPAddress.Loopback, 0);
-            _udp.Bind(endpoint);
-            LocalPort = ((IPEndPoint)_udp.LocalEndPoint!).Port;
+            _udp = new DatagramLoopback();
         }
         catch
         {
-            _udp.Dispose();
             _connection.Dispose();
             _stop.Dispose();
             throw;
         }
     }
 
-    public int LocalPort { get; }
+    public int LocalPort => _udp.LocalPort;
     public Task<ProxyTransportExit>? Exit { get; private set; }
 
     internal static async Task<IProxyTransportSession> StartAsync(DatagramProxyStart start, CancellationToken ct)
@@ -103,7 +86,8 @@ internal sealed class HttpProxySession : IProxyTransportSession
     private async Task<ProxyTransportExit> RunAsync()
     {
         var ct = _stop.Token;
-        var tasks = new[] { ReceiveAsync(ct), UploadAsync(ct), DownloadAsync(ct) };
+        var batchMicroseconds = _connection.Post ? 1600 : 1450;
+        var tasks = new[] { _udp.ReceiveAsync(_limit, batchMicroseconds, _start, "HTTP", ct), UploadAsync(ct), DownloadAsync(ct) };
         try
         {
             var ended = await Task.WhenAny(tasks).ConfigureAwait(false);
@@ -136,34 +120,6 @@ internal sealed class HttpProxySession : IProxyTransportSession
         }
     }
 
-    private async Task ReceiveAsync(CancellationToken ct)
-    {
-        var buffer = new byte[65536];
-        var any = new IPEndPoint(IPAddress.Any, 0);
-        while (true)
-        {
-            var received = await _udp.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, any, ct).ConfigureAwait(false);
-            if (received.ReceivedBytes is < 1 or > MaxDatagram)
-            {
-                throw new TransportProxyFault("proxy-datagram-limit");
-            }
-
-            Volatile.Write(ref _peer, (IPEndPoint)received.RemoteEndPoint);
-            var packet = buffer.AsSpan(0, received.ReceivedBytes).ToArray();
-            if (!_upload.Writer.TryWrite(packet))
-            {
-                _drops++;
-                _dropBytes += packet.Length;
-                var now = Stopwatch.GetTimestamp();
-                if (now - _lastPressure >= Stopwatch.Frequency * 10)
-                {
-                    _lastPressure = now;
-                    _start.Warn($"HTTP proxy send queue dropped {_drops} UDP packets ({_dropBytes} bytes), capacity {QueuePackets} packets", null);
-                }
-            }
-        }
-    }
-
     private async Task DownloadAsync(CancellationToken ct)
     {
         var ack = 0UL;
@@ -182,17 +138,12 @@ internal sealed class HttpProxySession : IProxyTransportSession
                 continue;
             }
 
-            var peer = Volatile.Read(ref _peer);
-            if (peer is null || Sequence(reply) != ack + 1)
+            if (Sequence(reply) != ack + 1)
             {
                 throw ProtocolFault();
             }
 
-            var packets = Frames(reply.Body);
-            foreach (var packet in packets)
-            {
-                await _udp.SendToAsync(packet, SocketFlags.None, peer, ct).ConfigureAwait(false);
-            }
+            DeliverFrames(reply.Body);
 
             ack++;
         }
@@ -225,8 +176,9 @@ internal sealed class HttpProxySession : IProxyTransportSession
         using var active = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var progress = new UploadProgress();
         var pending = new List<Task>(_window);
-        var reader = _upload.Reader;
-        var carried = default(byte[]);
+        var merged = new byte[_limit];
+        var carry = default(byte[]);
+        var carryOffset = 0;
         var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
@@ -240,9 +192,9 @@ internal sealed class HttpProxySession : IProxyTransportSession
                     pending.Remove(first);
                 }
 
-                var packet = carried ?? await reader.ReadAsync(active.Token).ConfigureAwait(false);
-                var (payload, next) = Batch(packet, reader);
-                carried = next;
+                var frames = carry ?? await _udp.ReadAsync(active.Token).ConfigureAwait(false);
+                var offset = carryOffset;
+                var payload = MergeQueued(frames, offset, merged, out carry, out carryOffset);
                 progress.Assign(sequence);
                 var worker = UploadOneAsync(sequence, payload);
                 pending.Add(worker);
@@ -291,6 +243,60 @@ internal sealed class HttpProxySession : IProxyTransportSession
         }
     }
 
+    private byte[] MergeQueued(
+        byte[] first,
+        int offset,
+        byte[] buffer,
+        out byte[]? carry,
+        out int carryOffset)
+    {
+        carry = null;
+        carryOffset = 0;
+        var length = first.Length - offset;
+        if (_limit - length < sizeof(ushort) + 1 || !_udp.TryRead(out var next))
+        {
+            return offset == 0 ? first : first.AsSpan(offset).ToArray();
+        }
+
+        first.AsSpan(offset).CopyTo(buffer);
+        do
+        {
+            var capacity = _limit - length;
+            var count = next.Length <= capacity ? next.Length : FitFrames(next, capacity);
+            var destination = buffer.AsSpan(length);
+            next.AsSpan(0, count).CopyTo(destination);
+            length += count;
+            if (count != next.Length)
+            {
+                carry = next;
+                carryOffset = count;
+                break;
+            }
+        }
+        while (_limit - length >= sizeof(ushort) + 1 && _udp.TryRead(out next));
+
+        return buffer.AsSpan(0, length).ToArray();
+    }
+
+    private static int FitFrames(ReadOnlySpan<byte> frames, int capacity)
+    {
+        var offset = 0;
+        while (offset < frames.Length)
+        {
+            var header = frames[offset..];
+            var length = BinaryPrimitives.ReadUInt16BigEndian(header);
+            var end = offset + sizeof(ushort) + length;
+            if (end > capacity)
+            {
+                break;
+            }
+
+            offset = end;
+        }
+
+        return offset;
+    }
+
     private async Task PushWindowAsync(
         ulong sequence,
         byte[] payload,
@@ -299,13 +305,17 @@ internal sealed class HttpProxySession : IProxyTransportSession
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         pending.CancelAfter(RecoveryBudget);
-        var acknowledged = progress.WaitForAsync(sequence, pending);
+        if (!progress.Register(sequence, pending))
+        {
+            return;
+        }
+
         try
         {
             while (!progress.Acknowledged(sequence))
             {
                 var ack = await PushAsync(sequence, payload, pending.Token).ConfigureAwait(false);
-                progress.Acknowledge(ack);
+                progress.Acknowledge(sequence, ack);
                 if (!progress.Acknowledged(sequence))
                 {
                     await progress.WaitForChangeAsync(ack, pending.Token).ConfigureAwait(false);
@@ -321,8 +331,11 @@ internal sealed class HttpProxySession : IProxyTransportSession
         }
         finally
         {
-            await pending.CancelAsync().ConfigureAwait(false);
-            await acknowledged.ConfigureAwait(false);
+            var cancellation = progress.Remove(sequence);
+            if (cancellation is not null)
+            {
+                await cancellation.ConfigureAwait(false);
+            }
         }
     }
 
@@ -341,15 +354,21 @@ internal sealed class HttpProxySession : IProxyTransportSession
     {
         query["s"] = _session;
         query["op"] = operation;
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(RecoveryBudget);
+        var started = Stopwatch.GetTimestamp();
         var delay = 1;
         while (true)
         {
+            var remaining = RecoveryBudget - Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TransportProxyFault("proxy-no-answer");
+            }
+
             try
             {
-                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-                attempt.CancelAfter(RequestTimeout);
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var timeout = remaining < RequestTimeout ? remaining : RequestTimeout;
+                attempt.CancelAfter(timeout);
                 await _connection.AuthenticateAsync(attempt.Token).ConfigureAwait(false);
                 var reply = await _connection.SendAsync(_connection.BasePath, query, payload, operation, attempt.Token).ConfigureAwait(false);
                 var transient = reply.Fault switch
@@ -375,16 +394,15 @@ internal sealed class HttpProxySession : IProxyTransportSession
             catch (Exception ex) when (!ct.IsCancellationRequested && Retryable(ex))
             {
                 _start.Debug($"retrying HTTP proxy operation {operation}", ex);
-                try
+                remaining = RecoveryBudget - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
                 {
-                    var wait = TimeSpan.FromSeconds(delay);
-                    await Task.Delay(wait, budget.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException timeout) when (!ct.IsCancellationRequested)
-                {
-                    throw new TransportProxyFault("proxy-no-answer", inner: timeout);
+                    throw new TransportProxyFault("proxy-no-answer", inner: ex);
                 }
 
+                var wait = TimeSpan.FromSeconds(delay);
+                var retryDelay = remaining < wait ? remaining : wait;
+                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
                 delay = Math.Min(delay * 2, 5);
             }
             catch (HttpRequestException ex)
@@ -414,65 +432,42 @@ internal sealed class HttpProxySession : IProxyTransportSession
         return null;
     }
 
-    private (byte[] Batch, byte[]? Next) Batch(byte[] first, ChannelReader<byte[]> reader)
-    {
-        var packets = new List<byte[]> { first };
-        var length = first.Length + 2;
-        var carried = default(byte[]);
-        while (length + 3 <= _limit && reader.TryRead(out var packet))
-        {
-            var size = packet.Length + 2;
-            if (length + size > _limit)
-            {
-                carried = packet;
-                break;
-            }
-
-            packets.Add(packet);
-            length += size;
-        }
-
-        var bytes = GC.AllocateUninitializedArray<byte>(length);
-        var offset = 0;
-        foreach (var packet in packets)
-        {
-            BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(offset), checked((ushort)packet.Length));
-            offset += 2;
-            packet.CopyTo(bytes, offset);
-            offset += packet.Length;
-        }
-
-        return (bytes, carried);
-    }
-
-    private static List<ReadOnlyMemory<byte>> Frames(byte[] data)
+    private void DeliverFrames(byte[] data)
     {
         if (data.Length == 0)
         {
             throw ProtocolFault();
         }
 
-        var packets = new List<ReadOnlyMemory<byte>>();
         var offset = 0;
         while (offset < data.Length)
         {
-            if (data.Length - offset < 2)
+            if (data.Length - offset < sizeof(ushort))
             {
                 throw ProtocolFault();
             }
 
-            var length = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset));
-            offset += 2;
-            if (length is < 1 or > MaxDatagram || length > data.Length - offset)
+            var header = data.AsSpan(offset);
+            var length = BinaryPrimitives.ReadUInt16BigEndian(header);
+            offset += sizeof(ushort);
+            if (length is < 1 or > DatagramLoopback.MaxDatagram || length > data.Length - offset)
             {
                 throw ProtocolFault();
             }
 
-            packets.Add(data.AsMemory(offset, length));
             offset += length;
         }
 
-        return packets;
+        offset = 0;
+        while (offset < data.Length)
+        {
+            var header = data.AsSpan(offset);
+            var length = BinaryPrimitives.ReadUInt16BigEndian(header);
+            offset += sizeof(ushort);
+            var packet = data.AsSpan(offset, length);
+            _udp.Deliver(packet);
+            offset += length;
+        }
     }
 
     private static ulong Sequence(HttpGetConnection.Reply reply) =>
@@ -542,7 +537,8 @@ internal sealed class HttpProxySession : IProxyTransportSession
     private sealed class UploadProgress
     {
         private readonly Lock _gate = new();
-        private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Dictionary<ulong, PendingUpload> _pending = new(MaxUploadWindow);
+        private TaskCompletionSource? _changed;
         private ulong _assigned;
         private ulong _ack;
 
@@ -562,7 +558,30 @@ internal sealed class HttpProxySession : IProxyTransportSession
             }
         }
 
-        internal void Acknowledge(ulong ack)
+        internal bool Register(ulong sequence, CancellationTokenSource stop)
+        {
+            lock (_gate)
+            {
+                if (_ack >= sequence)
+                {
+                    return false;
+                }
+
+                _pending.Add(sequence, new PendingUpload(stop));
+                return true;
+            }
+        }
+
+        internal Task? Remove(ulong sequence)
+        {
+            lock (_gate)
+            {
+                _pending.Remove(sequence, out var upload);
+                return upload?.Cancellation;
+            }
+        }
+
+        internal void Acknowledge(ulong sequence, ulong ack)
         {
             lock (_gate)
             {
@@ -571,12 +590,22 @@ internal sealed class HttpProxySession : IProxyTransportSession
                     throw ProtocolFault();
                 }
 
-                if (ack > _ack)
+                if (ack <= _ack)
                 {
-                    _ack = ack;
-                    _changed.TrySetResult();
-                    _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    return;
                 }
+
+                foreach (var (number, upload) in _pending)
+                {
+                    if (number != sequence && number > _ack && number <= ack)
+                    {
+                        upload.Cancellation = upload.Stop.CancelAsync();
+                    }
+                }
+
+                _ack = ack;
+                _changed?.TrySetResult();
+                _changed = null;
             }
         }
 
@@ -587,47 +616,36 @@ internal sealed class HttpProxySession : IProxyTransportSession
             {
                 if (_ack <= observed)
                 {
+                    _changed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     signal = _changed.Task;
                 }
             }
 
             if (signal is not null)
             {
-                var interval = TimeSpan.FromMilliseconds(100);
-                var retry = Task.Delay(interval, ct);
-                await Task.WhenAny(signal, retry).ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var interval = TimeSpan.FromMilliseconds(100);
+                    await signal.WaitAsync(interval, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
             }
         }
 
-        internal async Task WaitForAsync(ulong sequence, CancellationTokenSource pending)
+        private sealed class PendingUpload
         {
-            var ct = pending.Token;
-            try
+            /// <summary>
+            /// ctor
+            /// </summary>
+            internal PendingUpload(CancellationTokenSource stop)
             {
-                while (true)
-                {
-                    var signal = default(Task);
-                    lock (_gate)
-                    {
-                        if (_ack < sequence)
-                        {
-                            signal = _changed.Task;
-                        }
-                    }
-
-                    if (signal is null)
-                    {
-                        await pending.CancelAsync().ConfigureAwait(false);
-                        return;
-                    }
-
-                    await signal.WaitAsync(ct).ConfigureAwait(false);
-                }
+                Stop = stop;
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-            }
+
+            internal CancellationTokenSource Stop { get; }
+            internal Task? Cancellation { get; set; }
         }
     }
 }

@@ -293,8 +293,14 @@ internal sealed class HttpGetConnection : IDisposable
             return optional ? "" : throw Failure(stage, "missing-header", name);
         }
 
-        var items = values.Take(2).ToArray();
-        return items.Length == 1 ? items[0] : throw Failure(stage, "duplicate-header", name);
+        using var items = values.GetEnumerator();
+        if (!items.MoveNext())
+        {
+            throw Failure(stage, "missing-header", name);
+        }
+
+        var value = items.Current;
+        return items.MoveNext() ? throw Failure(stage, "duplicate-header", name) : value;
     }
 
     private static byte[] Epoch(string value, string stage, string field)
@@ -313,14 +319,19 @@ internal sealed class HttpGetConnection : IDisposable
         int limit,
         CancellationToken ct)
     {
-        var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var owned = stream.ConfigureAwait(false);
         var declared = response.Content.Headers.ContentLength;
         if (declared > limit)
         {
             throw Failure(stage, "body-limit");
         }
 
+        if (declared == 0)
+        {
+            return [];
+        }
+
+        var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var owned = stream.ConfigureAwait(false);
         if (declared is { } known)
         {
             var data = new byte[checked((int)known)];

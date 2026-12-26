@@ -3,8 +3,6 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Sockets;
-using System.Threading.Channels;
-using System.Diagnostics;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Ipc;
@@ -13,34 +11,27 @@ namespace AmneziaGeo.Ipc;
 [SupportedOSPlatform("windows")]
 internal sealed class QuicProxySession : IProxyTransportSession
 {
-    private const int MaxDatagram = 2048;
-    private const int QueuePackets = 1024;
+    private const int BatchLimit = 16 * 1024;
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
 
-    private readonly Socket _udp;
+    private readonly DatagramLoopback _udp;
     private readonly QuicProxyConnection _connection;
     private readonly QuicStream _stream;
     private readonly DatagramProxyStart _start;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _disposeGate = new();
-    private readonly Channel<byte[]> _upload = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueuePackets)
-    {
-        SingleReader = true,
-        SingleWriter = true,
-    });
-    private IPEndPoint? _peer;
     private Task? _disposing;
 
     /// <summary>
     /// ctor
     /// </summary>
-    private QuicProxySession(DatagramProxyStart start, QuicProxyConnection connection, QuicStream stream, Socket udp)
+    private QuicProxySession(DatagramProxyStart start, QuicProxyConnection connection, QuicStream stream, DatagramLoopback udp)
     {
         _start = start;
         _connection = connection;
         _stream = stream;
         _udp = udp;
-        LocalPort = ((IPEndPoint)_udp.LocalEndPoint!).Port;
+        LocalPort = udp.LocalPort;
         Exit = RunAsync();
     }
 
@@ -52,16 +43,13 @@ internal sealed class QuicProxySession : IProxyTransportSession
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(ConnectTimeout);
         var connection = default(QuicProxyConnection);
-        var udp = default(Socket);
+        var udp = default(DatagramLoopback);
         var ready = false;
         try
         {
             connection = await QuicProxyConnection.OpenAsync(start.Proxy.Record.Proxy, start.Address, budget.Token).ConfigureAwait(false);
             var stream = await connection.OpenDatagramsAsync(start.Proxy.TargetHost, start.Proxy.TargetPort, budget.Token).ConfigureAwait(false);
-            udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            udp.ReceiveBufferSize = 2 * 1024 * 1024;
-            var endpoint = new IPEndPoint(IPAddress.Loopback, 0);
-            udp.Bind(endpoint);
+            udp = new DatagramLoopback();
             ct.ThrowIfCancellationRequested();
             var session = new QuicProxySession(start, connection, stream, udp);
             ready = true;
@@ -88,7 +76,7 @@ internal sealed class QuicProxySession : IProxyTransportSession
     private async Task<ProxyTransportExit> RunAsync()
     {
         var ct = _stop.Token;
-        var tasks = new[] { ReceiveAsync(ct), UploadAsync(ct), DownloadAsync(ct) };
+        var tasks = new[] { _udp.ReceiveAsync(BatchLimit, 1450, _start, "QUIC", ct), UploadAsync(ct), DownloadAsync(ct) };
         try
         {
             var first = await Task.WhenAny(tasks).ConfigureAwait(false);
@@ -122,65 +110,52 @@ internal sealed class QuicProxySession : IProxyTransportSession
         }
     }
 
-    private async Task ReceiveAsync(CancellationToken ct)
-    {
-        var buffer = new byte[65536];
-        var any = new IPEndPoint(IPAddress.Any, 0);
-        var dropped = 0L;
-        var droppedBytes = 0L;
-        var lastPressure = 0L;
-        while (true)
-        {
-            var received = await _udp.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, any, ct).ConfigureAwait(false);
-            var count = received.ReceivedBytes;
-            if (count is < 1 or > MaxDatagram)
-            {
-                throw new TransportProxyFault("proxy-datagram-limit");
-            }
-
-            Volatile.Write(ref _peer, (IPEndPoint)received.RemoteEndPoint);
-            var frame = GC.AllocateUninitializedArray<byte>(count + 2);
-            BinaryPrimitives.WriteUInt16BigEndian(frame, (ushort)count);
-            buffer.AsSpan(0, count).CopyTo(frame.AsSpan(2));
-            if (!_upload.Writer.TryWrite(frame))
-            {
-                var now = Stopwatch.GetTimestamp();
-                dropped++;
-                droppedBytes += count;
-                if (now - lastPressure >= Stopwatch.Frequency * 10)
-                {
-                    lastPressure = now;
-                    _start.Warn($"QUIC proxy send queue dropped {dropped} UDP packets ({droppedBytes} bytes), capacity {QueuePackets} packets", null);
-                }
-            }
-        }
-    }
-
     private async Task UploadAsync(CancellationToken ct)
     {
-        await foreach (var frame in _upload.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        while (true)
         {
-            await _stream.WriteAsync(frame, ct).ConfigureAwait(false);
+            var frames = await _udp.ReadAsync(ct).ConfigureAwait(false);
+            await _stream.WriteAsync(frames, ct).ConfigureAwait(false);
         }
     }
 
     private async Task DownloadAsync(CancellationToken ct)
     {
-        var header = new byte[2];
-        var buffer = new byte[MaxDatagram];
+        var buffer = new byte[BatchLimit];
+        var buffered = 0;
         while (true)
         {
-            await _stream.ReadExactlyAsync(header, ct).ConfigureAwait(false);
-            var length = BinaryPrimitives.ReadUInt16BigEndian(header);
-            var peer = Volatile.Read(ref _peer);
-            if (length is < 1 or > MaxDatagram || peer is null)
+            var tail = buffer.AsMemory(buffered);
+            var received = await _stream.ReadAsync(tail, ct).ConfigureAwait(false);
+            if (received == 0)
             {
-                throw new TransportProxyFault("proxy-bad-answer");
+                throw new EndOfStreamException();
             }
 
-            var packet = buffer.AsMemory(0, length);
-            await _stream.ReadExactlyAsync(packet, ct).ConfigureAwait(false);
-            await _udp.SendToAsync(packet, SocketFlags.None, peer, ct).ConfigureAwait(false);
+            buffered += received;
+            var consumed = 0;
+            while (buffered - consumed >= sizeof(ushort))
+            {
+                var header = buffer.AsSpan(consumed);
+                var length = BinaryPrimitives.ReadUInt16BigEndian(header);
+                if (length is < 1 or > DatagramLoopback.MaxDatagram)
+                {
+                    throw new TransportProxyFault("proxy-bad-answer");
+                }
+
+                var frame = sizeof(ushort) + length;
+                if (buffered - consumed < frame)
+                {
+                    break;
+                }
+
+                var packet = buffer.AsSpan(consumed + sizeof(ushort), length);
+                _udp.Deliver(packet);
+                consumed += frame;
+            }
+
+            buffered -= consumed;
+            buffer.AsSpan(consumed, buffered).CopyTo(buffer);
         }
     }
 

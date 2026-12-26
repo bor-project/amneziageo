@@ -695,6 +695,40 @@ internal partial class ConnectionsViewModel : ViewModelBase
         }
     }
 
+    partial void OnIsActiveSectionChanged(bool value)
+    {
+        if (value)
+        {
+            _ = ProbeWifiAsync();
+        }
+    }
+
+    partial void OnShareTabChanged(string value)
+    {
+        if (value == WifiTab)
+        {
+            _ = ProbeWifiAsync();
+        }
+    }
+
+    private async Task ProbeWifiAsync()
+    {
+        if (!OperatingSystem.IsLinux() || !IsActiveSection || !IsWifiTab)
+        {
+            return;
+        }
+
+        try
+        {
+            var command = new IpcCommand(IpcContract.OpProbeHotspot, []);
+            await _connection.SendCommandRawAsync(command).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+    }
+
     partial void OnHotspotEnabledChanged(bool value)
     {
         if (!_suppressSettingPush)

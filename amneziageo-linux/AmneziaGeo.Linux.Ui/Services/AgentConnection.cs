@@ -7,9 +7,9 @@ namespace AmneziaGeo.Linux.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource
+internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILogChangeSource
 {
-    private readonly StatusPipeClient _client = new() { AnnounceUi = true };
+    private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
     private bool _disposed;
@@ -32,6 +32,9 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource
     /// <inheritdoc/>
     public event Action<LinkUpdate>? LinkSampleReceived;
 
+    /// <inheritdoc/>
+    public event Action? LogChanged;
+
     /// <summary>
     /// Starts the background connection loop.
     /// </summary>
@@ -41,8 +44,11 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource
         _client.Disconnected += () => Disconnected?.Invoke();
         _client.SnapshotReceived += snapshot => SnapshotReceived?.Invoke(snapshot);
         _client.LinkSampleReceived += sample => LinkSampleReceived?.Invoke(sample);
+        _client.LogChanged += () => LogChanged?.Invoke();
         _loop = _client.RunAsync(_cts.Token);
     }
+
+    public void RetryNow() => _client.RetryNow();
 
     /// <summary>
     /// Sends a command and localizes the reply.

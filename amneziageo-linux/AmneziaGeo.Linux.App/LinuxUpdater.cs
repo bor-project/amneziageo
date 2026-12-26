@@ -46,6 +46,9 @@ internal sealed class LinuxUpdater : IDisposable
     private bool _disposed;
     private bool _applying;
     private bool _checking;
+    private long _operationCompleted;
+
+    public long OperationCompleted => Interlocked.Read(ref _operationCompleted);
 
     /// <summary>
     /// ctor
@@ -285,11 +288,14 @@ internal sealed class LinuxUpdater : IDisposable
         {
             _log.Info("update", $"install finished, running {AgentBuild.Version}");
             DropDownloads();
-            return;
+        }
+        else
+        {
+            Failed = true;
+            _log.Warn("update", $"install failed with code {code}; see {Path.Combine(_directory, "apply.log")}");
         }
 
-        Failed = true;
-        _log.Warn("update", $"install failed with code {code}; see {Path.Combine(_directory, "apply.log")}");
+        Interlocked.Increment(ref _operationCompleted);
     }
 
     /// <summary>
@@ -319,7 +325,7 @@ internal sealed class LinuxUpdater : IDisposable
         {
             if (_checking || Downloading || Installing || _applying)
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+                return Busy();
             }
 
             _checking = true;
@@ -357,6 +363,8 @@ internal sealed class LinuxUpdater : IDisposable
                     Checking = false;
                     CheckFailed = faulted;
                 }
+
+                Interlocked.Increment(ref _operationCompleted);
             }
 
             await _push(CancellationToken.None).ConfigureAwait(false);
@@ -373,7 +381,7 @@ internal sealed class LinuxUpdater : IDisposable
         {
             if (_checking || Installing || _applying)
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+                return Busy();
             }
 
             if (Downloading)
@@ -431,7 +439,7 @@ internal sealed class LinuxUpdater : IDisposable
         {
             if (_checking || Downloading)
             {
-                return new IpcAck(false, IpcMessage.Key("Agent_UpdateOperationRunning"));
+                return Busy();
             }
 
             if (Installing || _applying)
@@ -453,11 +461,28 @@ internal sealed class LinuxUpdater : IDisposable
         }
         finally
         {
+            var released = false;
             lock (_gate)
             {
                 _applying = false;
+                released = !Installing;
+                if (released)
+                {
+                    Interlocked.Increment(ref _operationCompleted);
+                }
+            }
+
+            if (released)
+            {
+                await _push(CancellationToken.None).ConfigureAwait(false);
             }
         }
+    }
+
+    private IpcAck Busy()
+    {
+        var message = IpcMessage.Key("Agent_UpdateOperationRunning");
+        return new IpcAck(false, message) { UpdateCheckAfter = OperationCompleted };
     }
 
     // Verifies the packages and starts the transient unit that installs them.
@@ -714,6 +739,7 @@ internal sealed class LinuxUpdater : IDisposable
                 CancelRequested = false;
                 _download?.Dispose();
                 _download = null;
+                Interlocked.Increment(ref _operationCompleted);
             }
 
             await _push(CancellationToken.None).ConfigureAwait(false);

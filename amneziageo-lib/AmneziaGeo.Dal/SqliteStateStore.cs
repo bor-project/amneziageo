@@ -19,6 +19,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
 
     private readonly ConnectionGate _gate = new();
 
+    public event Action? SubscriptionsChanged;
+
     private Ipv6Mode? LegacyIpv6Mode => legacyIpv6Auto ? Ipv6Mode.Auto : null;
 
     private const int SchemaVersion = 1;
@@ -1569,6 +1571,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        SubscriptionsChanged?.Invoke();
     }
 
     /// <inheritdoc/>
@@ -1592,6 +1596,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        SubscriptionsChanged?.Invoke();
     }
 
     /// <inheritdoc/>
@@ -1661,6 +1667,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        SubscriptionsChanged?.Invoke();
     }
 
     /// <inheritdoc/>
@@ -1680,6 +1688,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        SubscriptionsChanged?.Invoke();
     }
 
     /// <inheritdoc/>
@@ -1700,6 +1710,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
+
+        SubscriptionsChanged?.Invoke();
     }
 
     /// <inheritdoc/>

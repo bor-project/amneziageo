@@ -58,11 +58,12 @@ internal partial class LogsViewModel : ViewModelBase
     private bool _watchUnavailable;
     private int _connectionRevision;
     private bool _supportsLogFollow;
+    private bool _windowShown = true;
     private CancellationTokenSource? _logWait;
 
     private bool CanWaitForLog => CanFollow && IsStoredLog && _supportsLogFollow && _followSource is not null;
 
-    private bool CanFollow => IsActive && !_resting && LogFollow && !IsFrozen;
+    private bool CanFollow => IsActive && _windowShown && !_resting && LogFollow && !IsFrozen;
 
     private string? WantedTable => CanFollow && IsStoredLog && !CanWaitForLog && _changeSource is not null && !_watchUnavailable
         ? SelectedLogType
@@ -975,6 +976,24 @@ internal partial class LogsViewModel : ViewModelBase
         {
             UpdateFollow();
             ClearView();
+        }
+    }
+
+    /// <summary>
+    /// Pauses live updates while the window is hidden.
+    /// </summary>
+    public void SetWindowShown(bool shown)
+    {
+        if (_windowShown == shown)
+        {
+            return;
+        }
+
+        _windowShown = shown;
+        UpdateFollow();
+        if (shown)
+        {
+            OnPollTick();
         }
     }
 

@@ -140,9 +140,9 @@ internal sealed partial class ScanView : UserControl
         }
         catch (Exception ex)
         {
-            Trace.TraceError("{0}", ex);
             if (IsCurrent(model, session))
             {
+                Trace.TraceError("{0}", ex);
                 ++_session;
                 _scanner = null;
                 _stopping = StopAsync(scanner);

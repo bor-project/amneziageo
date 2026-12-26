@@ -212,6 +212,11 @@ public static class IpcContract
     public const string OpSetSetting = "set-setting";
 
     /// <summary>
+    /// Refreshes the current Linux Wi-Fi adapter capabilities.
+    /// </summary>
+    public const string OpProbeHotspot = "probe-hotspot";
+
+    /// <summary>
     /// Command to choose the config the agent binds to. Args: name.
     /// If connected, the agent switches to it; otherwise it becomes the target the next connect uses.
     /// </summary>

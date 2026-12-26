@@ -20,6 +20,7 @@ internal sealed class ProcNet : ILiveDestinations
     ];
 
     private readonly bool _dialedOnly;
+    private long _retryNetlinkAt;
 
     /// <summary>
     /// ctor
@@ -36,6 +37,16 @@ internal sealed class ProcNet : ILiveDestinations
     /// </summary>
     public LiveDestinations Snapshot()
     {
+        if (Environment.TickCount64 >= _retryNetlinkAt)
+        {
+            if (InetSocketTable.TryRead(_dialedOnly, out var current))
+            {
+                return new LiveDestinations(current, []);
+            }
+
+            _retryNetlinkAt = Environment.TickCount64 + 60_000;
+        }
+
         var peers = new HashSet<uint>();
         var streams = Streams.Select(Read).ToList();
         var accepting = _dialedOnly ? Accepting(streams) : null;

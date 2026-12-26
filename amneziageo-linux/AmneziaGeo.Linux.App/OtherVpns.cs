@@ -9,8 +9,7 @@ namespace AmneziaGeo.Linux.App;
 /// </summary>
 internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog log)
 {
-    // How often the resolver file is looked at.
-    private static readonly TimeSpan Poll = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan Reconcile = TimeSpan.FromMinutes(1);
 
     // How long the bring-up waits for the names of the servers.
     private static readonly TimeSpan ResolveBudget = TimeSpan.FromSeconds(3);
@@ -20,7 +19,7 @@ internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog 
     // The host routes to the servers this laid.
     private readonly List<string> _laid = [];
     private IReadOnlyList<IPAddress> _peerServers = [];
-    // The resolver file as it was read last, so a rewrite is told from a poll.
+    // The last applied resolver file.
     private string _seen = string.Empty;
 
     /// <summary>
@@ -30,6 +29,9 @@ internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog 
     /// </summary>
     public async Task WatchResolverAsync(DnsRouter router, CancellationToken ct)
     {
+        var changed = new DeadlineSignal();
+        var watchers = new Dictionary<string, FileSystemWatcher>(StringComparer.Ordinal);
+        var reopen = 0;
         try
         {
             var (saved, savedDomains) = ResolvConf.ReadSaved();
@@ -39,17 +41,22 @@ internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog 
             }
 
             _seen = ResolvConf.Stamp();
-            while (true)
+            while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(Poll, ct).ConfigureAwait(false);
+                if (Interlocked.Exchange(ref reopen, 0) != 0)
+                {
+                    ClearWatchers();
+                }
+
+                ChangeWatchers();
                 FollowPeer(router);
                 var stamp = ResolvConf.Stamp();
                 if (stamp == _seen)
                 {
+                    await WaitForChangeAsync().ConfigureAwait(false);
                     continue;
                 }
 
-                _seen = stamp;
                 var (servers, domains) = ResolvConf.Parse(ResolvConf.ReadText());
                 if (ResolvConf.PointsAt(DnsRouter.Listen))
                 {
@@ -59,12 +66,15 @@ internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog 
                         log.Info("dns", "the system resolver was put back; the names of the other program go the usual way again");
                     }
 
+                    _seen = stamp;
+                    await WaitForChangeAsync().ConfigureAwait(false);
                     continue;
                 }
 
                 var taken = Take(router, servers, domains);
                 if (!ResolvConf.Repoint(DnsRouter.Listen, log))
                 {
+                    await WaitForChangeAsync().ConfigureAwait(false);
                     continue;
                 }
 
@@ -73,15 +83,125 @@ internal sealed class OtherVpns(IReadOnlyList<IPAddress> lanResolvers, AgentLog 
                 log.Info("dns", servers.Count > 0
                     ? $"another program pointed the system resolver at {string.Join(",", servers)}; lookups go to the agent again{where}{(taken ? string.Empty : " as before")}"
                     : "another program rewrote the system resolver without a nameserver; lookups go to the agent again");
+                await WaitForChangeAsync().ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
         {
+            System.Diagnostics.Debug.WriteLine(ex);
         }
         catch (Exception ex)
         {
             log.Error("dns", "watching the system resolver failed", ex);
         }
+        finally
+        {
+            ClearWatchers();
+        }
+
+        async Task WaitForChangeAsync()
+        {
+            if (await changed.WaitAsync(Reconcile, ct).ConfigureAwait(false))
+            {
+                var debounce = TimeSpan.FromMilliseconds(100);
+                await Task.Delay(debounce, ct).ConfigureAwait(false);
+            }
+        }
+
+        void ClearWatchers()
+        {
+            foreach (var watcher in watchers.Values)
+            {
+                watcher.Dispose();
+            }
+
+            watchers.Clear();
+        }
+
+        void ChangeWatchers()
+        {
+            var desired = WatchedPaths();
+            var removed = watchers.Keys.Where(path => !desired.Contains(path)).ToArray();
+            foreach (var path in removed)
+            {
+                watchers[path].Dispose();
+                watchers.Remove(path);
+            }
+
+            foreach (var path in desired)
+            {
+                if (watchers.ContainsKey(path) || Path.GetDirectoryName(path) is not { } directory)
+                {
+                    continue;
+                }
+
+                var watcher = default(FileSystemWatcher);
+                try
+                {
+                    var name = Path.GetFileName(path);
+                    watcher = new FileSystemWatcher(directory, name)
+                    {
+                        NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
+                            | NotifyFilters.Size | NotifyFilters.Attributes,
+                    };
+                    watcher.Changed += Changed;
+                    watcher.Created += Changed;
+                    watcher.Deleted += Changed;
+                    watcher.Renamed += Changed;
+                    watcher.Error += (_, _) =>
+                    {
+                        Interlocked.Exchange(ref reopen, 1);
+                        changed.Wake();
+                    };
+                    watcher.EnableRaisingEvents = true;
+                    watchers.Add(path, watcher);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    watcher?.Dispose();
+                    log.Error("dns", $"could not watch resolver path {path}", ex);
+                }
+            }
+        }
+
+        void Changed(object sender, FileSystemEventArgs args) => changed.Wake();
+    }
+
+    private static HashSet<string> WatchedPaths()
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in ResolvConf.WatchedFiles)
+        {
+            var current = Path.GetFullPath(file);
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            while (visited.Count < 16 && visited.Add(current))
+            {
+                var entry = current;
+                while (Path.GetDirectoryName(entry) is { } parent && !Directory.Exists(parent))
+                {
+                    entry = parent;
+                }
+
+                result.Add(entry);
+                try
+                {
+                    var target = new FileInfo(current).ResolveLinkTarget(returnFinalTarget: false);
+                    if (target is null)
+                    {
+                        break;
+                    }
+
+                    current = target.FullName;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                    break;
+                }
+            }
+        }
+
+        return result;
     }
 
     // Hands the router the resolvers a file names, for the names under its domains and as the network's; returns

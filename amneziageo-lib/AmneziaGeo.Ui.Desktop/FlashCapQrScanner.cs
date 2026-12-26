@@ -47,7 +47,8 @@ internal sealed class FlashCapQrScanner : IQrCameraScanner
 
     private async Task OpenAsync()
     {
-        var slot = CameraSlot.WaitAsync(_stop.Token);
+        var ct = _stop.Token;
+        var slot = CameraSlot.WaitAsync(ct);
         await slot.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         if (!slot.IsCompletedSuccessfully)
         {
@@ -60,8 +61,11 @@ internal sealed class FlashCapQrScanner : IQrCameraScanner
             return;
         }
 
-        var descriptor = await Task.Run(() => new CaptureDevices().EnumerateDescriptors()
-            .FirstOrDefault(d => d.Characteristics.Length > 0)).ConfigureAwait(false);
+        var descriptor = await Task.Run(() =>
+        {
+            var devices = new CaptureDevices();
+            return devices.EnumerateDescriptors().FirstOrDefault(candidate => candidate.Characteristics.Length > 0);
+        }, ct).ConfigureAwait(false);
         if (_stop.IsCancellationRequested)
         {
             return;
@@ -74,11 +78,11 @@ internal sealed class FlashCapQrScanner : IQrCameraScanner
         }
 
         var format = descriptor.Characteristics[0];
-        var device = await descriptor.OpenAsync(format, OnFrameAsync).ConfigureAwait(false);
+        var device = await descriptor.OpenAsync(format, OnFrameAsync, ct).ConfigureAwait(false);
         _device = device;
         if (!_stop.IsCancellationRequested)
         {
-            await device.StartAsync().ConfigureAwait(false);
+            await device.StartAsync(ct).ConfigureAwait(false);
         }
     }
 

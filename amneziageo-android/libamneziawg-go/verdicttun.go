@@ -26,6 +26,7 @@ import (
 
 // Окно простоя записи по умолчанию.
 const defaultVerdictTtl = 300 * time.Second
+const maxDirectExclusionTtl = time.Hour
 
 // Записи, которые окно простоя не забирает: самые свежие по последнему касанию. Они же переезжают в следующую
 // сессию.
@@ -190,8 +191,9 @@ func formatIPv4(addr uint32) string {
 
 // Адрес, которого коснулся трафик.
 type touch struct {
-	last atomic.Int64
-	v    verdict
+	last            atomic.Int64
+	reportedExpired atomic.Bool
+	v               verdict
 }
 
 // Что реально используется; запись живёт, пока по ней идёт трафик.
@@ -229,16 +231,16 @@ func (l *liveSet) note(addr uint32, v verdict, nanos int64) {
 	l.mu.RLock()
 	item, ok := l.items[addr]
 	if ok {
-		if nanos-item.last.Load() >= int64(time.Second) {
-			item.last.Store(nanos)
-		}
+		l.refresh(item, nanos)
 		l.mu.RUnlock()
 		return
 	}
 	l.mu.RUnlock()
 
 	l.mu.Lock()
-	if item, ok = l.items[addr]; !ok {
+	if item, ok = l.items[addr]; ok {
+		l.refresh(item, nanos)
+	} else {
 		if len(l.items) >= l.max {
 			l.sweepLocked(nanos)
 		}
@@ -253,6 +255,24 @@ func (l *liveSet) note(addr uint32, v verdict, nanos int64) {
 		}
 	}
 	l.mu.Unlock()
+}
+
+func (l *liveSet) refresh(item *touch, nanos int64) {
+	for last := item.last.Load(); nanos-last >= int64(time.Second); last = item.last.Load() {
+		if !item.last.CompareAndSwap(last, nanos) {
+			continue
+		}
+
+		if item.v == verdictDirect && (item.reportedExpired.Swap(false) || nanos-last >= l.directTtl()) {
+			l.direct.Add(1)
+			l.signal()
+		}
+		return
+	}
+}
+
+func (l *liveSet) directTtl() int64 {
+	return min(l.ttl.Load(), int64(maxDirectExclusionTtl))
 }
 
 // Возвращает срок следующей очистки.
@@ -345,12 +365,19 @@ func (l *liveSet) snapshot(nanos int64) string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var out strings.Builder
+	ttl := l.directTtl()
 	for addr, item := range l.items {
+		last := item.last.Load()
+		if item.v == verdictDirect && nanos-last >= ttl {
+			item.reportedExpired.Store(true)
+			last = item.last.Load()
+		}
+
 		out.WriteString(formatIPv4(addr))
 		out.WriteByte(' ')
 		out.WriteString(item.v.String())
 		out.WriteByte(' ')
-		out.WriteString(strconv.FormatInt((nanos-item.last.Load())/int64(time.Second), 10))
+		out.WriteString(strconv.FormatInt(max(0, nanos-last)/int64(time.Second), 10))
 		out.WriteByte('\n')
 	}
 	return out.String()
@@ -544,14 +571,12 @@ func (d *verdictTun) preload(text string) int {
 			continue
 		}
 
-		v, listed := d.verdictFor(addr)
-		if !listed {
-			continue
-		}
-
-		if d.live.take(addr, v, nanos-age*int64(time.Second)) {
+		d.mu.RLock()
+		v, listed := d.table.lookup(addr)
+		if listed && d.live.take(addr, v, nanos-age*int64(time.Second)) {
 			taken++
 		}
+		d.mu.RUnlock()
 	}
 	return taken
 }
@@ -785,11 +810,14 @@ func (d *verdictTun) setTable(table *verdictTable) {
 	d.mu.Unlock()
 }
 
-func (d *verdictTun) verdictFor(addr uint32) (verdict, bool) {
+func (d *verdictTun) noteVerdict(addr uint32, nanos int64) (verdict, bool) {
 	d.mu.RLock()
-	table := d.table
+	v, listed := d.table.lookup(addr)
+	if listed {
+		d.live.note(addr, v, nanos)
+	}
 	d.mu.RUnlock()
-	return table.lookup(addr)
+	return v, listed
 }
 
 func (d *verdictTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
@@ -807,11 +835,8 @@ func (d *verdictTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	kept := 0
 	for i := 0; i < n; i++ {
 		if addr, ok := destinationIPv4(bufs[i][offset : offset+sizes[i]]); ok {
-			v, named := d.verdictFor(addr)
+			v, named := d.noteVerdict(addr, nanos)
 			d.seen.Add(1)
-			if named {
-				d.live.note(addr, v, nanos)
-			}
 			switch v {
 			case verdictBlock:
 				// Приложение из правил сильнее блока по адресу: его поток решает релей, датаграмма едет туннелем.

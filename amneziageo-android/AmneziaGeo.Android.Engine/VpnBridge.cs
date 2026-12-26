@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Threading.Channels;
 using Android.App;
 using Android.Content;
 using Android.OS;
@@ -1148,7 +1149,7 @@ public static class VpnBridge
     /// <summary>
     /// Sends the session rename command.
     /// </summary>
-    public static void RequestSessionRename(Context context) => context.SendBroadcast(Broadcast(context, ActionSessionRename));
+    private static void RequestSessionRename(Context context) => context.SendBroadcast(Broadcast(context, ActionSessionRename));
 
     /// <summary>
     /// Reads the session rename command.
@@ -1198,7 +1199,7 @@ public static class VpnBridge
     /// <summary>
     /// Reads the acknowledgement of a session rename.
     /// </summary>
-    public static VpnSessionRenameAck? ReadSessionRenameAck(VpnSessionRename rename) => WithRequest(() =>
+    private static VpnSessionRenameAck? ReadSessionRenameAck(VpnSessionRename rename) => WithRequest(() =>
     {
         var ack = ReadMessage<VpnSessionRenameAck>(SessionRenameAckPath());
         return ack?.RequestId == rename.RequestId && ack.SessionId == rename.SessionId ? ack : null;
@@ -1585,7 +1586,6 @@ public static class VpnBridge
     /// </summary>
     public static void RequestTransportRefresh(Context context) => context.SendBroadcast(Broadcast(context, ActionTransportRefresh));
 
-    private const string ActionCommandResult = "org.amneziageo.android.VPN_COMMAND_RESULT";
     internal const string ExtraCommandId = "command-id";
 
     public static async Task<string?> SendCommandAsync<T>(
@@ -1603,7 +1603,7 @@ public static class VpnBridge
         {
             Directory.CreateDirectory(folder);
             WriteAtomic(requestPath, request);
-            return await WaitForCommandResultAsync(context, id, ReadResult, Send, timeout, ct).ConfigureAwait(false);
+            return await WaitForCommandResultAsync(resultPath, ReadResult, Send, timeout, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1646,51 +1646,76 @@ public static class VpnBridge
         }
     }
 
-    public static async Task<T?> WaitForCommandResultAsync<T>(
+    public static Task<VpnSessionRenameAck?> WaitForSessionRenameAckAsync(
         Context context,
-        string id,
+        VpnSessionRename rename,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
+        var path = SessionRenameAckPath();
+        return WaitForCommandResultAsync(path, () => ReadSessionRenameAck(rename), () => RequestSessionRename(context),
+            timeout, ct);
+    }
+
+    private static async Task<T?> WaitForCommandResultAsync<T>(
+        string path,
         Func<T?> read,
         Action send,
         TimeSpan timeout,
         CancellationToken ct) where T : class
     {
-        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var listener = new Listener { Handler = Received };
-        Listen(context, listener, ActionCommandResult);
+        ct.ThrowIfCancellationRequested();
+        var folder = Path.GetDirectoryName(path)!;
+        var file = Path.GetFileName(path);
+        var changes = Channel.CreateBounded<byte>(1);
+        using var watcher = new FileSystemWatcher(folder, file) { NotifyFilter = NotifyFilters.FileName };
+        watcher.Created += ResultChanged;
+        watcher.Renamed += ResultChanged;
+        watcher.Error += WatchFailed;
         try
         {
-            ct.ThrowIfCancellationRequested();
-            if (read() is { } existing)
-            {
-                return existing;
-            }
-
-            send();
-            if (read() is { } ready)
-            {
-                return ready;
-            }
-
-            try
-            {
-                return await completion.Task.WaitAsync(timeout, ct).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                return read();
-            }
+            watcher.EnableRaisingEvents = true;
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            context.UnregisterReceiver(listener);
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("VpnBridge", error, "watching the VPN command result failed");
         }
 
-        void Received(Intent intent)
+        if (read() is { } existing)
         {
-            if (intent.GetStringExtra(ExtraCommandId) == id && read() is { } result)
+            return existing;
+        }
+
+        send();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            while (true)
             {
-                completion.TrySetResult(result);
+                deadline.Token.ThrowIfCancellationRequested();
+                if (read() is { } result)
+                {
+                    return result;
+                }
+
+                await changes.Reader.ReadAsync(deadline.Token).ConfigureAwait(false);
             }
+        }
+        catch (System.OperationCanceledException) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            return read();
+        }
+
+        void ResultChanged(object sender, FileSystemEventArgs change) => changes.Writer.TryWrite(0);
+
+        void WatchFailed(object sender, ErrorEventArgs change)
+        {
+            var ex = change.GetException();
+            using var error = global::Java.Lang.Throwable.FromException(ex);
+            global::Android.Util.Log.Warn("VpnBridge", error, "watching the VPN command result was interrupted");
+            changes.Writer.TryWrite(0);
         }
     }
 
@@ -1713,13 +1738,12 @@ public static class VpnBridge
         }
     }
 
-    internal static void WriteCommandResult(Context context, string id, string payload)
+    internal static void WriteCommandResult(string id, string payload)
     {
         var path = Path.Combine(CommandFolder(id), "result.json");
         try
         {
             WriteAtomic(path, payload);
-            PublishCommandResult(context, id);
         }
         catch (DirectoryNotFoundException)
         {
@@ -1728,13 +1752,6 @@ public static class VpnBridge
         {
             global::Android.Util.Log.Warn("VpnBridge", "writing the VPN command result failed: " + ex);
         }
-    }
-
-    internal static void PublishCommandResult(Context context, string id)
-    {
-        using var intent = Broadcast(context, ActionCommandResult);
-        intent.PutExtra(ExtraCommandId, id);
-        context.SendBroadcast(intent);
     }
 
     private static string CommandFolder(string id) =>

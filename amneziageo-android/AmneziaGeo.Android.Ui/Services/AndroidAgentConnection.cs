@@ -2649,7 +2649,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         catch (Exception ex)
@@ -5571,9 +5571,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             var window = TimeSpan.FromSeconds(3);
             var context = Application.Context;
-            var ack = await VpnBridge.WaitForCommandResultAsync(context, rename.RequestId,
-                () => VpnBridge.ReadSessionRenameAck(rename), () => VpnBridge.RequestSessionRename(context),
-                window, _geoChecks.Token).ConfigureAwait(false);
+            var ack = await VpnBridge.WaitForSessionRenameAckAsync(context, rename, window, _geoChecks.Token).ConfigureAwait(false);
             if (ack is not null)
             {
                 return ack.Applied;
@@ -5798,7 +5796,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 _subscriptionMonitorGate.Release();
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         catch (Exception ex)
@@ -5935,7 +5933,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             _log.Warn("sub", "the tunnel did not stop for a configuration refresh", ex);
         }
-        catch (OperationCanceledException ex) when (_geoChecks.IsCancellationRequested)
+        catch (System.OperationCanceledException ex) when (_geoChecks.IsCancellationRequested)
         {
             _log.Warn("sub", "restarting the tunnel for a configuration refresh was cancelled", ex);
         }

@@ -1167,7 +1167,6 @@ public sealed class GeoVpnService : VpnService
         }
 
         VpnBridge.WriteSessionRenameAck(rename, applied);
-        VpnBridge.PublishCommandResult(this, rename.RequestId);
     }
 
     private bool IsCurrentSession(string sessionId)
@@ -2107,12 +2106,13 @@ public sealed class GeoVpnService : VpnService
                 var payload = await CardProbe
                     .RunAsync(request.Servers, request.CarriesDefault, socket => Protect(socket.Handle.ToInt32()), CancellationToken.None)
                     .ConfigureAwait(false);
-                VpnBridge.WriteCommandResult(this, id!, payload);
+                VpnBridge.WriteCommandResult(id!, payload);
             }
             catch (Exception ex)
             {
                 global::Android.Util.Log.Warn("GeoVpnService", "the card probe failed: " + ex);
-                VpnBridge.WriteCommandResult(this, id!, CardProbe.Path(bypassed: false, request.CarriesDefault));
+                var payload = CardProbe.Path(bypassed: false, request.CarriesDefault);
+                VpnBridge.WriteCommandResult(id!, payload);
             }
         });
     }
@@ -2143,7 +2143,7 @@ public sealed class GeoVpnService : VpnService
                     : $"the server of {request.Name} could not be asked before the tunnel leaves {standing}");
             }
 
-            VpnBridge.WriteCommandResult(this, id!, verdict);
+            VpnBridge.WriteCommandResult(id!, verdict);
         });
     }
 
@@ -2203,14 +2203,15 @@ public sealed class GeoVpnService : VpnService
                 var options = new TargetProbeOptions(request.Target, request.Path, request.Taken, request.UploadUrl,
                     socket => Protect(socket.Handle.ToInt32()), request.OwnUpload);
                 var report = await TargetProbe.RunAsync(options, CancellationToken.None).ConfigureAwait(false);
-                VpnBridge.WriteCommandResult(this, id!, report.ToPayload());
+                var payload = report.ToPayload();
+                VpnBridge.WriteCommandResult(id!, payload);
             }
             catch (Exception ex)
             {
                 global::Android.Util.Log.Warn("GeoVpnService", "the probe failed: " + ex);
-                VpnBridge.WriteCommandResult(this, id!, TargetProbe
-                    .Refused(request.Target, request.Path, ProbeVerdicts.PathUnavailable)
-                    .ToPayload());
+                var report = TargetProbe.Refused(request.Target, request.Path, ProbeVerdicts.PathUnavailable);
+                var payload = report.ToPayload();
+                VpnBridge.WriteCommandResult(id!, payload);
             }
         });
     }
@@ -2847,13 +2848,13 @@ public sealed class GeoVpnService : VpnService
                     {
                         await changes.Reader.ReadAsync(wake.Token).ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    catch (System.OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
                     }
                 }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         finally
@@ -3534,7 +3535,7 @@ public sealed class GeoVpnService : VpnService
             await loss.WaitForFirstAnswerAsync(wait.Token).ConfigureAwait(false);
             return _handle == handle && !ct.IsCancellationRequested;
         }
-        catch (OperationCanceledException) when (wait.IsCancellationRequested)
+        catch (System.OperationCanceledException) when (wait.IsCancellationRequested)
         {
             return !ct.IsCancellationRequested && _handle == handle && !loss.Answering && reaches() is false
                 ? null
@@ -3582,12 +3583,12 @@ public sealed class GeoVpnService : VpnService
                     var committed = TimeSpan.FromMilliseconds(50);
                     await Task.Delay(committed, deadline.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (!deadline.IsCancellationRequested)
+                catch (System.OperationCanceledException) when (!deadline.IsCancellationRequested)
                 {
                 }
             }
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (System.OperationCanceledException) when (deadline.IsCancellationRequested)
         {
         }
         finally

@@ -1,4 +1,7 @@
 using System.Net;
+using System.ServiceProcess;
+using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Logging;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
@@ -23,7 +26,8 @@ internal sealed class Cli(
     BackupService backupService,
     GeoConfigurator geoConfigurator,
     IGeoFileStore geoFiles,
-    LogLevelWatcher logSettings)
+    LogLevelWatcher logSettings,
+    ILogger<Cli> logger)
 {
     /// <summary>
     /// Runs the subcommand matching the given arguments.
@@ -39,7 +43,7 @@ internal sealed class Cli(
                     var reconcile = logSettings.ReconcileTunnelAsync(loaded, levelCts.Token);
                     try
                     {
-                        await tunnelRunner.RunAsync(name).ConfigureAwait(false);
+                        return await RunTunnelAsync(name).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -48,7 +52,6 @@ internal sealed class Cli(
                     }
                 }
 
-                return 0;
             case ["install", var name, var configPath]:
                 return await InstallTunnelAsync(name, configPath);
             case ["uninstall", var name]:
@@ -456,6 +459,24 @@ internal sealed class Cli(
     {
         await configRepo.RemoveAsync(name);
         Console.WriteLine($"removed config {name}");
+        return 0;
+    }
+
+    private async Task<int> RunTunnelAsync(string name)
+    {
+        if (WindowsServiceHelpers.IsWindowsService())
+        {
+            var text = await store.GetConfigTextAsync(name).ConfigureAwait(false);
+            if (XrayLinkCodec.IsLink(text))
+            {
+                var serviceName = TunnelPaths.ServiceName(name);
+                using var service = new ManagedTunnelService(serviceName, ct => tunnelRunner.RunAsync(name, ct), logger);
+                ServiceBase.Run(service);
+                return service.ExitCode == 0 ? 0 : 1;
+            }
+        }
+
+        await tunnelRunner.RunAsync(name).ConfigureAwait(false);
         return 0;
     }
 

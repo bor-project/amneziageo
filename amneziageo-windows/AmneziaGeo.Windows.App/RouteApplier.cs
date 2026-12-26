@@ -9,7 +9,7 @@ namespace AmneziaGeo.Windows.App;
 internal sealed class RouteApplier(
     RouteManager routes,
     WindowsFirewall firewall,
-    UapiClient uapi,
+    ITunnelAllowedIps allowedIps,
     string tunnelName,
     string? peerPublicKey,
     Func<(IPAddress? Gateway, uint InterfaceIndex)> hopProvider,
@@ -135,7 +135,7 @@ internal sealed class RouteApplier(
             return false;
         }
 
-        uapi.AddAllowedIps(tunnelName, peerPublicKey, [Cidr(address)]);
+        allowedIps.AddAllowedIps(tunnelName, peerPublicKey, [Cidr(address)]);
         // The attempt that discovered this address is still waiting, carrying the source address it was given
         // before the route existed. A route cannot move it, so it is aborted and the app opens a new one.
         synReset.Abort([address]);
@@ -165,7 +165,7 @@ internal sealed class RouteApplier(
             }
         }
 
-        if (!uapi.AddAllowedIps(tunnelName, peerPublicKey, cidrs))
+        if (!allowedIps.AddAllowedIps(tunnelName, peerPublicKey, cidrs))
         {
             routes.RemoveTunnelRoutes(taken, index.Value);
             return [];
@@ -198,7 +198,7 @@ internal sealed class RouteApplier(
             cidrs.Add(Cidr(address));
         }
 
-        uapi.QueueRemoveAllowedIps(tunnelName, peerPublicKey, cidrs);
+        allowedIps.QueueRemoveAllowedIps(tunnelName, peerPublicKey, cidrs);
     }
 
     private static string Cidr(IPAddress address)

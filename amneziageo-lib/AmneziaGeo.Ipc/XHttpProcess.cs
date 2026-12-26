@@ -2,10 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using AmneziaGeo.Decl;
-using Microsoft.Win32.SafeHandles;
 
 namespace AmneziaGeo.Ipc;
 
@@ -19,7 +17,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
     private readonly bool _modern;
     private string _failureCode = "";
     private readonly Process _process;
-    private readonly ProcessJob? _job;
+    private readonly IDisposable? _job;
     private readonly Action<string, Exception?>? _note;
     private readonly Action<XHttpPressure>? _pressure;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -32,7 +30,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    private XHttpProcess(Process process, ProcessJob? job, int port, Action<string, Exception?>? note, Action<XHttpPressure>? pressure, bool modern)
+    private XHttpProcess(Process process, IDisposable? job, int port, Action<string, Exception?>? note, Action<XHttpPressure>? pressure, bool modern)
     {
         _modern = modern;
         _process = process;
@@ -112,7 +110,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
         await CheckVersionAsync(executable, ct, modern).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         reservation.Dispose();
-        var (process, job) = StartOwned(Command(executable));
+        var (process, job) = StartOwned(OwnedChildProcess.Command(executable));
         var carrier = new XHttpProcess(process, job, port, note, pressure, modern);
         try
         {
@@ -149,30 +147,9 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
         }
     }
 
-    internal static ProcessStartInfo Command(string executable, params string[] arguments)
-    {
-        var start = new ProcessStartInfo
-        {
-            FileName = executable,
-            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))!,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-        };
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        return start;
-    }
-
     internal static async Task CheckVersionAsync(string executable, CancellationToken ct, bool modern = false)
     {
-        var (process, job) = StartOwned(Command(executable, "version"));
+        var (process, job) = StartOwned(OwnedChildProcess.Command(executable, "version"));
         using (process)
         using (job)
         using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -196,34 +173,16 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
             }
             finally
             {
-                Kill(process);
+                OwnedChildProcess.Kill(process);
                 await process.WaitForExitAsync().ConfigureAwait(false);
                 await Task.WhenAll(output, errors).ConfigureAwait(false);
             }
         }
     }
 
-    private static (Process Process, ProcessJob? Job) StartOwned(ProcessStartInfo start)
+    private static (Process Process, IDisposable? Job) StartOwned(ProcessStartInfo start)
     {
-        var process = new Process { StartInfo = start };
-        var job = OperatingSystem.IsWindows() ? ProcessJob.Create() : null;
-        try
-        {
-            if (!process.Start())
-            {
-                throw new TransportProxyFault("xhttp-runtime-start");
-            }
-
-            job?.Attach(process);
-            return (process, job);
-        }
-        catch
-        {
-            Kill(process);
-            job?.Dispose();
-            process.Dispose();
-            throw;
-        }
+        return OwnedChildProcess.Start(start, static () => new TransportProxyFault("xhttp-runtime-start"));
     }
 
     private async Task DrainAsync(StreamReader reader)
@@ -261,7 +220,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
         try
         {
             await CheckVersionAsync(ExecutablePath, deadline.Token, true).ConfigureAwait(false);
-            var (process, job) = StartOwned(Command(ExecutablePath, "probe"));
+            var (process, job) = StartOwned(OwnedChildProcess.Command(ExecutablePath, "probe"));
             using (process)
             using (job)
             {
@@ -285,7 +244,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
                 }
                 finally
                 {
-                    Kill(process);
+                    OwnedChildProcess.Kill(process);
                     await process.WaitForExitAsync().ConfigureAwait(false);
                     await Task.WhenAll(output, errors).ConfigureAwait(false);
                 }
@@ -357,7 +316,7 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
     {
         Interlocked.Exchange(ref _stopping, 1);
         _job?.Dispose();
-        Kill(_process);
+        OwnedChildProcess.Kill(_process);
         try
         {
             await Completion.WaitAsync(StopTimeout).ConfigureAwait(false);
@@ -368,109 +327,4 @@ public sealed class XHttpProcess : IDisposable, IAsyncDisposable
         }
     }
 
-    private static void Kill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-        }
-    }
-
-    private sealed class ProcessJob : SafeHandleZeroOrMinusOneIsInvalid
-    {
-        /// <summary>
-        /// ctor
-        /// </summary>
-        private ProcessJob() : base(ownsHandle: true)
-        {
-        }
-
-        public static ProcessJob Create()
-        {
-            var job = CreateJobObject(0, null);
-            if (job.IsInvalid)
-            {
-                var error = Marshal.GetLastPInvokeError();
-                job.Dispose();
-                throw new Win32Exception(error);
-            }
-
-            var limits = new JobLimits { BasicLimitInformation = new BasicLimits { LimitFlags = 0x00002000 } };
-            if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<JobLimits>()))
-            {
-                var error = Marshal.GetLastPInvokeError();
-                job.Dispose();
-                throw new Win32Exception(error);
-            }
-
-            return job;
-        }
-
-        public void Attach(Process process)
-        {
-            if (!AssignProcessToJobObject(this, process.SafeHandle))
-            {
-                throw new Win32Exception(Marshal.GetLastPInvokeError());
-            }
-        }
-
-        protected override bool ReleaseHandle() => CloseHandle(handle);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct BasicLimits
-        {
-            public long PerProcessUserTimeLimit;
-            public long PerJobUserTimeLimit;
-            public uint LimitFlags;
-            public nuint MinimumWorkingSetSize;
-            public nuint MaximumWorkingSetSize;
-            public uint ActiveProcessLimit;
-            public nuint Affinity;
-            public uint PriorityClass;
-            public uint SchedulingClass;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct IoCounters
-        {
-            public ulong ReadOperationCount;
-            public ulong WriteOperationCount;
-            public ulong OtherOperationCount;
-            public ulong ReadTransferCount;
-            public ulong WriteTransferCount;
-            public ulong OtherTransferCount;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct JobLimits
-        {
-            public BasicLimits BasicLimitInformation;
-            public IoCounters IoInfo;
-            public nuint ProcessMemoryLimit;
-            public nuint JobMemoryLimit;
-            public nuint PeakProcessMemoryUsed;
-            public nuint PeakJobMemoryUsed;
-        }
-
-        [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern ProcessJob CreateJobObject(nint attributes, string? name);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetInformationJobObject(ProcessJob job, int infoClass, ref JobLimits info, uint length);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool AssignProcessToJobObject(ProcessJob job, SafeProcessHandle process);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CloseHandle(nint handle);
-    }
 }

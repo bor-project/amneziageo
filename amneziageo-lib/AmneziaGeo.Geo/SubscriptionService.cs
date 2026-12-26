@@ -35,7 +35,7 @@ public sealed record SubscriptionOutcome(IpcAck Ack, int Added, int Updated, int
 /// </summary>
 public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscriptionLibrary library)
 {
-    internal bool XrayImportEnabled { get; init; } = XrayLinkCodec.ImportEnabled;
+    public bool XrayImportEnabled { get; init; } = XrayLinkCodec.ImportEnabled;
     /// <summary>
     /// Заводит подписку по адресу и читает её сразу. Аргументы: адрес, необязательное имя и необязательное имя
     /// единственной конфигурации, которую подписка принесёт.

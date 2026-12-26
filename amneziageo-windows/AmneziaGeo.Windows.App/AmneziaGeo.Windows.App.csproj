@@ -132,6 +132,20 @@
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
   </PropertyGroup>
 
+  <Target Name="StageXrayCore" BeforeTargets="AssignTargetPaths"
+          Condition="'$(DesignTimeBuild)' != 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
+    <PropertyGroup>
+      <XrayRuntimeDirectory Condition="'$(XrayRuntimeDirectory)' == ''">$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)xray/$(TunnelArch)</XrayRuntimeDirectory>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../tools/get-xray.ps1&quot; -Arch $(TunnelArch) -Destination &quot;$(XrayRuntimeDirectory)&quot;" />
+    <ItemGroup>
+      <None Include="$(XrayRuntimeDirectory)/xray.exe" Link="xray.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(XrayRuntimeDirectory)/geoip.dat" Link="geoip.dat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(XrayRuntimeDirectory)/geosite.dat" Link="geosite.dat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <None Include="$(XrayRuntimeDirectory)/LICENSE" Link="licenses/xray/LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
   <Target Name="StageOpenSslMsQuic" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <_OpenSslMsQuic>$(PkgMicrosoft_Native_Quic_MsQuic_OpenSSL)/build/native/bin/$(TunnelArch)/msquic.dll</_OpenSslMsQuic>

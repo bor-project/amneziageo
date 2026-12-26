@@ -378,7 +378,10 @@ internal partial class ConfigViewModel : ViewModelBase
     /// </summary>
     public bool ShowSectionTransport => IsImportManual && !SectionIsSubscription && !ShowXrayImportNotice;
 
-    public bool ShowXrayImportNotice => XraySubscriptionUnavailable || XrayLinkCodec.IsImportBlocked(SectionConfigText);
+    private bool _supportsXray;
+
+    public bool ShowXrayImportNotice => XraySubscriptionUnavailable
+        || (!_supportsXray && XrayLinkCodec.IsImportBlocked(SectionConfigText));
 
     public bool ShowSubscriptionImportHint => SectionIsSubscription && !XraySubscriptionUnavailable;
 
@@ -760,7 +763,7 @@ internal partial class ConfigViewModel : ViewModelBase
     private IReadOnlyList<TransportProxySummary> _transportProxies = [];
 
     public ProfilePresentation OpenProfile => OpenConfig is { } name && _transportEntries.TryGetValue(name, out var entry)
-        ? ProfilePresentation.Select(entry.IsXray)
+        ? ProfilePresentation.Select(entry.IsXray, _supportsXray)
         : ProfilePresentation.Select(false);
 
     [ObservableProperty]
@@ -774,7 +777,17 @@ internal partial class ConfigViewModel : ViewModelBase
     {
         _multiServer = snapshot.MultiServer;
         _transportProxies = snapshot.TransportProxies ?? _transportProxies;
-        Apply(snapshot.Configs);
+        var previousProfile = OpenProfile;
+        var capabilityChanged = _supportsXray != snapshot.SupportsXray;
+        _supportsXray = snapshot.SupportsXray;
+        ApplyEntries(snapshot.Configs, previousProfile);
+        if (capabilityChanged)
+        {
+            OnPropertyChanged(nameof(ShowXrayImportNotice));
+            OnPropertyChanged(nameof(ShowSubscriptionImportHint));
+            OnPropertyChanged(nameof(CanSaveSectionConfig));
+            SaveSectionCommand.NotifyCanExecuteChanged();
+        }
         if (DraftDetails is null)
         {
             SectionTransport?.ApplyProxyCatalog(_transportProxies, null, false);
@@ -793,6 +806,11 @@ internal partial class ConfigViewModel : ViewModelBase
     public void Apply(IReadOnlyList<ConfigEntry> entries)
     {
         var previousProfile = OpenProfile;
+        ApplyEntries(entries, previousProfile);
+    }
+
+    private void ApplyEntries(IReadOnlyList<ConfigEntry> entries, ProfilePresentation previousProfile)
+    {
         _transportEntries = entries.ToDictionary(one => one.Name, StringComparer.Ordinal);
         if (previousProfile != OpenProfile)
         {
@@ -844,6 +862,7 @@ internal partial class ConfigViewModel : ViewModelBase
             }
 
             // Состояние подключения ставит ConnectionViewModel: круг карточки идёт за кнопкой в шапке.
+            existing.SupportsXray = _supportsXray;
             existing.IsXray = entry.IsXray;
             existing.Endpoint = entry.Endpoint;
             existing.GeoSplit = entry.GeoSplit;
@@ -1685,7 +1704,7 @@ internal partial class ConfigViewModel : ViewModelBase
             {
                 bundle++;
             }
-            else if (item.Config is { } config && XrayLinkCodec.IsImportBlocked(config.ConfText))
+            else if (!_supportsXray && item.Config is { } config && XrayLinkCodec.IsImportBlocked(config.ConfText))
             {
                 blockedXray = true;
             }

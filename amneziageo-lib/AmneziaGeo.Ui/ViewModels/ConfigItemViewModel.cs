@@ -21,7 +21,12 @@ internal partial class ConfigItemViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CardActionText))]
     private bool _isXray;
 
-    public ProfilePresentation Profile => ProfilePresentation.Select(IsXray);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Profile))]
+    [NotifyPropertyChangedFor(nameof(CardActionText))]
+    private bool _supportsXray;
+
+    public ProfilePresentation Profile => ProfilePresentation.Select(IsXray, SupportsXray);
 
     private readonly ObservableCollection<CardTag> _tags = [];
 

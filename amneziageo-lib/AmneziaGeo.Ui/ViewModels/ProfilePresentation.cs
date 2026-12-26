@@ -7,7 +7,8 @@ namespace AmneziaGeo.Ui.ViewModels;
 internal abstract class ProfilePresentation
 {
     private static readonly ProfilePresentation WireGuard = new WireGuardProfile();
-    private static readonly ProfilePresentation Xray = new XrayProfile();
+    private static readonly ProfilePresentation Xray = new XrayProfile(false);
+    private static readonly ProfilePresentation XrayAvailable = new XrayProfile(true);
 
     public abstract bool SupportsTransportProxy { get; }
     public abstract bool CanConnect { get; }
@@ -15,7 +16,15 @@ internal abstract class ProfilePresentation
     public abstract bool CanExportConf { get; }
     public abstract string ExportLink(string text, string name);
 
-    public static ProfilePresentation Select(bool isXray) => isXray ? Xray : WireGuard;
+    public static ProfilePresentation Select(bool isXray, bool supportsXray = false)
+    {
+        if (!isXray)
+        {
+            return WireGuard;
+        }
+
+        return supportsXray ? XrayAvailable : Xray;
+    }
 
     private sealed class WireGuardProfile : ProfilePresentation
     {
@@ -28,7 +37,15 @@ internal abstract class ProfilePresentation
     private sealed class XrayProfile : ProfilePresentation
     {
         public override bool SupportsTransportProxy => false;
-        public override bool CanConnect => false;
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public XrayProfile(bool canConnect)
+        {
+            CanConnect = canConnect;
+        }
+
+        public override bool CanConnect { get; }
         public override bool CanExportConf => false;
         public override string ExportLink(string text, string name) => text.Trim();
     }

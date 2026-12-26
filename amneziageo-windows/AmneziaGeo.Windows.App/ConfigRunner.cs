@@ -57,6 +57,7 @@ internal sealed partial class ConfigRunner(
     private static readonly TimeSpan _cleanupWait = TimeSpan.FromSeconds(10);
 
     private string _config = string.Empty;
+    private bool _isXray;
     private AppSettings _settings = new();
 
     // Liveness tracking. -1 forces the first poll after (re)connect to seed the baseline rather than count as
@@ -264,7 +265,9 @@ internal sealed partial class ConfigRunner(
             return;
         }
 
-        await ProjectRoutingAsync(config, ct);
+        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
+        _isXray = XrayLinkCodec.IsLink(text);
+        await ProjectRoutingAsync(config, ct).ConfigureAwait(false);
         ReapForeignTunnels(roster.Standing(config));
         Stop(config);
 
@@ -291,7 +294,10 @@ internal sealed partial class ConfigRunner(
         _recovery = new LinkRecovery(_ladder, _settings.DeadThresholdSeconds);
         _hold.Raised();
         _ = KeepBasesAsync(ct);
-        await MonitorPeerAsync(config, ct).ConfigureAwait(false);
+        if (!_isXray)
+        {
+            await MonitorPeerAsync(config, ct).ConfigureAwait(false);
+        }
 
         try
         {
@@ -404,7 +410,10 @@ internal sealed partial class ConfigRunner(
                 _lastTxBytes = -1;
                 _hold.Raised();
                 _ = KeepBasesAsync(ct);
-                await MonitorPeerAsync(config, ct).ConfigureAwait(false);
+                if (!_isXray)
+                {
+                    await MonitorPeerAsync(config, ct).ConfigureAwait(false);
+                }
 
                 // The session that follows is a new one: it is judged from the bottom of the ladder again.
                 _recovery.Reset();
@@ -494,10 +503,13 @@ internal sealed partial class ConfigRunner(
             var nodes = Array.Empty<LinkedVpnNode>();
             try
             {
-                nodes = await VpnNodesAsync(config, ct).ConfigureAwait(false);
-                if (nodes.Length < 2)
+                if (!_isXray)
                 {
-                    candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
+                    nodes = await VpnNodesAsync(config, ct).ConfigureAwait(false);
+                    if (nodes.Length < 2)
+                    {
+                        candidates = await TransportProxyCatalog.For(store).FailoverAsync(config, ct).ConfigureAwait(false);
+                    }
                 }
 
                 network = await WaitForNetworkAsync(config, ct, automatic: nodes.Length > 1 || candidates is not null).ConfigureAwait(false);
@@ -693,7 +705,9 @@ internal sealed partial class ConfigRunner(
         }
 
         var text = await source.GetConfigTextAsync(member, ct).ConfigureAwait(false) ?? string.Empty;
-        var endpoint = WgConfigEditor.GetEndpoint(text);
+        var endpoint = XrayLinkCodec.TryRead(text, out var xrayEndpoint)
+            ? $"{xrayEndpoint.Host}:{xrayEndpoint.Port}"
+            : WgConfigEditor.GetEndpoint(text);
         if (TunnelEndpoint.Parse(endpoint) is not { } target)
         {
             return new NetworkTarget(string.Empty, [], false);
@@ -1123,7 +1137,7 @@ internal sealed partial class ConfigRunner(
             if (Enum.TryParse<ConnectFailureReason>(failure, out var reason))
             {
                 window.Failure(reason);
-                if (reason == ConnectFailureReason.UnderlayUnreachable || window.Over(DateTimeOffset.UtcNow))
+                if (_isXray || reason == ConnectFailureReason.UnderlayUnreachable || window.Over(DateTimeOffset.UtcNow))
                 {
                     break;
                 }
@@ -1138,6 +1152,30 @@ internal sealed partial class ConfigRunner(
             }
 
             var pipeWait = remaining < _statusPoll ? remaining : _statusPoll;
+            if (_isXray)
+            {
+                var timeoutMs = Math.Max(1, (int)pipeWait.TotalMilliseconds);
+                var state = await RuntimeSnapshotPipe.ReadXrayStateAsync(member, startupPid, timeoutMs, logger, ct).ConfigureAwait(false);
+                if (state is not null)
+                {
+                    sawService = true;
+                    window.Answer(DateTimeOffset.UtcNow);
+                    if (state == "ready")
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        control.SetProtection(member, null, ct);
+                        return ConnectOutcome.Success;
+                    }
+                }
+                else
+                {
+                    startupPid = 0;
+                }
+
+                await service.WaitAsync(pipeWait, ct).ConfigureAwait(false);
+                continue;
+            }
+
             var peerStatus = await uapi.ReadStartupPeerAsync(member, startupPid, pipeWait, ct).ConfigureAwait(false);
             if (peerStatus is { } status)
             {
@@ -1295,6 +1333,11 @@ internal sealed partial class ConfigRunner(
         var storedMessage = await store.GetSettingAsync(TunnelPaths.ConnectMessageKey(member), ct);
         var stored = Enum.TryParse<ConnectFailureReason>(storedReason, out var parsed) ? parsed : ConnectFailureReason.Unknown;
 
+        if (_isXray && stored != ConnectFailureReason.Unknown)
+        {
+            return new ConnectOutcome(false, stored, TrimDetail(storedMessage));
+        }
+
         // A carrier that refused the connection outright silences the handshake exactly like an unreachable
         // server, so the stored reason wins - otherwise a permanent fault is retried forever.
         if (stored == ConnectFailureReason.TransportRejected)
@@ -1427,6 +1470,12 @@ internal sealed partial class ConfigRunner(
     private RecoveryStep? Sample(string member)
     {
         _serviceLost = false;
+        if (_isXray)
+        {
+            _serviceLost = serviceManager.QueryState(member) is not ("RUNNING" or "PENDING");
+            return _serviceLost ? RecoveryStep.Restart : null;
+        }
+
         if (uapi.TryGetPeerStatus(member) is not { } status)
         {
             // UAPI momentarily unreadable - inconclusive, not a reason to touch a live session. A service that has

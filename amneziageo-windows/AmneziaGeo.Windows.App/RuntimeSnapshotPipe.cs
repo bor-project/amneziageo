@@ -14,6 +14,7 @@ namespace AmneziaGeo.Windows.App;
 internal static class RuntimeSnapshotPipe
 {
     public const string OpCancelStartup = "cancel-start";
+    public const string OpXrayState = "xray-state";
     public const string OpGateway = "gateway";
     public const string OpPrepareHotspot = "prepare-hotspot";
     public const string OpProtection = "protection";
@@ -301,6 +302,11 @@ internal static class RuntimeSnapshotPipe
         CancellationToken ct)
     {
         return ReadAsync<GatewaySession>(tunnel, OpGateway, logger, ct);
+    }
+
+    internal static Task<string?> ReadXrayStateAsync(string name, uint pid, int timeoutMs, ILogger logger, CancellationToken ct)
+    {
+        return ReadAsync<string>(name, OpXrayState, logger, ct, pid, timeoutMs);
     }
 
     private static async Task<T?> ReadAsync<T>(

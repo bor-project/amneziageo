@@ -633,7 +633,7 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, "import-config requires a name and config text");
         }
 
-        if (XrayLinkCodec.IsImportBlocked(args[1]))
+        if (!XrayProcess.Available && XrayLinkCodec.IsImportBlocked(args[1]))
         {
             return ProfileImport.XrayImportRefusal();
         }
@@ -824,7 +824,7 @@ internal partial class AgentStatusBroker(
         {
             var scope = CurrentScope;
             var settings = await new SettingsStore(scope.Store).LoadAsync(CancellationToken.None).ConfigureAwait(false);
-            var outcome = await new SubscriptionService(geoHttp, scope.Store, new ScopeLibrary(this, scope))
+            var outcome = await Subscriptions(scope)
                 .CheckForConfigAsync(config, CancellationToken.None, settings.SubscriptionAutoRefresh).ConfigureAwait(false);
             if (activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
             {
@@ -842,7 +842,13 @@ internal partial class AgentStatusBroker(
     private SubscriptionService Subscriptions()
     {
         var scope = CurrentScope;
-        return new SubscriptionService(geoHttp, scope.Store, new ScopeLibrary(this, scope));
+        return Subscriptions(scope);
+    }
+
+    private SubscriptionService Subscriptions(BrokerScope scope)
+    {
+        var library = new ScopeLibrary(this, scope);
+        return new SubscriptionService(geoHttp, scope.Store, library) { XrayImportEnabled = XrayProcess.Available };
     }
 
     // Библиотека конфигураций того пользователя, чьё соединение обслуживается.
@@ -4320,7 +4326,7 @@ internal partial class AgentStatusBroker(
         var probeConfig = probeTarget ?? string.Empty;
         var probeOffer = offered.Find(entry => entry.Config == probeConfig).Offer ?? ServerOffer.None;
         var probe = ProbeOffer.From(probeConfig, probeOffer);
-        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted, SupportsLogFollow = true };
+        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted, SupportsLogFollow = true, SupportsXray = XrayProcess.Available };
     }
 
     /// <summary>

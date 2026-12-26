@@ -33,6 +33,8 @@ internal sealed partial class TunnelRunner(
     ILogger<TunnelRunner> logger)
 {
     private readonly WindowsProtection _protection = new();
+    private XrayTunnelEngine? _xray;
+    private ITunnelAllowedIps EngineDestinations => _xray is null ? uapi : XrayAllowedDestinations.Instance;
 
     // Effective MTU when a config has no explicit value.
 
@@ -108,7 +110,7 @@ internal sealed partial class TunnelRunner(
     /// <summary>
     /// Runs the native tunnel service loop.
     /// </summary>
-    public async Task RunAsync(string name)
+    public async Task RunAsync(string name, CancellationToken ct = default)
     {
         var attempt = DateTime.UtcNow;
         using var turn = await TunnelTurn.TakeAsync(TunnelPaths.TurnFile(name), _turnBudget, passing: true).ConfigureAwait(false);
@@ -131,7 +133,7 @@ internal sealed partial class TunnelRunner(
                 await RoutingCacheRepair.ApplyAsync(store, name).ConfigureAwait(false);
             }
 
-            await RunInnerAsync(name);
+            await RunInnerAsync(name, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
         {
@@ -185,8 +187,9 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    private async Task RunInnerAsync(string name)
+    private async Task RunInnerAsync(string name, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var connectSw = Stopwatch.StartNew();
         logger.LogInformation("{Name}: setting up the connection", name);
         uapi.Open(name);
@@ -216,7 +219,8 @@ internal sealed partial class TunnelRunner(
         }
 
         var node = await store.GetSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false) ?? string.Empty;
-        var linked = node.Length > 0;
+        var isXray = XrayLinkCodec.IsLink(config);
+        var linked = !isXray && node.Length > 0;
         if (linked)
         {
             await store.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false);
@@ -235,9 +239,17 @@ internal sealed partial class TunnelRunner(
         _duties = duties;
 
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
-        var offer = linked ? ServerOffer.None
+        if (isXray)
+        {
+            var profile = XrayClientProfile.Read(config)
+                ?? throw new ConnectFailureException(ConnectFailureReason.ConfigInvalid, "This Xray link uses unsupported or invalid settings.");
+            var defaults = XrayTunSettings.Resolve(transport);
+            _xray = new XrayTunnelEngine(name, profile, defaults);
+        }
+
+        var offer = linked || isXray ? ServerOffer.None
             : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
-        var selectedProxy = linked ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
+        var selectedProxy = linked || isXray ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
         await RunningTransportState.WriteAsync(store, name, RunningTransportProxy.From(selectedProxy, original), logger).ConfigureAwait(false);
         var proxyTransport = selectedProxy is null ? null : WindowsProxyTransport.For(selectedProxy.Record.Proxy.Transport);
         var useCarrier = selectedProxy is not null;
@@ -250,7 +262,7 @@ internal sealed partial class TunnelRunner(
             ? await DialAddressAsync(selectedProxy!.Record.Proxy.Host, dial).ConfigureAwait(false)
                 ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The selected proxy has no reachable address.")
             : null;
-        var effectiveMtu = MtuPlan.ResolveForLink(transport, config);
+        var effectiveMtu = _xray?.Settings.Mtu ?? MtuPlan.ResolveForLink(transport, config);
         if (selectedProxy is not null)
         {
             logger.LogDebug("{Name}: the tunnel uses {Transport} at {Host}:{Port} for {Target}:{TargetPort}",
@@ -331,7 +343,7 @@ internal sealed partial class TunnelRunner(
         // AAAA is answered NODATA so clients fall back to A, and the adapter carries no IPv6 address or routes.
         // A partial dual stack would open a v6 leak/blackhole, so the whole v6 path is gated on this one flag.
         // The config owns this because the server behind it may or may not have an IPv6 address.
-        var stripV6 = !Ipv6Plan.Enabled(transport, original);
+        var stripV6 = !(_xray?.Settings.Ipv6 ?? Ipv6Plan.Enabled(transport, original));
 
         // Domain tracking in split mode, and on a tunnel of the set that carries only what names it: there the
         // full tunnel belongs to another one, and a name its own rule matched reaches it by route alone.
@@ -453,13 +465,17 @@ internal sealed partial class TunnelRunner(
         // Split starts with those and the resolver infrastructure, and a database destination earns its /32 on
         // contact. Materializing a geo database up front is what put thousands of routes on the adapter.
         var startupRoutes = geoSplit ? resolverRoutes.Union(standing.All).ToList() : geoRoutes;
-        var allowedIps = AllowedIpsResolver.Build(geoSplit, WgConfigEditor.GetAllowedIps(config), startupRoutes);
+        var declaredRoutes = _xray?.DefaultRoutes ?? WgConfigEditor.GetAllowedIps(config);
+        var allowedIps = AllowedIpsResolver.Build(geoSplit, declaredRoutes, startupRoutes);
         if (stripV6)
         {
             // v4-only tunnel: strip IPv6 routes and the IPv6 interface Address so the adapter is purely v4
             // (a dangling v6 adapter address with no v6 routes is exactly the blackhole this mode avoids).
             allowedIps = [.. allowedIps.Where(a => !a.Contains(':'))];
-            config = Ipv6Plan.ForTunnel(config, false);
+            if (!isXray)
+            {
+                config = Ipv6Plan.ForTunnel(config, false);
+            }
         }
 
         // Split /0 into /1 halves so the engine's blanket kill-switch isn't armed.
@@ -471,13 +487,13 @@ internal sealed partial class TunnelRunner(
             allowedIps = [.. allowedIps.Union(geoRoutes, StringComparer.Ordinal)];
         }
 
-        IReadOnlyList<string> fixedRoutes = geoSplit ? inboundRoutes : WgConfigEditor.GetAllowedIps(original);
+        IReadOnlyList<string> fixedRoutes = geoSplit ? inboundRoutes : declaredRoutes;
         if (!geoSplit)
         {
             allowedIps = [.. allowedIps.Union(services.Routes)];
         }
 
-        if (allowedIps.Count == 0)
+        if (allowedIps.Count == 0 && !isXray)
         {
             // Taking the default off a tunnel whose configuration names nothing else leaves it with no ranges at
             // all, and the engine refuses to raise it. It stands on its own address instead, ready for a rule.
@@ -485,7 +501,10 @@ internal sealed partial class TunnelRunner(
             logger.LogInformation("{Name}: nothing is routed through it, so it comes up carrying its own address only", name);
         }
 
-        config = WgConfigEditor.ApplyAllowedIps(config, allowedIps);
+        if (!isXray)
+        {
+            config = WgConfigEditor.ApplyAllowedIps(config, allowedIps);
+        }
         logger.LogDebug("{Name}: the tunnel will accept {Count} address range(s), packet size {Mtu}, carried by a transport proxy: {Carrier} [{Elapsed} ms in]",
             name, allowedIps.Count, effectiveMtu, useCarrier, connectSw.ElapsedMilliseconds);
 
@@ -540,7 +559,9 @@ internal sealed partial class TunnelRunner(
         // DNS at bring-up - full tunnel would otherwise resolve the host through the not-yet-up tunnel and die
         // with "No such host". The stored config keeps the hostname; only this in-memory copy carries the IP.
         // Keep the host on-LAN too, so if it stays a hostname the engine resolves it off-tunnel.
-        var directEndpoint = useCarrier ? null : TunnelEndpoint.Parse(WgConfigEditor.GetEndpoint(config));
+        var directEndpoint = _xray is { } xray
+            ? (xray.Endpoint.IdnHost, xray.Endpoint.Port)
+            : useCarrier ? null : TunnelEndpoint.Parse(WgConfigEditor.GetEndpoint(config));
         var directAddress = directEndpoint is { } parsed
             ? await PinEndpointAsync(name, parsed.Host, dial).ConfigureAwait(false)
             : null;
@@ -551,12 +572,12 @@ internal sealed partial class TunnelRunner(
                 exclusionDomains.Add(endpointParts.Host);
             }
 
-            if (directAddress is not null)
+            if (directAddress is not null && !isXray)
             {
                 config = WgConfigEditor.SetEndpoint(config, new IPEndPoint(directAddress, endpointParts.Port).ToString());
                 logger.LogInformation("the server name {Host} was resolved to {Ip} before the tunnel came up and is held there, so it stays reachable once DNS moves into the tunnel", endpointParts.Host, directAddress);
             }
-            else
+            else if (directAddress is null)
             {
                 logger.LogWarning("the server name {Host} could not be resolved before the tunnel came up; the connection will try to resolve it itself and may fail with 'no such host'", endpointParts.Host);
             }
@@ -564,6 +585,16 @@ internal sealed partial class TunnelRunner(
 
         // Probe for the underlay hop. Read from the endpoint because it keeps an explicit off-tunnel route, so the
         // lookup still answers with the physical gateway after the tunnel's default halves are installed.
+        if (_xray is { } engine)
+        {
+            if (directAddress is null)
+            {
+                throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "No address of the Xray server is reachable.");
+            }
+
+            await engine.PrepareAsync(directAddress, allowedIps, logger, ct).ConfigureAwait(false);
+        }
+
         var underlayProbe = wsServerIp ?? directAddress;
         var routingProbe = underlayProbe?.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.Parse("192.0.2.1") : underlayProbe;
 
@@ -613,7 +644,7 @@ internal sealed partial class TunnelRunner(
             : tunnelResolver;
 
         // One tracker shared by DNS and app paths; created before the tracker starts so its loop stops with the session.
-        using var sessionCts = new CancellationTokenSource();
+        using var sessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         // The VPNs of other programs keep their adapters, the ranges they lead and the way to their servers beside this
         // tunnel.
@@ -629,12 +660,14 @@ internal sealed partial class TunnelRunner(
         // proxy range would otherwise pull into the tunnel. Built before the tracker, which consults it before
         // routing a resolved name into the tunnel.
         var synReset = new SynSentReset(name, loggerFactory.CreateLogger<SynSentReset>());
+        var destinationKey = isXray ? XrayAllowedDestinations.Tunnel : WgConfigEditor.GetPeerPublicKey(config);
+        var destinations = EngineDestinations;
         var applier = new RouteApplier(
             routes,
             firewall,
-            uapi,
+            destinations,
             name,
-            WgConfigEditor.GetPeerPublicKey(config),
+            destinationKey,
             () => routingProbe is null ? (null, 0u) : routes.EndpointHop(routingProbe),
             killSwitch,
             synReset);
@@ -675,7 +708,9 @@ internal sealed partial class TunnelRunner(
         _standing = standing;
         pinnedRoutes.AddRange(inboundReturn);
         var routing = new RoutingCache(applier, liveDestinations, geoSplit, proxyRanges, listDirect, blockRoutes, appSettings.RouteTtlSeconds, loggerFactory.CreateLogger<RoutingCache>(), pinnedRoutes, duties.CarriesDefault);
-        routing.Spare(TunnelAddressCheck.Expected(WgConfigEditor.GetAddresses(config)));
+        var tunnelAddresses = _xray?.Addresses ?? WgConfigEditor.GetAddresses(config);
+        var expectedAddresses = TunnelAddressCheck.Expected(tunnelAddresses);
+        routing.Spare(expectedAddresses);
         var adapterIndex = default(uint?);
         uint? TunnelInterface() => adapterIndex ??= routes.FindTunnelIndex(name);
         SetRangeOwners(routing, standing, peers, TunnelInterface);
@@ -693,7 +728,7 @@ internal sealed partial class TunnelRunner(
         session.SetCache(routing);
         session.SetBypassed(bypassed);
         session.SetPlan(RoutingMode(geoSplit, activeList is not null), activeList?.Name ?? string.Empty,
-            WgConfigEditor.GetAllowedIps(config));
+            allowedIps);
         // The agent answers the UI from its own process, where these caches do not exist, and a rule change is
         // announced the same way instead of being polled for.
         var runningPeer = DescribePeer(node, original, config);
@@ -820,6 +855,13 @@ internal sealed partial class TunnelRunner(
                 return ReportVpnPeerAsync(requireGuard, ct);
             }
 
+            if (op == RuntimeSnapshotPipe.OpXrayState)
+            {
+                var state = _xray?.Ready == true ? "ready" : "starting";
+                var payload = System.Text.Json.JsonSerializer.Serialize(state);
+                return Task.FromResult(payload);
+            }
+
             if (op == RuntimeSnapshotPipe.OpCancelStartup)
             {
                 sessionCts.Cancel();
@@ -853,7 +895,7 @@ internal sealed partial class TunnelRunner(
         DomainTracker? tracker = null;
         if (trackDomains || trackApps || allUdp || (geoSplit && activeRoutingListId is not null))
         {
-            var peer = WgConfigEditor.GetPeerPublicKey(config);
+            var peer = destinationKey;
             if (peer is not null)
             {
                 // Started after the geo-domain sink is attached to avoid a rebuild race.
@@ -862,7 +904,7 @@ internal sealed partial class TunnelRunner(
                 // destination by the cache.
                 var trackerStatic = geoSplit ? startupRoutes : geoRoutes;
                 var trackerList = geoSplit ? standing.All.ToList() : listRoutes;
-                tracker = new DomainTracker(store, routes, uapi, loggerFactory.CreateLogger<DomainTracker>(), name, peer, trackerStatic, trackerList, appSettings.RouteTtlSeconds, stripV6, routing, synReset);
+                tracker = new DomainTracker(store, routes, destinations, loggerFactory.CreateLogger<DomainTracker>(), name, peer, trackerStatic, trackerList, appSettings.RouteTtlSeconds, stripV6, routing, synReset);
                 tracker.SetServices(services.Routes);
                 session.SetTracker(tracker);
                 routing.SetAdoptionCheck(tracker.Holds);
@@ -1135,7 +1177,10 @@ internal sealed partial class TunnelRunner(
             name, proxy?.BoundV4 is not null ? $"listening on {proxy.BoundV4}" : "unavailable", tracker is not null ? "on" : "off", connectSw.ElapsedMilliseconds);
 
         // Strip DNS from config; we apply it on the adapter ourselves.
-        config = WgConfigEditor.RemoveDns(config);
+        if (!isXray)
+        {
+            config = WgConfigEditor.RemoveDns(config);
+        }
 
         // Defer the DNS redirect until the peer first answers. The proxy is already bound, but until the tunnel
         // is up it can only answer tunnel-routed names once the handshake lands; redirecting up front strands the
@@ -1182,7 +1227,7 @@ internal sealed partial class TunnelRunner(
         // The signal of the server reaches the port the agent listens on, from the server alone.
         signalOpened = signal is not null && InboundFirewall.AllowSignal(name, signal, logger);
 
-        var underlayAppPath = proxyTransport?.UnderlayExecutable;
+        var underlayAppPath = isXray ? XrayProcess.Executable : proxyTransport?.UnderlayExecutable;
         var dualStack = !stripV6;
         var blockInbound = inboundRoutes.Count == 0;
         var armToken = sessionCts.Token;
@@ -1234,9 +1279,9 @@ internal sealed partial class TunnelRunner(
                 gatewayLoop = Task.Run(() => gateway.RunAsync(token));
             }
 
-            if (endpoint?.AddressFamily == AddressFamily.InterNetworkV6 && !excluded)
+            if ((isXray || endpoint?.AddressFamily == AddressFamily.InterNetworkV6) && !excluded)
             {
-                throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The IPv6 endpoint has no route beside the tunnel.");
+                throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The endpoint has no route beside the tunnel.");
             }
 
             applicationBlocks.Install();
@@ -1256,6 +1301,15 @@ internal sealed partial class TunnelRunner(
                 {
                     _ = WatchCarrierAsync(name, exit, sessionCts.Token);
                 }
+            }
+
+            if (_xray is { } core)
+            {
+                routes.LeaveToSystem(expectedAddresses);
+                var token = sessionCts.Token;
+                await core.RunAsync(name, routes, adapterToken => WaitForAdapterAsync(name, adapterToken),
+                    addressToken => WaitForTunnelAddressAsync(name, addressToken), logger, token).ConfigureAwait(false);
+                return;
             }
 
             config = WgConfigEditor.SetMtu(config, effectiveMtu);
@@ -2740,6 +2794,12 @@ internal sealed partial class TunnelRunner(
     // Waits for the peer to answer. No deadline: the session token ends the wait when the attempt is torn down.
     private async Task WaitForHandshakeAsync(string name, CancellationToken ct)
     {
+        if (_xray is { } engine)
+        {
+            await engine.WaitForPeerAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
         while (uapi.TryGetLastHandshake(name) is not > 0)
         {
             await Task.Delay(500, ct);

@@ -34,7 +34,8 @@ internal static class ProxyCommands
     {
         var snapshot = agent.Snapshot;
         var accounts = ProxyCredentials.Parse(snapshot.ProxyCredentials);
-        var values = new (string Key, string Value)[]
+        var ipAccounts = ProxyCredentials.ParseIpAccounts(snapshot.ProxyCredentials);
+        var values = new List<(string Key, string Value)>
         {
             ("state", State(snapshot)),
             ("socks5", Endpoints(snapshot, snapshot.ProxySocksPort)),
@@ -44,6 +45,13 @@ internal static class ProxyCommands
             ("clients", Clients(snapshot)),
         };
 
+        if (ipAccounts.Count > 0)
+        {
+            var entries = ipAccounts.Values.Select(account =>
+                $"{account.Address} ({(account.Password.Length > 0 ? "password required" : "no password")})");
+            values.Add(("IP accounts", string.Join(", ", entries)));
+        }
+
         if (Output.Json)
         {
             Output.AsJson(values.ToDictionary(pair => pair.Key, pair => pair.Value));
@@ -51,12 +59,11 @@ internal static class ProxyCommands
         }
 
         Output.Pairs(values);
-        Warn(snapshot, accounts.Count);
+        Warn(snapshot, accounts.Count, ipAccounts.Count);
         return Exit.Ok;
     }
 
-    // What the settings let through: everyone on this network, or nobody at all.
-    private static void Warn(StatusSnapshot snapshot, int accounts)
+    private static void Warn(StatusSnapshot snapshot, int accounts, int ipAccounts)
     {
         if (!snapshot.ProxyEnabled)
         {
@@ -66,11 +73,14 @@ internal static class ProxyCommands
         if (snapshot.ProxyAnonymous)
         {
             Output.Info(string.Empty);
-            Output.Info("every machine on this network can use the proxy; set --auth to ask for a password.");
+            var warning = ipAccounts > 0
+                ? "devices without an IP account can connect without a password."
+                : "every machine on this network can use the proxy; set --auth to ask for a password.";
+            Output.Info(warning);
             return;
         }
 
-        if (accounts == 0)
+        if (accounts == 0 && ipAccounts == 0)
         {
             Output.Info(string.Empty);
             Output.Info("no account is set, so nobody is admitted; add --auth user:password or --anon on.");
@@ -182,7 +192,9 @@ internal static class ProxyCommands
         // The accounts named replace the stored ones whole; a command that names none leaves them alone.
         if (authGiven)
         {
-            updates.Add((SettingKeys.ProxyCredentials, ProxyCredentials.Compose(accounts)));
+            var ipAccounts = ProxyCredentials.ParseIpAccounts(agent.Snapshot.ProxyCredentials);
+            var credentials = ProxyCredentials.Compose(accounts, ipAccounts.Values);
+            updates.Add((SettingKeys.ProxyCredentials, credentials));
         }
 
         updates.Add((SettingKeys.ProxyEnabled, Toggle.Text(on)));

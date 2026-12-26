@@ -155,10 +155,31 @@
     <value>Подключиться можно по адресу и порту, без логина и пароля.</value>
   </data>
   <data name="General_ProxyOpenWarning" xml:space="preserve">
-    <value>Прокси доступен любому устройству в этой сети.</value>
+    <value>Устройства без записи по IP-адресу могут подключаться без пароля.</value>
   </data>
   <data name="General_ProxyNoAccountWarning" xml:space="preserve">
     <value>Добавьте учётную запись, иначе никто не сможет подключиться.</value>
+  </data>
+  <data name="General_ProxyAddNamedAccount" xml:space="preserve">
+    <value>Логин и пароль</value>
+  </data>
+  <data name="General_ProxyAddIpAccount" xml:space="preserve">
+    <value>IP-адрес</value>
+  </data>
+  <data name="General_ProxyClientIp" xml:space="preserve">
+    <value>IP-адрес</value>
+  </data>
+  <data name="General_ProxyOptionalPassword" xml:space="preserve">
+    <value>Пароль (необязательно)</value>
+  </data>
+  <data name="General_ProxySaveIpAccount" xml:space="preserve">
+    <value>Применить</value>
+  </data>
+  <data name="General_ProxyIpInvalid" xml:space="preserve">
+    <value>Укажите корректный IP-адрес. Пароль может занимать до 255 байт.</value>
+  </data>
+  <data name="General_ProxyIpDuplicate" xml:space="preserve">
+    <value>Этот IP-адрес уже добавлен.</value>
   </data>
   <data name="General_ProxyUser" xml:space="preserve">
     <value>Пользователь</value>
@@ -167,7 +188,7 @@
     <value>Пароль</value>
   </data>
   <data name="General_ProxyAuthHint" xml:space="preserve">
-    <value>Для подключения подойдёт любая из них.</value>
+    <value>Подключение по логину и паролю или по IP-адресу.</value>
   </data>
   <data name="General_ProxyAccounts" xml:space="preserve">
     <value>Учётные записи</value>

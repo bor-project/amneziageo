@@ -155,10 +155,31 @@
     <value>Clients connect with just the address and port, no login or password.</value>
   </data>
   <data name="General_ProxyOpenWarning" xml:space="preserve">
-    <value>Any device on this network can use the proxy.</value>
+    <value>Devices without an IP account can connect without a password.</value>
   </data>
   <data name="General_ProxyNoAccountWarning" xml:space="preserve">
     <value>Add an account, otherwise nobody can connect.</value>
+  </data>
+  <data name="General_ProxyAddNamedAccount" xml:space="preserve">
+    <value>Username and password</value>
+  </data>
+  <data name="General_ProxyAddIpAccount" xml:space="preserve">
+    <value>IP address</value>
+  </data>
+  <data name="General_ProxyClientIp" xml:space="preserve">
+    <value>IP address</value>
+  </data>
+  <data name="General_ProxyOptionalPassword" xml:space="preserve">
+    <value>Password (optional)</value>
+  </data>
+  <data name="General_ProxySaveIpAccount" xml:space="preserve">
+    <value>Apply</value>
+  </data>
+  <data name="General_ProxyIpInvalid" xml:space="preserve">
+    <value>Enter a valid IP address and a password of up to 255 bytes.</value>
+  </data>
+  <data name="General_ProxyIpDuplicate" xml:space="preserve">
+    <value>This IP address is already in the list.</value>
   </data>
   <data name="General_ProxyUser" xml:space="preserve">
     <value>User</value>
@@ -167,7 +188,7 @@
     <value>Password</value>
   </data>
   <data name="General_ProxyAuthHint" xml:space="preserve">
-    <value>Any of these accounts can be used to connect.</value>
+    <value>Connect using a username and password or an IP address.</value>
   </data>
   <data name="General_ProxyAccounts" xml:space="preserve">
     <value>Accounts</value>

@@ -40,10 +40,20 @@ public sealed partial class MainView : UserControl
     /// <summary>
     /// ctor
     /// </summary>
-    public MainView()
+    public MainView() : this(null)
+    {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    internal MainView(string? installedVersion)
     {
         _stalls = new StallWatch(() => Environment.TickCount64, Later, () => _vm?.CurrentView ?? string.Empty, message => _ = _vm?.LogUiStallAsync(message));
         InitializeComponent();
+        HomeVersion.Text = string.IsNullOrEmpty(installedVersion)
+            ? typeof(MainView).Assembly.GetName().Version?.ToString()
+            : installedVersion;
         HomeRestartHint.FocusFallback = HomePowerButton;
         DataContextChanged += OnDataContextChanged;
         SizeChanged += OnViewSizeChanged;

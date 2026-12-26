@@ -70,7 +70,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     // How long the networks the device stands in are taken as read for the window.
     private const int LocalReadMs = 10_000;
-    private static readonly string AppVersion = ReadAppVersion();
+    internal static string AppVersion { get; } = ReadAppVersion();
 
     private readonly SqliteStateStore _store;
     private IReadOnlyList<TransportProxySummary> _transportProxies = [];

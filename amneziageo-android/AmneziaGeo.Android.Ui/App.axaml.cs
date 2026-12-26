@@ -156,7 +156,7 @@ public sealed partial class App : Avalonia.Application
         viewModel.Config.SetSubscriptionReadsEnabled(MainActivity.Shown);
         Stage("view models", clock);
 
-        var mainView = new SharedMainView
+        var mainView = new SharedMainView(AndroidAgentConnection.AppVersion)
         {
             DataContext = viewModel,
         };

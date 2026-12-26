@@ -83,11 +83,10 @@
         <Panel>
           <!-- Body: the connect control. A loader stands in until the first agent snapshot, so the
                indeterminate power button never flashes on open. -->
-          <Grid Margin="4,1,4,3" IsVisible="{Binding Home.IsReady}">
+          <ScrollViewer x:Name="HomeScroll" Margin="4,1,4,3" IsVisible="{Binding Home.IsReady}"
+                        VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
 
-              <!-- Connect pane: the round control, the status and the config picker. It scrolls once the status
-                   lines and the picker outgrow a short screen; while it fits, it stands centred. -->
-              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <Grid RowDefinitions="*,Auto" MinHeight="{Binding #HomeScroll.Bounds.Height}">
                 <!-- Narrow screen gives the column the width it has: the fixed one is wider than a phone screen
                      and put the picker and its label past both edges. -->
                 <StackPanel Spacing="14" VerticalAlignment="Center" Margin="8,0"
@@ -416,8 +415,10 @@
                     </Grid>
                   </StackPanel>
                 </StackPanel>
-              </ScrollViewer>
-          </Grid>
+                <TextBlock x:Name="HomeVersion" Grid.Row="1" HorizontalAlignment="Right"
+                           Margin="8,4,8,5" FontSize="11" Classes="muted" IsHitTestVisible="False" />
+              </Grid>
+          </ScrollViewer>
 
           <Panel IsVisible="{Binding !Home.IsReady}">
             <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="16"

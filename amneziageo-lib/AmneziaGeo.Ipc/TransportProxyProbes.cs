@@ -248,8 +248,17 @@ public static class TransportProxyProbes
                 var address = resolve is null
                     ? (await Dns.GetHostAddressesAsync(proxy.Host, deadline.Token).ConfigureAwait(false)).FirstOrDefault()
                     : await resolve(proxy.Host, deadline.Token).ConfigureAwait(false);
-                return address is null ? Failed("proxy-no-address")
-                    : await XHttpProcess.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
+                if (address is null)
+                {
+                    return Failed("proxy-no-address");
+                }
+
+                if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+                {
+                    return await DatagramProxyTransport.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
+                }
+
+                return Unsupported();
             }
 
             if (!ProxyTransportModes.IsHttp(proxy))

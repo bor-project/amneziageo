@@ -76,7 +76,7 @@ if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
   exit 2
 fi
 
-for tool in dotnet dpkg-deb; do
+for tool in dotnet dpkg-deb curl; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "$tool is not in PATH" >&2
     exit 1
@@ -126,8 +126,6 @@ stage_core() {
   local arch="$1" rid="$2" tree="$3"
   local libdir="$tree/usr/lib/amneziageo"
 
-  bash "$HERE/build-http-get.sh" "$arch"
-
   mkdir -p "$libdir" "$tree/usr/bin" "$tree/usr/lib/systemd/system" "$tree/etc/default" \
            "$tree/var/lib/amneziageo" "$tree/usr/share/doc/amneziageo"
 
@@ -145,6 +143,8 @@ stage_core() {
   done
 
   build_engine "$arch" "$libdir/amneziawg-go"
+  bash "$HERE/stage-msquic.sh" "$arch" "$libdir"
+  omit_release_dump_tool "$libdir"
   ln -sf ../lib/amneziageo/amneziageo "$tree/usr/bin/amneziageo"
 
   install -m 0644 "$PACKAGING/systemd/amneziageo-agent.service" "$tree/usr/lib/systemd/system/amneziageo-agent.service"
@@ -168,6 +168,8 @@ stage_gui() {
     -v minimal \
     --nologo
 
+  omit_release_dump_tool "$libdir"
+
   ln -sf ../lib/amneziageo-gui/AmneziaGeo.Linux.Ui "$tree/usr/bin/amneziageo-gui"
   install -m 0644 "$PACKAGING/desktop/amneziageo.desktop" "$tree/usr/share/applications/amneziageo.desktop"
 
@@ -180,6 +182,12 @@ stage_gui() {
   install -m 0644 "$PACKAGING/deb/copyright" "$tree/usr/share/doc/amneziageo-gui/copyright"
 }
 
+omit_release_dump_tool() {
+  if [ "$CHANNEL" = stable ] || [ "$CHANNEL" = beta ]; then
+    rm -f "$1/createdump"
+  fi
+}
+
 # Distribution modes, not the umask of the build host.
 normalize() {
   local tree="$1"
@@ -188,7 +196,7 @@ normalize() {
   find "$tree" -type f -exec chmod 0644 {} +
 
   for executable in usr/lib/amneziageo/AmneziaGeo.Linux.App usr/lib/amneziageo/amneziageo \
-                    usr/lib/amneziageo/amneziawg-go usr/lib/amneziageo/http-get-proxy usr/lib/amneziageo/createdump \
+                    usr/lib/amneziageo/amneziawg-go usr/lib/amneziageo/createdump \
                     usr/lib/amneziageo-gui/AmneziaGeo.Linux.Ui usr/lib/amneziageo-gui/createdump; do
     if [ -f "$tree/$executable" ]; then
       chmod 0755 "$tree/$executable"

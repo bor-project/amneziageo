@@ -1307,6 +1307,10 @@ internal sealed class LinuxAgent : IDisposable
         var args = command.Args;
         switch (command.Op)
         {
+            case IpcContract.OpCheckQuicSupport when args.Count == 0:
+                var quicSupported = await Task.Run(() => QuicProxyRuntime.IsAvailable, ct).ConfigureAwait(false);
+                return new IpcAck(true, quicSupported ? "true" : "false");
+
             case IpcContract.OpAttachUi:
                 // The window shows what the servers offer; they are asked now so the next snapshot carries it.
                 _offers.Warm(await OfferTargetsAsync(ct).ConfigureAwait(false), OfferChangedAsync);

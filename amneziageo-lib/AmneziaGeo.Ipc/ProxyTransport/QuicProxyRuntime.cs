@@ -1,8 +1,11 @@
+using System.Runtime.Versioning;
 using System.Net.Quic;
 using System.Runtime.InteropServices;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
+[SupportedOSPlatform("linux")]
+[SupportedOSPlatform("windows")]
 internal static class QuicProxyRuntime
 {
     private const uint GlobalSettings = 0x01000005;
@@ -16,8 +19,7 @@ internal static class QuicProxyRuntime
 
     private static unsafe bool Initialize()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "msquic.dll");
-        if (!NativeLibrary.TryLoad(path, out var library))
+        if (!TryLoad(out var library))
         {
             return false;
         }
@@ -60,7 +62,11 @@ internal static class QuicProxyRuntime
                 return false;
             }
 
-            AppContext.SetSwitch("System.Net.Quic.AppLocalMsQuic", true);
+            if (OperatingSystem.IsWindows())
+            {
+                AppContext.SetSwitch("System.Net.Quic.AppLocalMsQuic", true);
+            }
+
             keep = QuicConnection.IsSupported;
             return keep;
         }
@@ -72,6 +78,25 @@ internal static class QuicProxyRuntime
                 NativeLibrary.Free(library);
             }
         }
+    }
+
+    private static bool TryLoad(out nint library)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "msquic.dll");
+            return NativeLibrary.TryLoad(path, out library);
+        }
+
+        var appLocalLibrary = Path.Combine(AppContext.BaseDirectory, "libmsquic.so.2");
+        if (NativeLibrary.TryLoad(appLocalLibrary, out library))
+        {
+            return true;
+        }
+
+        var assembly = typeof(QuicConnection).Assembly;
+        return NativeLibrary.TryLoad("libmsquic.so.2", assembly, null, out library)
+            || NativeLibrary.TryLoad("libmsquic", assembly, null, out library);
     }
 
     [StructLayout(LayoutKind.Sequential)]

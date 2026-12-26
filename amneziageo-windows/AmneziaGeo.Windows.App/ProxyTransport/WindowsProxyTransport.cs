@@ -16,13 +16,7 @@ internal interface IWindowsProxyTransport
         IStateStore store,
         CancellationToken ct);
 
-    Task<IWindowsProxySession> StartAsync(ProxyTransportStart start, CancellationToken ct);
-}
-
-internal interface IWindowsProxySession : IAsyncDisposable
-{
-    int LocalPort { get; }
-    Task<ProxyTransportExit>? Exit { get; }
+    Task<IProxyTransportSession> StartAsync(ProxyTransportStart start, CancellationToken ct);
 }
 
 internal sealed record ProxyTransportStart(
@@ -34,6 +28,11 @@ internal sealed record ProxyTransportStart(
     ILogger Logger,
     Action<SocketError>? WebSocketAccessChanged = null)
 {
+    internal DatagramProxyStart Datagram() =>
+        new(Proxy, Address,
+            (message, error) => Logger.LogWarning(error, "{Name}: {Message}", Name, message),
+            (message, error) => Logger.LogDebug(error, "{Name}: {Message}", Name, message));
+
     internal void Note(string message, Exception? error)
     {
         if (error is not null)
@@ -46,8 +45,6 @@ internal sealed record ProxyTransportStart(
         }
     }
 }
-
-internal sealed record ProxyTransportExit(int? Code, string Fault);
 
 internal static class WindowsProxyTransport
 {

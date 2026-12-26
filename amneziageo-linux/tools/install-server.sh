@@ -163,6 +163,16 @@ for project in AmneziaGeo.Linux.App AmneziaGeo.Linux.Cli; do
     --nologo
 done
 
+case "$RUNTIME" in
+  linux-x64) arch=amd64 ;;
+  linux-arm64) arch=arm64 ;;
+  *) arch="" ;;
+esac
+
+if [ -n "$arch" ]; then
+  bash "$ROOT/amneziageo-linux/tools/stage-msquic.sh" "$arch" "$STAGE"
+fi
+
 echo "Installing into $PREFIX"
 $SUDO mkdir -p "$PREFIX" "$DATA"
 $SUDO cp -a "$STAGE/." "$PREFIX/"

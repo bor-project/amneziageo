@@ -1218,7 +1218,7 @@ internal sealed partial class TunnelRunner(
             _ = Task.Run(() => flowTracker.RunAsync(sessionCts.Token));
         }
 
-        var carrier = default(IWindowsProxySession);
+        var carrier = default(IProxyTransportSession);
         var blockRefresh = Task.CompletedTask;
         var appMemoryTask = Task.CompletedTask;
         try
@@ -1437,7 +1437,7 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    internal async Task<IWindowsProxySession> StartCarrierAsync(
+    internal async Task<IProxyTransportSession> StartCarrierAsync(
         IWindowsProxyTransport transport,
         ProxyTransportStart start,
         CancellationToken ct)

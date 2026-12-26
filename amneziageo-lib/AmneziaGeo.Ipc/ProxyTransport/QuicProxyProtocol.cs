@@ -5,9 +5,8 @@ using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
 using AmneziaGeo.Decl;
-using AmneziaGeo.Ipc;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
 internal static class QuicProxyProtocol
 {

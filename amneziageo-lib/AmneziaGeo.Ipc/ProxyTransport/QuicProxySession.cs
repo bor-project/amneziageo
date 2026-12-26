@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Quic;
@@ -5,11 +6,12 @@ using System.Net.Sockets;
 using System.Threading.Channels;
 using System.Diagnostics;
 using AmneziaGeo.Decl;
-using Microsoft.Extensions.Logging;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
-internal sealed class QuicProxySession : IWindowsProxySession
+[SupportedOSPlatform("linux")]
+[SupportedOSPlatform("windows")]
+internal sealed class QuicProxySession : IProxyTransportSession
 {
     private const int MaxDatagram = 2048;
     private const int QueuePackets = 1024;
@@ -18,7 +20,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
     private readonly Socket _udp;
     private readonly QuicProxyConnection _connection;
     private readonly QuicStream _stream;
-    private readonly ProxyTransportStart _start;
+    private readonly DatagramProxyStart _start;
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _disposeGate = new();
     private readonly Channel<byte[]> _upload = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueuePackets)
@@ -32,7 +34,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
     /// <summary>
     /// ctor
     /// </summary>
-    private QuicProxySession(ProxyTransportStart start, QuicProxyConnection connection, QuicStream stream, Socket udp)
+    private QuicProxySession(DatagramProxyStart start, QuicProxyConnection connection, QuicStream stream, Socket udp)
     {
         _start = start;
         _connection = connection;
@@ -45,7 +47,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
     public int LocalPort { get; }
     public Task<ProxyTransportExit> Exit { get; }
 
-    internal static async Task<IWindowsProxySession> StartAsync(ProxyTransportStart start, CancellationToken ct)
+    internal static async Task<IProxyTransportSession> StartAsync(DatagramProxyStart start, CancellationToken ct)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(ConnectTimeout);
@@ -99,7 +101,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
         }
         catch (Exception ex)
         {
-            _start.Logger.LogWarning(ex, "{Name}: the QUIC proxy session stopped", _start.Name);
+            _start.Warn("the QUIC proxy session stopped", ex);
             var code = QuicProxyConnection.FailureCode(ex);
             return new ProxyTransportExit(null, code);
         }
@@ -113,7 +115,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
             }
             catch (Exception ex)
             {
-                _start.Logger.LogDebug(ex, "{Name}: QUIC proxy operations ended", _start.Name);
+                _start.Debug("QUIC proxy operations ended", ex);
             }
 
             await _connection.DisposeAsync().ConfigureAwait(false);
@@ -148,8 +150,7 @@ internal sealed class QuicProxySession : IWindowsProxySession
                 if (now - lastPressure >= Stopwatch.Frequency * 10)
                 {
                     lastPressure = now;
-                    _start.Logger.LogWarning("{Name}: QUIC proxy send queue dropped {Packets} UDP packets ({Bytes} bytes), capacity {Capacity} packets",
-                        _start.Name, dropped, droppedBytes, QueuePackets);
+                    _start.Warn($"QUIC proxy send queue dropped {dropped} UDP packets ({droppedBytes} bytes), capacity {QueuePackets} packets", null);
                 }
             }
         }

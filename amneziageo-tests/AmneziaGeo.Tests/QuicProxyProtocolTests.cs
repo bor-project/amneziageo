@@ -1,5 +1,5 @@
 using AmneziaGeo.Decl;
-using AmneziaGeo.Windows.App;
+using AmneziaGeo.Ipc;
 using Xunit;
 
 namespace AmneziaGeo.Tests;

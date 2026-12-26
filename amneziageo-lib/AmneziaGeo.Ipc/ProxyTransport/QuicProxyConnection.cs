@@ -1,12 +1,14 @@
+using System.Runtime.Versioning;
 using System.Net;
 using System.Net.Quic;
 using System.Net.Security;
 using System.Security.Authentication;
 using AmneziaGeo.Decl;
-using AmneziaGeo.Ipc;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
+[SupportedOSPlatform("linux")]
+[SupportedOSPlatform("windows")]
 internal sealed class QuicProxyConnection : IAsyncDisposable
 {
     private readonly QuicConnection _connection;

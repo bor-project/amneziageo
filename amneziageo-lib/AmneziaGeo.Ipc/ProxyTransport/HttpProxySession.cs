@@ -4,17 +4,18 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using AmneziaGeo.Decl;
-using AmneziaGeo.Ipc;
-using Microsoft.Extensions.Logging;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
-internal sealed class HttpProxySession : IWindowsProxySession
+[SupportedOSPlatform("linux")]
+[SupportedOSPlatform("windows")]
+internal sealed class HttpProxySession : IProxyTransportSession
 {
     private const int MaxDatagram = 2048;
     private const int MaxGetUpload = 4096;
@@ -26,7 +27,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
 
     private readonly Socket _udp;
     private readonly HttpGetConnection _connection;
-    private readonly ProxyTransportStart _start;
+    private readonly DatagramProxyStart _start;
     private readonly string _session = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _disposeGate = new();
@@ -48,11 +49,11 @@ internal sealed class HttpProxySession : IWindowsProxySession
     /// <summary>
     /// ctor
     /// </summary>
-    private HttpProxySession(ProxyTransportStart start)
+    private HttpProxySession(DatagramProxyStart start)
     {
         _start = start;
         var proxy = start.Proxy.Record.Proxy;
-        _connection = new HttpGetConnection(proxy, (endpoint, ct) => HttpProxyTransport.ConnectAsync(start.Address, endpoint.Port, ct));
+        _connection = new HttpGetConnection(proxy, (endpoint, ct) => DatagramProxyTransport.ConnectAsync(start.Address, endpoint.Port, ct));
         _udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         try
         {
@@ -73,7 +74,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
     public int LocalPort { get; }
     public Task<ProxyTransportExit>? Exit { get; private set; }
 
-    internal static async Task<IWindowsProxySession> StartAsync(ProxyTransportStart start, CancellationToken ct)
+    internal static async Task<IProxyTransportSession> StartAsync(DatagramProxyStart start, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var session = new HttpProxySession(start);
@@ -115,7 +116,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
         }
         catch (Exception ex)
         {
-            _start.Logger.LogWarning(ex, "{Name}: the HTTP proxy session stopped", _start.Name);
+            _start.Warn("the HTTP proxy session stopped", ex);
             return new ProxyTransportExit(null, FaultOf(ex)?.Code ?? "proxy-no-answer");
         }
         finally
@@ -128,7 +129,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
             }
             catch (Exception ex)
             {
-                _start.Logger.LogDebug(ex, "{Name}: HTTP proxy operations ended", _start.Name);
+                _start.Debug("HTTP proxy operations ended", ex);
             }
 
             _connection.Dispose();
@@ -157,8 +158,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
                 if (now - _lastPressure >= Stopwatch.Frequency * 10)
                 {
                     _lastPressure = now;
-                    _start.Logger.LogWarning("{Name}: HTTP proxy send queue dropped {Packets} UDP packets ({Bytes} bytes), capacity {Capacity} packets",
-                        _start.Name, _drops, _dropBytes, QueuePackets);
+                    _start.Warn($"HTTP proxy send queue dropped {_drops} UDP packets ({_dropBytes} bytes), capacity {QueuePackets} packets", null);
                 }
             }
         }
@@ -216,7 +216,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
             var packets = current - _serverDrops;
             _serverDrops = current;
             _lastServerPressure = now;
-            _start.Logger.LogWarning("{Name}: HTTP proxy server dropped {Packets} UDP packets, total {Total}", _start.Name, packets, current);
+            _start.Warn($"HTTP proxy server dropped {packets} UDP packets, total {current}", null);
         }
     }
 
@@ -374,7 +374,7 @@ internal sealed class HttpProxySession : IWindowsProxySession
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && Retryable(ex))
             {
-                _start.Logger.LogDebug(ex, "{Name}: retrying HTTP proxy operation {Operation}", _start.Name, operation);
+                _start.Debug($"retrying HTTP proxy operation {operation}", ex);
                 try
                 {
                     var wait = TimeSpan.FromSeconds(delay);

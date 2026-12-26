@@ -7,12 +7,21 @@ namespace AmneziaGeo.Linux.Ui.Services;
 /// <summary>
 /// Holds the agent connection and surfaces status snapshots.
 /// </summary>
-internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILogChangeSource
+internal sealed class AgentConnection : IAgentConnection, IQuicCapabilitySource, ILinkSampleSource, ILogChangeSource
 {
     private readonly StatusPipeClient _client = new(backoffOnUnavailable: true) { AnnounceUi = true };
     private readonly CancellationTokenSource _cts = new();
+    private readonly QuicCapabilityCheck _quicCapability;
     private Task? _loop;
     private bool _disposed;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public AgentConnection()
+    {
+        _quicCapability = new QuicCapabilityCheck(SendCommandRawAsync);
+    }
 
     /// <summary>
     /// Raised when the connection to the agent opens.
@@ -76,6 +85,10 @@ internal sealed class AgentConnection : IAgentConnection, ILinkSampleSource, ILo
 
         return ack;
     }
+
+    public bool? QuicSupported => _quicCapability.Supported;
+
+    public Task<bool?> CheckQuicSupportAsync() => _quicCapability.CheckAsync();
 
     /// <inheritdoc/>
     public void Dispose()

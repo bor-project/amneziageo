@@ -45,7 +45,7 @@ internal sealed class WebSocketProxyTransport : IWindowsProxyTransport
         return null;
     }
 
-    public async Task<IWindowsProxySession> StartAsync(ProxyTransportStart start, CancellationToken ct)
+    public async Task<IProxyTransportSession> StartAsync(ProxyTransportStart start, CancellationToken ct)
     {
         var front = WsEndpoint.From(start.Proxy);
         var token = front.Offered ? ServiceToken.HeaderOf(start.Config) : null;
@@ -81,7 +81,7 @@ internal sealed class WebSocketProxyTransport : IWindowsProxyTransport
 
         var carrier = WsCarrier.Start(front, start.Address, port, token, null, start.Note, refreshLegacy: refresh,
             networkAccessChanged: start.WebSocketAccessChanged);
-        return new Session(carrier);
+        return new WebSocketProxySession(carrier);
 
         async Task<WsEndpoint?> RefreshAsync(WsEndpoint dialled, CancellationToken stop)
         {
@@ -102,33 +102,6 @@ internal sealed class WebSocketProxyTransport : IWindowsProxyTransport
                 start.Logger.LogWarning(ex, "{Name}: the published WebSocket front could not be refreshed", start.Name);
                 return null;
             }
-        }
-    }
-
-    private sealed class Session : IWindowsProxySession
-    {
-        private readonly WsCarrier _carrier;
-        private int _stopped;
-
-        /// <summary>
-        /// ctor
-        /// </summary>
-        public Session(WsCarrier carrier)
-        {
-            _carrier = carrier;
-        }
-
-        public int LocalPort => _carrier.LocalPort;
-        public Task<ProxyTransportExit>? Exit => null;
-
-        public ValueTask DisposeAsync()
-        {
-            if (Interlocked.Exchange(ref _stopped, 1) == 0)
-            {
-                _carrier.Dispose();
-            }
-
-            return ValueTask.CompletedTask;
         }
     }
 }

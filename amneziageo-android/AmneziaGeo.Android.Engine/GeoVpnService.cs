@@ -1718,7 +1718,10 @@ public sealed class GeoVpnService : VpnService
             }
 
             // The port the user set up: it opens with the tunnel, because everything it carries leaves through it.
-            _proxy = new LocalProxyServer((IProxyOutbound?)relay ?? new DirectProxyOutbound(), Report);
+            var outbound = (IProxyOutbound?)relay ?? new DirectProxyOutbound();
+            var proxy = new LocalProxyServer(outbound, Report);
+            proxy.ListenerFailed += ProxyListenerFailed;
+            _proxy = proxy;
             ApplyProxy();
             if (late && cachedNames)
             {
@@ -4857,6 +4860,11 @@ public sealed class GeoVpnService : VpnService
         {
             Report($"the local proxy did not start: {proxy.Error}");
         }
+    }
+
+    private void ProxyListenerFailed(LocalProxyServer proxy)
+    {
+        TellProxy(proxy, true);
     }
 
     // Writes whether the listener stands and who holds a connection to it where the head reads them: always when

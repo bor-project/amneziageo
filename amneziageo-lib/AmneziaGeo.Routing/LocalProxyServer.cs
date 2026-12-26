@@ -21,6 +21,8 @@ public sealed class LocalProxyServer : IDisposable
     private const int HeadLimit = 8192;
     private const int BufferSize = 16384;
     private const int Backlog = 128;
+    private const int AcceptRetryMs = 250;
+    private const int AcceptRetries = 5;
     private const byte Version5 = 0x05;
     private const byte SourceMark = (byte)'A';
     private const int SourceRest = 15;
@@ -48,6 +50,7 @@ public sealed class LocalProxyServer : IDisposable
     private readonly IProxyOutbound _outbound;
     private readonly IDatagramOutbound? _datagrams;
     private readonly Action<string> _log;
+    private readonly Func<Socket, CancellationToken, ValueTask<Socket>> _accept;
     private readonly ConcurrentDictionary<Socket, byte> _open = new();
     private readonly ConcurrentDictionary<Socket, ProxyPeer> _clients = new();
     private readonly HashSet<string> _missed = new(StringComparer.Ordinal);
@@ -67,10 +70,23 @@ public sealed class LocalProxyServer : IDisposable
     /// ctor
     /// </summary>
     public LocalProxyServer(IProxyOutbound outbound, Action<string> log, IDatagramOutbound? datagrams = null)
+        : this(outbound, log, static (socket, ct) => socket.AcceptAsync(ct), datagrams)
+    {
+    }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    internal LocalProxyServer(
+        IProxyOutbound outbound,
+        Action<string> log,
+        Func<Socket, CancellationToken, ValueTask<Socket>> accept,
+        IDatagramOutbound? datagrams = null)
     {
         _datagrams = datagrams;
         _outbound = outbound;
         _log = log;
+        _accept = accept;
     }
 
     /// <summary>
@@ -82,6 +98,11 @@ public sealed class LocalProxyServer : IDisposable
     /// Why the last start failed; empty while it holds.
     /// </summary>
     public string Error { get; private set; } = string.Empty;
+
+    /// <summary>
+    /// Reports an unexpected failure that stopped the listeners.
+    /// </summary>
+    public event Action<LocalProxyServer>? ListenerFailed;
 
     /// <summary>
     /// Payload carried in both directions so far.
@@ -110,17 +131,16 @@ public sealed class LocalProxyServer : IDisposable
             }
 
             var cts = new CancellationTokenSource();
+            _cts = cts;
             foreach (var port in options.Ports)
             {
                 if (!Bind(IPAddress.Any, port, cts.Token))
                 {
                     Halt();
-                    cts.Dispose();
                     return false;
                 }
             }
 
-            _cts = cts;
             Running = true;
             Error = string.Empty;
             _log($"proxy: listening on :{string.Join(", :", options.Ports)}"
@@ -327,7 +347,7 @@ public sealed class LocalProxyServer : IDisposable
             listener.Bind(endpoint);
             listener.Listen(Backlog);
             _listeners.Add(listener);
-            _ = Task.Run(() => AcceptAsync(listener, ct), CancellationToken.None);
+            _ = Task.Run(() => AcceptAsync(listener, port, ct), CancellationToken.None);
             return true;
         }
         catch (SocketException ex)
@@ -357,31 +377,88 @@ public sealed class LocalProxyServer : IDisposable
         Drop();
     }
 
-    private async Task AcceptAsync(Socket listener, CancellationToken ct)
+    private async Task AcceptAsync(Socket listener, int port, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            try
+            var client = await AcceptWithRetryAsync(listener, port, ct).ConfigureAwait(false);
+            if (client is null)
             {
-                var client = await listener.AcceptAsync(ct).ConfigureAwait(false);
+                return;
+            }
+
+            lock (_sync)
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    client.Dispose();
+                    return;
+                }
+
                 _open.TryAdd(client, 0);
                 Track(client);
-                Interlocked.Increment(ref _accepted);
-                _ = Task.Run(() => ServeAsync(client, ct), CancellationToken.None);
             }
-            catch (OperationCanceledException)
+
+            Interlocked.Increment(ref _accepted);
+            _ = Task.Run(() => ServeAsync(client, ct), CancellationToken.None);
+        }
+    }
+
+    private async Task<Socket?> AcceptWithRetryAsync(Socket listener, int port, CancellationToken ct)
+    {
+        var failures = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested)
             {
-                return;
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (SocketException)
-            {
-                return;
+                try
+                {
+                    return await _accept(listener, ct).ConfigureAwait(false);
+                }
+                catch (SocketException ex) when (!ct.IsCancellationRequested && failures < AcceptRetries)
+                {
+                    if (failures == 0)
+                    {
+                        _log($"proxy: accepting connections on port {port} failed ({ex.SocketErrorCode}); retrying: {ex}");
+                    }
+
+                    var delayMs = AcceptRetryMs << failures;
+                    failures++;
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (SocketException ex)
+        {
+            var reason = ex.SocketErrorCode.ToString();
+            FailListener(port, reason, ex, ct);
+        }
+        catch (ObjectDisposedException ex)
+        {
+            FailListener(port, "listener closed", ex, ct);
+        }
+
+        return null;
+    }
+
+    private void FailListener(int port, string reason, Exception exception, CancellationToken ct)
+    {
+        lock (_sync)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            Error = $"port {port}: could not accept connections ({reason})";
+            Halt();
+        }
+
+        _log($"proxy: stopped accepting connections on port {port} ({reason}): {exception}");
+        ListenerFailed?.Invoke(this);
     }
 
     // Takes a session whose pair was named ahead of the greeting: the pair says which program opened it, which the

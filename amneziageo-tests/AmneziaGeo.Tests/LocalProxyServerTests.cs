@@ -659,6 +659,115 @@ public sealed class LocalProxyServerTests : IDisposable
         Assert.Contains("taken", second.Error, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ATransientAcceptError_PreservesExistingConnectionsAndAcceptsNewOnes()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var failure = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var journal = new ConcurrentQueue<string>();
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, journal.Enqueue, Accept);
+        _servers.Add(server);
+        Assert.True(server.Apply(options));
+
+        var first = await HttpTunnelAsync(port).ConfigureAwait(true);
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        await failure.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        var ping = "ping"u8.ToArray();
+        await first.SendAsync(ping, SocketFlags.None, ct).ConfigureAwait(true);
+        var echo = await ReadAsync(first, ping.Length).ConfigureAwait(true);
+        Assert.Equal(ping, echo);
+
+        await HttpTunnelAsync(port).ConfigureAwait(true);
+        Assert.True(server.Running);
+        Assert.Empty(server.Error);
+        Assert.Contains(journal, line => line.Contains("ConnectionAborted", StringComparison.Ordinal));
+        var accepted = Volatile.Read(ref attempts);
+        Assert.True(accepted >= 3);
+
+        ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref attempts) == 2)
+            {
+                failure.SetResult();
+                throw new SocketException((int)SocketError.ConnectionAborted);
+            }
+
+            return listener.AcceptAsync(ct);
+        }
+    }
+
+    [Fact]
+    public async Task StoppingDuringAnAcceptRetry_CancelsTheRetry()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var failure = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, _ => { }, Accept);
+        _servers.Add(server);
+        Assert.True(server.Apply(options));
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        var token = await failure.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+
+        server.Stop();
+
+        var delay = TimeSpan.FromMilliseconds(500);
+        await Task.Delay(delay, ct).ConfigureAwait(true);
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal(1, Volatile.Read(ref attempts));
+        Assert.False(server.Running);
+        Assert.Empty(server.Error);
+
+        ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            Interlocked.Increment(ref attempts);
+            failure.TrySetResult(ct);
+            throw new SocketException((int)SocketError.ConnectionAborted);
+        }
+    }
+
+    [Fact]
+    public async Task AnUnexpectedListenerClose_ReportsTheFaultAndStopsListening()
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
+        var journal = new ConcurrentQueue<string>();
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, journal.Enqueue, Accept);
+        _servers.Add(server);
+        server.ListenerFailed += _ => failed.SetResult();
+        Assert.True(server.Apply(options));
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        await failed.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        Assert.False(server.Running);
+        Assert.Contains("could not accept connections", server.Error, StringComparison.Ordinal);
+        Assert.Contains(journal, line => line.Contains("listener closed", StringComparison.Ordinal));
+
+        static ValueTask<Socket> Accept(Socket listener, CancellationToken ct)
+        {
+            listener.Dispose();
+            return listener.AcceptAsync(ct);
+        }
+    }
+
+    private async Task<Socket> HttpTunnelAsync(int port)
+    {
+        var client = await DialAsync(port).ConfigureAwait(true);
+        await SendTextAsync(client, "CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n").ConfigureAwait(true);
+        var header = await ReadHeadAsync(client).ConfigureAwait(true);
+        Assert.StartsWith("HTTP/1.1 200", header, StringComparison.Ordinal);
+        return client;
+    }
+
     private LocalProxyServer Listen(IProxyOutbound outbound, LocalProxyOptions options)
     {
         var server = new LocalProxyServer(outbound, _ => { });

@@ -174,6 +174,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(DownloadUpdateCommand))]
     [NotifyCanExecuteChangedFor(nameof(ApplyUpdateCommand))]
     [NotifyPropertyChangedFor(nameof(DownloadActive))]
+    [NotifyPropertyChangedFor(nameof(UpdateBannerVisible))]
+    [NotifyPropertyChangedFor(nameof(UpdateBannerText))]
     private bool _updateDownloaded;
 
     // The system installer holds the package: the download step is over and must not be offered again.
@@ -185,6 +187,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(CheckUpdateCommand))]
     [NotifyCanExecuteChangedFor(nameof(DownloadUpdateCommand))]
     [NotifyCanExecuteChangedFor(nameof(ApplyUpdateCommand))]
+    [NotifyPropertyChangedFor(nameof(UpdateBannerText))]
     private bool _updateInstalling;
 
     [ObservableProperty]
@@ -192,7 +195,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private int _updateDownloadPercent;
 
     [ObservableProperty]
-    private bool _updateBannerVisible;
+    [NotifyPropertyChangedFor(nameof(UpdateBannerVisible))]
+    private bool _updateOfferBannerVisible;
 
     // Selective bundle export/import shown inline instead of a modal dialog; back returns to the general page.
     [ObservableProperty]
@@ -311,7 +315,15 @@ internal sealed partial class GeneralViewModel : ViewModelBase
 
     public string UpdateVersionBadgeText => Loc.Instance.Get("Main_UpdateAvailableVersion", UpdateVersion);
 
-    public string UpdateBannerText => Loc.Instance.Get("Main_UpdateBanner", UpdateVersion);
+    private bool HasReadyUpdate => OperatingSystem.IsWindows() && UpdateDownloaded;
+
+    public bool UpdateBannerVisible => HasReadyUpdate
+        ? !string.Equals(_downloadedVersion, _prefs.DismissedReadyUpdateVersion, StringComparison.Ordinal)
+        : UpdateOfferBannerVisible;
+
+    public string UpdateBannerText => HasReadyUpdate
+        ? Loc.Instance.Get(UpdateInstalling ? "MainVm_UpdateInstalling" : "MainVm_UpdateReadyToInstall")
+        : Loc.Instance.Get("Main_UpdateBanner", UpdateVersion);
 
     /// <summary>
     /// Whether an update URL is configured (baked into the build from installer.config.json). When false the
@@ -434,12 +446,12 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             if (!string.Equals(snapshot.UpdateVersion, _bannerUpdateVersion, StringComparison.Ordinal))
             {
                 _bannerUpdateVersion = snapshot.UpdateVersion;
-                UpdateBannerVisible = TakeBannerTurn(snapshot.UpdateVersion);
+                UpdateOfferBannerVisible = TakeBannerTurn(snapshot.UpdateVersion);
             }
         }
         else
         {
-            UpdateBannerVisible = false;
+            UpdateOfferBannerVisible = false;
             _bannerUpdateVersion = null;
         }
 
@@ -492,22 +504,22 @@ internal sealed partial class GeneralViewModel : ViewModelBase
             _ = ReportDownloadAsync("idle", 0, string.Empty, string.Empty);
         }
 
-        // Adopt a setup another process downloaded (the windowless --update worker) so this process can install
-        // it; the process that ran the download already holds these locally, and one that is downloading now
-        // keeps its own in-flight state.
-        if (snapshot.UpdateDownloaded && _downloadedSetupPath is null && _downloadCts is null)
-        {
-            _downloadedSetupPath = snapshot.UpdateSetupPath;
-            _downloadedVersion = snapshot.UpdateVersion;
-            UpdateDownloaded = true;
-        }
-
         var setupCleared = !snapshot.UpdateDownloaded && _downloadCts is null && !_applying;
         if (UpdateDownloaded && (setupCleared || !string.Equals(snapshot.UpdateVersion, _downloadedVersion, StringComparison.Ordinal)))
         {
             UpdateDownloaded = false;
             _downloadedSetupPath = null;
             _downloadedVersion = null;
+        }
+
+        // Adopts the installer downloaded by the background process.
+        if (snapshot.UpdateDownloaded && !string.IsNullOrEmpty(snapshot.UpdateSetupPath)
+            && _downloadedSetupPath is null && _downloadCts is null && !_applying)
+        {
+            _downloadedSetupPath = snapshot.UpdateSetupPath;
+            _downloadedVersion = snapshot.UpdateVersion;
+            UpdateDownloaded = true;
+            UpdateStatus = Loc.Instance.Get("MainVm_UpdateReadyToInstall");
         }
 
         // A setup this or another window started holds the install until it ends.
@@ -1339,7 +1351,14 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [RelayCommand]
     private void DismissUpdateBanner()
     {
-        UpdateBannerVisible = false;
+        if (HasReadyUpdate && _downloadedVersion is { } version)
+        {
+            _prefs.DismissedReadyUpdateVersion = version;
+            _prefs.Save();
+            OnPropertyChanged(nameof(UpdateBannerVisible));
+        }
+
+        UpdateOfferBannerVisible = false;
     }
 
     /// <summary>

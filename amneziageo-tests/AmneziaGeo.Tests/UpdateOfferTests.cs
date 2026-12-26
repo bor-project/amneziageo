@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 using Xunit;
@@ -56,6 +57,96 @@ public sealed class UpdateOfferTests
 
         Assert.True(window.General.UpdateDownloaded);
         Assert.Equal(["downloading", "downloaded"], agent.Phases);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADownloadOffersInstallationInAnAlreadyOpenWindow(bool fromTray)
+    {
+        var agent = new Agent();
+        var prefs = new UiPreferences(persist: false) { ShownUpdateVersion = Version };
+        var window = new MainWindowViewModel(agent, prefs);
+        var setup = new TaskCompletionSource<string>();
+        window.General.Fetch = (_, _, _, _) => setup.Task;
+        window.Apply(_first);
+        Assert.False(window.AppUpdateBannerVisible);
+
+        var download = Task.CompletedTask;
+        window.General.SetPinnedDownloadRunner(() => download = window.General.RunBackgroundDownloadAsync());
+        if (fromTray)
+        {
+            download = window.General.RunBackgroundDownloadAsync();
+        }
+        else
+        {
+            window.General.DownloadUpdateCommand.Execute(null);
+        }
+
+        Assert.True(window.General.UpdateDownloading);
+        Assert.False(window.AppUpdateBannerVisible);
+        setup.SetResult("/nowhere/setup.exe");
+        await download.ConfigureAwait(true);
+
+        Assert.True(window.AppUpdateBannerVisible);
+        Assert.True(window.General.ApplyUpdateCommand.CanExecute(null));
+        Assert.False(window.General.ShowDownloadButton);
+        var readyText = Loc.Instance.Get("MainVm_UpdateReadyToInstall");
+        Assert.Equal(readyText, window.General.UpdateBannerText);
+        Assert.Equal(["downloading", "downloaded"], agent.Phases);
+    }
+
+    [Fact]
+    public void OpeningAfterATrayDownloadOffersInstallationUntilDismissed()
+    {
+        var agent = new Agent();
+        var directoryName = Path.GetRandomFileName();
+        var directory = Path.Combine(TestStorage.Root, directoryName);
+        var prefs = new UiPreferences(true, directory) { ShownUpdateVersion = Version };
+        var downloaded = _first with { UpdateDownloaded = true, UpdateSetupPath = "/nowhere/setup.exe" };
+        var window = new MainWindowViewModel(agent, prefs);
+        window.Apply(downloaded);
+        Assert.True(window.AppUpdateBannerVisible);
+        Assert.True(window.General.ApplyUpdateCommand.CanExecute(null));
+        var readyText = Loc.Instance.Get("MainVm_UpdateReadyToInstall");
+        Assert.Equal(readyText, window.General.UpdateStatus);
+
+        window.General.DismissUpdateBannerCommand.Execute(null);
+        window.Apply(downloaded);
+        Assert.False(window.AppUpdateBannerVisible);
+        Assert.True(window.General.ApplyUpdateCommand.CanExecute(null));
+
+        var savedPrefs = UiPreferences.Load(directory);
+        var reopened = new MainWindowViewModel(agent, savedPrefs);
+        reopened.Apply(downloaded);
+        Assert.False(reopened.AppUpdateBannerVisible);
+        Assert.True(reopened.General.ApplyUpdateCommand.CanExecute(null));
+
+        var nextRelease = downloaded with { UpdateVersion = "1.9.19.0" };
+        reopened.Apply(nextRelease);
+        Assert.True(reopened.AppUpdateBannerVisible);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnUnfinishedTrayDownloadDoesNotOfferInstallation(bool failed)
+    {
+        var agent = new Agent();
+        var prefs = new UiPreferences(persist: false) { ShownUpdateVersion = Version };
+        var window = new MainWindowViewModel(agent, prefs);
+        var downloadFault = new IOException("Download failed");
+        var cancelled = new CancellationToken(canceled: true);
+        window.General.Fetch = (_, _, _, _) => failed
+            ? Task.FromException<string>(downloadFault)
+            : Task.FromCanceled<string>(cancelled);
+        window.Apply(_first);
+
+        await window.General.RunBackgroundDownloadAsync().ConfigureAwait(true);
+
+        Assert.False(window.AppUpdateBannerVisible);
+        Assert.False(window.General.ApplyUpdateCommand.CanExecute(null));
+        Assert.Equal(["downloading", failed ? "failed" : "idle"], agent.Phases);
     }
 
     [Fact]

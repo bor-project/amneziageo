@@ -120,6 +120,8 @@ internal sealed class UiPreferences
     /// </summary>
     public string ShownUpdateVersion { get; set; } = string.Empty;
 
+    public string DismissedReadyUpdateVersion { get; set; } = string.Empty;
+
     /// <summary>
     /// Subscription revisions whose update the home screen skipped, a name and a revision per line.
     /// </summary>
@@ -227,6 +229,7 @@ internal sealed class UiPreferences
             ["preset-regions"] = PresetRegions,
             ["region-auto"] = RegionAuto,
             ["shown-update"] = ShownUpdateVersion,
+            ["dismissed-ready-update"] = DismissedReadyUpdateVersion,
             ["skipped-config-updates"] = SkippedConfigUpdates,
             ["mute-update-fault"] = MuteUpdateFaultSource,
             ["probe-upload"] = ProbeUploadUrl,
@@ -314,6 +317,11 @@ internal sealed class UiPreferences
         if (values.TryGetValue("shown-update", out var shownUpdate))
         {
             prefs.ShownUpdateVersion = shownUpdate;
+        }
+
+        if (values.TryGetValue("dismissed-ready-update", out var dismissedReadyUpdate))
+        {
+            prefs.DismissedReadyUpdateVersion = dismissedReadyUpdate;
         }
 
         if (values.TryGetValue("skipped-config-updates", out var skippedUpdates))

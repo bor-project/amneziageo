@@ -17,7 +17,7 @@ internal sealed class LinkCard : AvaloniaObject
 
     static LinkCard()
     {
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsAndroid())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsAndroid())
         {
             ConfigNameProperty.Changed.AddClassHandler<Control>(OnNameChanged);
         }

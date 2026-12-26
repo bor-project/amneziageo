@@ -408,8 +408,8 @@ internal partial class AgentStatusBroker(
 
         connection.LinkWatch ??= new LinkPipeWatch(
             connection.SendAsync,
-            () => activeScope.IsOwnedBy(scope.UserRoot, scope.Sid),
-            logger,
+            _ => activeScope.IsOwnedBy(scope.UserRoot, scope.Sid),
+            ex => logger.LogDebug(ex, "Link watcher disconnected"),
             ct);
         var names = args.Skip(1).Distinct(StringComparer.Ordinal);
         connection.LinkWatch.Replace(id, names, checks.LinkProbe);

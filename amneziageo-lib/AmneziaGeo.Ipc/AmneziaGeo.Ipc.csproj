@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="AmneziaGeo.Tests" />
+    <InternalsVisibleTo Include="AmneziaGeo.Linux.App" />
     <InternalsVisibleTo Include="AmneziaGeo.Windows.App" />
   </ItemGroup>
 

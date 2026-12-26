@@ -535,6 +535,12 @@ internal sealed class LinuxAgent : IDisposable
         return new IpcAck(true, probe.Now.ToRow(name));
     }
 
+    internal LinkLossProbe? LinkProbe(string name)
+    {
+        return _tunnel.Running && _boundStatus == ConnectionStatus.Connected
+            && string.Equals(name, _boundTarget, StringComparison.Ordinal) ? _loss : null;
+    }
+
     // A command that only downloads rule databases.
     private static bool DownloadsSources(string op) =>
         op is IpcContract.OpUpdateSource or IpcContract.OpUpdateSources or IpcContract.OpDownloadGeo;

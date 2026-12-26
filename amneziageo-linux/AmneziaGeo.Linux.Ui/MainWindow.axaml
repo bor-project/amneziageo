@@ -3,6 +3,7 @@
         xmlns:ui="clr-namespace:AmneziaGeo.Ui;assembly=AmneziaGeo.Ui"
         x:Class="AmneziaGeo.Linux.Ui.MainWindow"
         Title="AmneziaGeo"
+        Icon="avares://AmneziaGeo.Ui/Assets/amneziageo.png"
         Width="987" Height="610"
         MinWidth="400" MinHeight="420"
         WindowStartupLocation="CenterScreen"

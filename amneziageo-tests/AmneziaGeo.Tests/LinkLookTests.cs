@@ -124,7 +124,7 @@ public sealed class LinkLookTests
         live.Publish("office", officeControl);
         var single = new AgentControl();
         var checks = Checks(single, live);
-        await using var watch = new LinkPipeWatch(pipe.SendAsync, () => true, NullLogger.Instance, ct);
+        await using var watch = new LinkPipeWatch(pipe.SendAsync, _ => true, _ => { }, ct);
         watch.Replace("one", ["home"], checks.LinkProbe);
         Assert.True(home.Watched);
         Assert.False(office.Watched);

@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using AmneziaGeo.Ipc;
+using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Linux.App;
 
@@ -135,6 +136,11 @@ internal sealed class StatusPipeServer : IDisposable
                 _clients.Remove(client);
             }
 
+            if (client.LinkWatch is { } watch)
+            {
+                await watch.DisposeAsync().ConfigureAwait(false);
+            }
+
             client.Dispose();
             _log.Info("ipc", "client disconnected");
         }
@@ -148,9 +154,44 @@ internal sealed class StatusPipeServer : IDisposable
             return;
         }
 
-        var ack = await _agent.DispatchAsync(envelope.Command, ct).ConfigureAwait(false);
+        var command = envelope.Command;
+        var ack = command.Op == IpcContract.OpWatchLink
+            ? SetLinkWatch(client, command.Args, ct)
+            : await _agent.DispatchAsync(command, ct).ConfigureAwait(false);
         var reply = JsonSerializer.Serialize(new IpcEnvelope(IpcContract.AckType, Ack: ack), IpcJson.Options);
         await client.SendAsync(reply, ct).ConfigureAwait(false);
+    }
+
+    private IpcAck SetLinkWatch(
+        Client client,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        if (args.Count == 0)
+        {
+            return new IpcAck(false, "invalid link watch");
+        }
+
+        var id = args[0];
+        if (args.Count == 1)
+        {
+            client.LinkWatch?.Clear(id);
+            return new IpcAck(true, string.Empty);
+        }
+
+        if (client.LinkWatch is null)
+        {
+            var logger = new AgentLogger<LinkPipeWatch>(_log, "ipc");
+            client.LinkWatch = new LinkPipeWatch(
+                client.SendAsync,
+                name => _agent.LinkProbe(name) is not null,
+                ex => logger.LogDebug(ex, "Link watcher disconnected"),
+                ct);
+        }
+
+        var names = args.Skip(1).Distinct(StringComparer.Ordinal);
+        client.LinkWatch.Replace(id, names, _agent.LinkProbe);
+        return new IpcAck(true, string.Empty);
     }
 
     // Pushes a fresh snapshot to every connected client.
@@ -211,6 +252,8 @@ internal sealed class StatusPipeServer : IDisposable
         private readonly NamedPipeServerStream _stream;
         private readonly StreamWriter _writer;
         private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+        public LinkPipeWatch? LinkWatch { get; set; }
 
         /// <summary>
         /// ctor

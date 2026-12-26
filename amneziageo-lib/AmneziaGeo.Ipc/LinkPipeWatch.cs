@@ -1,9 +1,7 @@
 using System.Text.Json;
 using System.Threading.Channels;
-using AmneziaGeo.Ipc;
-using Microsoft.Extensions.Logging;
 
-namespace AmneziaGeo.Windows.App;
+namespace AmneziaGeo.Ipc;
 
 internal sealed class LinkPipeWatch : IAsyncDisposable
 {
@@ -19,8 +17,8 @@ internal sealed class LinkPipeWatch : IAsyncDisposable
     /// </summary>
     public LinkPipeWatch(
         Func<string, CancellationToken, Task> send,
-        Func<bool> ownsTunnel,
-        ILogger logger,
+        Func<string, bool> canSend,
+        Action<Exception> onDisconnected,
         CancellationToken ct)
     {
         var options = new BoundedChannelOptions(64)
@@ -30,7 +28,7 @@ internal sealed class LinkPipeWatch : IAsyncDisposable
         };
         _samples = Channel.CreateBounded<LinkUpdate>(options);
         _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _sending = SendAsync(send, ownsTunnel, logger, _stop.Token);
+        _sending = SendAsync(send, canSend, onDisconnected, _stop.Token);
     }
 
     public void Replace(
@@ -38,9 +36,9 @@ internal sealed class LinkPipeWatch : IAsyncDisposable
         IEnumerable<string> names,
         Func<string, LinkLossProbe?> resolve)
     {
+        _id = id;
         var until = Environment.TickCount64 + IpcContract.LinkWatchLeaseMs;
         Interlocked.Exchange(ref _endsAt, until);
-        _id = id;
         var added = new List<IDisposable>();
         foreach (var name in names)
         {
@@ -77,15 +75,15 @@ internal sealed class LinkPipeWatch : IAsyncDisposable
 
     private async Task SendAsync(
         Func<string, CancellationToken, Task> send,
-        Func<bool> ownsTunnel,
-        ILogger logger,
+        Func<string, bool> canSend,
+        Action<Exception> onDisconnected,
         CancellationToken ct)
     {
         try
         {
             await foreach (var sample in _samples.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                if (sample.Watch != _id || Environment.TickCount64 >= Interlocked.Read(ref _endsAt) || !ownsTunnel())
+                if (sample.Watch != _id || Environment.TickCount64 >= Interlocked.Read(ref _endsAt) || !canSend(sample.Config))
                 {
                     continue;
                 }
@@ -97,7 +95,7 @@ internal sealed class LinkPipeWatch : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
         {
-            logger.LogDebug(ex, "Link watcher disconnected");
+            onDisconnected(ex);
         }
     }
 

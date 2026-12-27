@@ -17,6 +17,27 @@ namespace AmneziaGeo.Tests;
 public sealed class HttpGetProbeTests
 {
     [Theory]
+    [InlineData("GET", 200, "")]
+    [InlineData("POST", 200, "")]
+    [InlineData("GET", 403, "proxy-target-denied")]
+    [InlineData("GET", 502, "proxy-unavailable")]
+    public async Task ScopedCheckRequiresAnAuthenticatedSessionForTheDestination(string method, int status, string fault)
+    {
+        await using var server = new Front(false, method: method, openStatus: status);
+        var record = server.Proxy();
+        var target = new ProxyDestination("vpn.example", 51820);
+        var result = await TransportProxyProbes.CheckAsync(
+            record, CancellationToken.None, connect: server.ConnectAsync, target: target).ConfigureAwait(false);
+
+        await server.Completion.ConfigureAwait(false);
+        var availability = status == 200 ? TransportProxyAvailability.Available : TransportProxyAvailability.Unavailable;
+        Assert.Equal(availability, result.Availability);
+        Assert.Equal(fault, result.Fault);
+        Assert.True(server.TargetRequested);
+        Assert.Equal(status == 200 ? 3 : 2, server.Requests.Count);
+    }
+
+    [Theory]
     [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]
@@ -281,7 +302,18 @@ public sealed class HttpGetProbeTests
         /// <summary>
         /// ctor
         /// </summary>
-        internal Front(bool plain, bool alterBody = false, bool wrongNonce = false, bool denied = false, int responseStatus = 200, string method = "GET", int challengeStatus = 200, bool partialChallenge = false, bool authorization = false, string challengeFault = "")
+        internal Front(
+            bool plain,
+            bool alterBody = false,
+            bool wrongNonce = false,
+            bool denied = false,
+            int responseStatus = 200,
+            string method = "GET",
+            int challengeStatus = 200,
+            bool partialChallenge = false,
+            bool authorization = false,
+            string challengeFault = "",
+            int? openStatus = null)
         {
             _plain = plain;
             _authorization = authorization;
@@ -295,7 +327,7 @@ public sealed class HttpGetProbeTests
             _certificate = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx), null);
             _listener.Start();
             _port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            Completion = ServeAsync(alterBody, wrongNonce, denied, responseStatus, challengeStatus, partialChallenge, challengeFault);
+            Completion = ServeAsync(alterBody, wrongNonce, denied, responseStatus, challengeStatus, partialChallenge, challengeFault, openStatus);
         }
 
         internal CatalogTransportProxy Proxy()
@@ -321,7 +353,15 @@ public sealed class HttpGetProbeTests
             return client.GetStream();
         }
 
-        private async Task ServeAsync(bool alterBody, bool wrongNonce, bool denied, int responseStatus, int challengeStatus, bool partialChallenge, string challengeFault)
+        private async Task ServeAsync(
+            bool alterBody,
+            bool wrongNonce,
+            bool denied,
+            int responseStatus,
+            int challengeStatus,
+            bool partialChallenge,
+            string challengeFault,
+            int? openStatus)
         {
             var ct = _stop.Token;
             using var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
@@ -377,6 +417,28 @@ public sealed class HttpGetProbeTests
 
             var probe = await ReadAsync(reader, ct).ConfigureAwait(false);
             var query = Query(probe.Path);
+            if (openStatus is { } transportStatus)
+            {
+                Assert.Equal("/relay/", probe.Path.Split('?')[0]);
+                Assert.Equal("open", query["op"]);
+                Assert.Equal("vpn.example", query["host"]);
+                Assert.Equal("51820", query["port"]);
+                TargetRequested = true;
+                var session = query["s"];
+                var digest = VerifyRequest(probe, epoch);
+                await ReplyAsync(stream, transportStatus, [], digest, epoch, false, ct).ConfigureAwait(false);
+                if (transportStatus == 200)
+                {
+                    var close = await ReadAsync(reader, ct).ConfigureAwait(false);
+                    var closeQuery = Query(close.Path);
+                    Assert.Equal("close", closeQuery["op"]);
+                    Assert.Equal(session, closeQuery["s"]);
+                    var closeDigest = VerifyRequest(close, epoch);
+                    await ReplyAsync(stream, 200, [], closeDigest, epoch, false, ct).ConfigureAwait(false);
+                }
+                return;
+            }
+
             var path = probe.Path.Split('?')[0];
             Assert.StartsWith("/relay/_amneziageo/probe/", path, StringComparison.Ordinal);
             TargetRequested = query.ContainsKey("host");
@@ -386,19 +448,40 @@ public sealed class HttpGetProbeTests
                 Assert.Equal("51820", query["port"]);
             }
 
-            var auth = new HttpGetAuthentication(User);
-            Assert.Equal(auth.KeyId, probe.Headers["X-WG-Key"]);
-            var signed = auth.SignRequest(path, query, [], epoch, ulong.Parse(probe.Headers["X-WG-Time"], System.Globalization.CultureInfo.InvariantCulture),
-                Convert.FromHexString(probe.Headers["X-WG-Nonce"]), _method);
-            Assert.Equal(signed.Signature, probe.Headers["X-WG-Auth"]);
+            var probeDigest = VerifyRequest(probe, epoch);
             var nonce = path.Split('/')[^1];
             var body = denied ? JsonSerializer.SerializeToUtf8Bytes(new { error = "proxy-target-denied" })
                 : TargetRequested ? JsonSerializer.SerializeToUtf8Bytes(new { nonce, transport = "xhttp", running = true, target = new { host = "vpn.example", port = 51820 }, allowed = true })
                 : JsonSerializer.SerializeToUtf8Bytes(new { nonce = wrongNonce ? "wrong" : nonce, transport = "xhttp", running = true });
             var status = denied ? 403 : responseStatus;
+            await ReplyAsync(stream, status, body, probeDigest, epoch, alterBody, ct).ConfigureAwait(false);
+        }
+
+        private byte[] VerifyRequest((string Path, Dictionary<string, string> Headers) request, byte[] epoch)
+        {
+            var auth = new HttpGetAuthentication(User);
+            Assert.Equal(auth.KeyId, request.Headers["X-WG-Key"]);
+            var path = request.Path.Split('?')[0];
+            var query = Query(request.Path);
+            var time = ulong.Parse(request.Headers["X-WG-Time"], System.Globalization.CultureInfo.InvariantCulture);
+            var nonce = Convert.FromHexString(request.Headers["X-WG-Nonce"]);
+            var signed = auth.SignRequest(path, query, [], epoch, time, nonce, _method);
+            Assert.Equal(signed.Signature, request.Headers["X-WG-Auth"]);
+            return signed.Digest;
+        }
+
+        private static async Task ReplyAsync(
+            Stream stream,
+            int status,
+            byte[] body,
+            byte[] digest,
+            byte[] epoch,
+            bool alterBody,
+            CancellationToken ct)
+        {
             using var response = new MemoryStream();
             Put(response, "amneziageo.http-get.response.v2"u8.ToArray());
-            Put(response, signed.Digest);
+            Put(response, digest);
             var statusBytes = new byte[2];
             BinaryPrimitives.WriteUInt16BigEndian(statusBytes, (ushort)status);
             response.Write(statusBytes);

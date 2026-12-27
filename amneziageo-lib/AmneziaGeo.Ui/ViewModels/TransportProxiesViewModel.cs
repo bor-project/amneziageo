@@ -496,6 +496,8 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         var config = ConfigurationName;
         IsRefreshing = true;
         CatalogueError = string.Empty;
+        _scopedProbes.Clear();
+        Apply(_catalogue);
         try
         {
             var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpAskServers, [config])).WaitAsync(cancellation.Token);
@@ -506,13 +508,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             if (TransportProxyWords.Read<List<TransportProxySummary>>(ack) is { } summaries)
             {
                 _refreshFailures = [];
-                _scopedProbes.Clear();
                 Apply(summaries);
             }
             else if (TransportProxyWords.RefreshResult(ack) is { } result)
             {
                 RecordRefreshFailures(context, result.Failures);
-                _scopedProbes.Clear();
                 Apply(result.Items);
             }
             else

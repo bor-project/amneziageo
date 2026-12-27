@@ -368,23 +368,39 @@ public sealed class TransportProxyCatalogueActionsTests
     }
 
     [Fact]
-    public async Task AFailedRefreshKeepsTheCatalogueAndTheSelection()
+    public async Task FailedCatalogueRefreshStillRechecksReachabilityAndPreservesTheSelection()
     {
-        var agent = new Agent { Summaries = [Summary(First)], RefreshReply = Task.FromResult(new IpcAck(false, "proxy-refresh-failed")) };
+        var failedRefresh = new IpcAck(false, "proxy-refresh-failed");
+        using var agent = new Agent { Summaries = [Summary(First), Summary(Second)], RefreshReply = Task.FromResult(failedRefresh) };
         var context = Settings(agent);
-        context.SelectFromPicker(Summary(First), true);
+        var selected = Summary(First);
+        context.SelectFromPicker(selected, true);
         context.SelectedProxyEnabled = true;
-        agent.Commands.Clear();
         var catalog = Catalogue(agent, context);
-
-        await catalog.RefreshCommand.ExecuteAsync(null).ConfigureAwait(false);
         await CurrentChecks(catalog).ConfigureAwait(false);
+        Assert.Equal(2, catalog.Items.Count);
 
-        Assert.Single(catalog.Items);
+        agent.Commands.Clear();
+        var unreachable = Reply(new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-no-answer"));
+        var available = Reply(new TransportProxyProbeResult(TransportProxyAvailability.Available));
+        agent.Probe = command =>
+        {
+            var reference = Reference(command);
+            return Task.FromResult(reference == Second ? unreachable : available);
+        };
+        await catalog.RefreshCommand.ExecuteAsync(null).ConfigureAwait(false);
+
+        Assert.Equal(2, agent.Commands.Count(one => one.Op == IpcContract.OpProbeTransportProxy));
+        Assert.Equal(First, Assert.Single(catalog.Items).Reference);
         Assert.Equal(First, context.SelectedProxyChoice?.Reference);
         Assert.True(context.SelectedProxyEnabled);
         Assert.Empty(catalog.CatalogueError);
         Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient && one.Args[0].Contains("(vpn)", StringComparison.Ordinal));
+
+        agent.Probe = _ => Task.FromResult(available);
+        await catalog.RefreshCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.Equal(2, catalog.Items.Count);
+        Assert.Equal(First, context.SelectedProxyChoice?.Reference);
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpRefreshSubscription or IpcContract.OpSelectTransportProxy);
     }
 

@@ -43,13 +43,32 @@ internal static class DatagramProxyTransport
     internal static async Task<TransportProxyProbeResult> ProbeQuicAsync(
         OfferedProxy proxy,
         IPAddress address,
-        CancellationToken ct)
+        CancellationToken ct,
+        ProxyDestination? target = null)
     {
+        if (target is not null && (ProxyTargetRules.NormalizeHost(target.Host) is null || target.Port is < 1 or > 65535))
+        {
+            return new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "bad-proxy-target");
+        }
+
         try
         {
             var connection = await QuicProxyConnection.OpenAsync(proxy, address, ct).ConfigureAwait(false);
             await using (connection.ConfigureAwait(false))
             {
+                if (target is not null)
+                {
+                    var stream = await connection.OpenDatagramsAsync(target.Host, target.Port, ct).ConfigureAwait(false);
+                    // Confirm the UDP stream with an orderly close.
+                    stream.CompleteWrites();
+                    var confirmation = new byte[1];
+                    var received = await stream.ReadAsync(confirmation, ct).ConfigureAwait(false);
+                    if (received != 0)
+                    {
+                        return new TransportProxyProbeResult(TransportProxyAvailability.Unavailable, "proxy-bad-answer");
+                    }
+                }
+
                 return new TransportProxyProbeResult(TransportProxyAvailability.Available, ProtocolVersion: 1);
             }
         }

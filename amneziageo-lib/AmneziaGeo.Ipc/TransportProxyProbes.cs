@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -185,13 +186,22 @@ public static class TransportProxyProbes
             {
                 return Failed("bad-proxy");
             }
-            if (!record.Legacy && target is not null && proxy.Transport != "quic")
+            if (!record.Legacy && target is not null)
             {
-                var result = await CheckTargetAsync(new ResolvedTransportProxy(record, "", target.Host, target.Port),
-                    deadline.Token, resolve, bypass, connect).ConfigureAwait(false);
-                if (result.Availability != TransportProxyAvailability.Unknown || proxy.Transport != "websocket")
+                if (ProxyTransportModes.IsHttp(proxy))
                 {
-                    return result;
+                    var connector = connect ?? ((endpoint, token) => ConnectAsync(endpoint, resolve, bypass, token));
+                    return await CheckHttpDestinationAsync(proxy, target, connector, deadline.Token).ConfigureAwait(false);
+                }
+
+                if (proxy.Transport == "websocket")
+                {
+                    var selected = new ResolvedTransportProxy(record, "", target.Host, target.Port);
+                    var permission = await CheckTargetAsync(selected, deadline.Token, resolve, bypass, connect).ConfigureAwait(false);
+                    if (permission.Availability == TransportProxyAvailability.Unavailable)
+                    {
+                        return permission;
+                    }
                 }
             }
 
@@ -255,7 +265,7 @@ public static class TransportProxyProbes
 
                 if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
                 {
-                    return await DatagramProxyTransport.ProbeQuicAsync(proxy, address, deadline.Token).ConfigureAwait(false);
+                    return await DatagramProxyTransport.ProbeQuicAsync(proxy, address, deadline.Token, target).ConfigureAwait(false);
                 }
 
                 return Unsupported();
@@ -272,6 +282,71 @@ public static class TransportProxyProbes
             or AuthenticationException or OperationCanceledException or JsonException or FormatException or InvalidOperationException or ArgumentException)
         {
             return ExceptionResult(ex);
+        }
+    }
+
+    private static async Task<TransportProxyProbeResult> CheckHttpDestinationAsync(
+        OfferedProxy proxy,
+        ProxyDestination target,
+        Func<DnsEndPoint, CancellationToken, ValueTask<Stream>> connect,
+        CancellationToken ct)
+    {
+        if (ProxyTargetRules.NormalizeHost(target.Host) is not { } host || target.Port is < 1 or > 65535)
+        {
+            return Failed("bad-proxy-target");
+        }
+
+        using var connection = new HttpGetConnection(proxy, connect);
+        await connection.AuthenticateAsync(ct).ConfigureAwait(false);
+        var session = Guid.NewGuid().ToString("N");
+        var query = new Dictionary<string, string>
+        {
+            ["op"] = "open",
+            ["s"] = session,
+            ["host"] = host,
+            ["port"] = target.Port.ToString(CultureInfo.InvariantCulture),
+        };
+        var closeSession = true;
+        try
+        {
+            var reply = await connection.SendAsync(connection.BasePath, query, [], "open", ct).ConfigureAwait(false);
+            closeSession = reply.Status == 200;
+            if (!closeSession || reply.Fault.Length != 0)
+            {
+                var fault = reply.Status switch
+                {
+                    401 => "proxy-auth",
+                    403 => "proxy-target-denied",
+                    _ when TransientStatus(reply.Status) => "proxy-unavailable",
+                    _ => "proxy-bad-answer",
+                };
+                var diagnostic = new TransportProxyDiagnostic("connect", "http-status", reply.Status);
+                return Failed(fault, diagnostic);
+            }
+        }
+        finally
+        {
+            if (closeSession)
+            {
+                await CloseHttpCheckAsync(connection, session).ConfigureAwait(false);
+            }
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new TransportProxyProbeResult(TransportProxyAvailability.Available, ProtocolVersion: 2);
+    }
+
+    private static async Task CloseHttpCheckAsync(HttpGetConnection connection, string session)
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var close = new Dictionary<string, string> { ["op"] = "close", ["s"] = session };
+        try
+        {
+            await connection.SendAsync(connection.BasePath, close, [], "close", cleanup.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TransportProxyFault or OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning("HTTP proxy check did not close its session: {0}", ex);
         }
     }
 

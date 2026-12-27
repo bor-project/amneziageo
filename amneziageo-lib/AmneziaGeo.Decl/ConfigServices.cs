@@ -74,7 +74,7 @@ public static class ConfigServices
     public static IHelloTarget? HelloTarget(string? text)
     {
         var link = text?.Trim();
-        if (!XrayLinkCodec.IsLink(link))
+        if (!XrayClientProfile.IsConfig(link))
         {
             return Target(text);
         }

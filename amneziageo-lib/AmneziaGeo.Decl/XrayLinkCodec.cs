@@ -8,7 +8,7 @@ public static class XrayLinkCodec
 
     public static bool IsImportBlocked(string? text)
     {
-        return !ImportEnabled && text is not null && TryRead(text.Trim(), out _);
+        return !ImportEnabled && XrayClientProfile.TryEndpoint(text, out _);
     }
 
     public static bool IsLink(string? text)

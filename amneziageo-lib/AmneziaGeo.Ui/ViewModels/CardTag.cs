@@ -4,6 +4,13 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
+internal enum ProfileTag
+{
+    None,
+    AmneziaWg,
+    Xray,
+}
+
 /// <summary>
 /// One mode label on a card: the text, whether the mode is on, and what a press flips.
 /// </summary>
@@ -39,6 +46,11 @@ internal sealed partial class CardTag : ObservableObject
     [ObservableProperty]
     private bool _alert;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsAmneziaWg))]
+    [NotifyPropertyChangedFor(nameof(IsXray))]
+    private ProfileTag _profile;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -59,6 +71,8 @@ internal sealed partial class CardTag : ObservableObject
     /// Отвечает ли плашка на нажатие.
     /// </summary>
     public bool Interactive => Command is not null;
+    public bool IsAmneziaWg => Profile == ProfileTag.AmneziaWg;
+    public bool IsXray => Profile == ProfileTag.Xray;
 
     /// <summary>
     /// Переносит ряд в коллекцию на месте: плашки остаются теми же объектами, поэтому ряд не пересобирается
@@ -96,5 +110,6 @@ internal sealed partial class CardTag : ObservableObject
         Warn = other.Warn;
         Plain = other.Plain;
         Alert = other.Alert;
+        Profile = other.Profile;
     }
 }

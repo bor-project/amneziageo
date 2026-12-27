@@ -154,6 +154,10 @@ internal sealed class DnsProxy
 
     // How the resolver behind the tunnel is asked, and the transport that answered last.
     private volatile NameUpstream _tunnelAsk;
+    private readonly NameUpstream? _tunnelOverride;
+    private readonly IPAddress? _directDns;
+    private readonly NameUpstream? _directResolver;
+    private readonly IPNetwork? _fakeDns;
     private readonly string _dnsTransport;
     private readonly DohResolver? _doh;
     // Addresses the system got in place of the real ones; null while nothing looks for them.
@@ -164,7 +168,31 @@ internal sealed class DnsProxy
     /// <summary>
     /// ctor
     /// </summary>
-    public DnsProxy(IReadOnlyList<GeoDomain> domains, IReadOnlyList<GeoDomain> blockDomains, IPAddress tunnelUpstream, IPAddress localUpstream, IPAddress? lanUpstream, IReadOnlyList<IPAddress> lanPool, bool localIsLan, IReadOnlyList<string> localDomains, IReadOnlyList<GeoDomain> directDomains, DomainTracker? tracker, ILogger<DnsProxy> logger, bool stripV6, IPAddress? tunnelSecondary = null, AppDnsTracker? appDns = null, RoutingCache? routing = null, bool listen = true, Func<uint?>? tunnelInterface = null, string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Default, AppDnsTracker? passDns = null, bool networkAnswers = false, NameUpstream? tunnelResolver = null)
+    public DnsProxy(
+        IReadOnlyList<GeoDomain> domains,
+        IReadOnlyList<GeoDomain> blockDomains,
+        IPAddress tunnelUpstream,
+        IPAddress localUpstream,
+        IPAddress? lanUpstream,
+        IReadOnlyList<IPAddress> lanPool,
+        bool localIsLan,
+        IReadOnlyList<string> localDomains,
+        IReadOnlyList<GeoDomain> directDomains,
+        DomainTracker? tracker,
+        ILogger<DnsProxy> logger,
+        bool stripV6,
+        IPAddress? tunnelSecondary = null,
+        AppDnsTracker? appDns = null,
+        RoutingCache? routing = null,
+        bool listen = true,
+        Func<uint?>? tunnelInterface = null,
+        string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Default,
+        AppDnsTracker? passDns = null,
+        bool networkAnswers = false,
+        NameUpstream? tunnelResolver = null,
+        IPAddress? directDns = null,
+        string? fakeDnsRange = null,
+        NameUpstream? directResolver = null)
     {
         _dnsTransport = dnsTransport;
         _tunnelInterface = () => _network ? null : tunnelInterface?.Invoke();
@@ -189,7 +217,11 @@ internal sealed class DnsProxy
         _doh = AmneziaGeo.Ipc.DnsTransports.Of(dnsTransport) == AmneziaGeo.Ipc.DnsTransports.Plain
             ? null
             : new DohResolver(DohResolver.DefaultUrl, DohResolver.DefaultAddress, TimeSpan.FromMilliseconds(UpstreamTimeoutMs * 2), PinToTunnel);
-        _tunnelAsk = tunnelResolver ?? CreateUpstream();
+        _tunnelOverride = tunnelResolver;
+        _directDns = directDns;
+        _directResolver = directResolver;
+        _fakeDns = fakeDnsRange is not null ? IPNetwork.Parse(fakeDnsRange) : null;
+        _tunnelAsk = CreateUpstream();
 
         if (!listen)
         {
@@ -558,6 +590,11 @@ internal sealed class DnsProxy
     /// </summary>
     private NameUpstream CreateUpstream()
     {
+        if (_tunnelOverride is not null)
+        {
+            return _tunnelOverride;
+        }
+
         var transport = _network ? AmneziaGeo.Ipc.DnsTransports.Plain : _dnsTransport;
         var timeout = TimeSpan.FromMilliseconds(UpstreamTimeoutMs);
         return new NameUpstream(
@@ -1126,9 +1163,15 @@ internal sealed class DnsProxy
                 ? new DomainMatcher.GeoMatch(rule.Kind, rule.Value)
                 : (DomainMatcher.GeoMatch?)null;
             var matched = geoMatch is not null || appDns;
-            var tunnelAddress = matched && type is TypeA or TypeAaaa;
-
             var lentTo = !kept && !matched ? choice.Owner : null;
+            var useTunnel = matched || _tunnelOverride is not null && !kept && !_localIsLan && lentTo is null;
+            var tunnelAddress = useTunnel && type is TypeA or TypeAaaa;
+            if (useTunnel && _fakeDns is not null && type is TypeAaaa or TypeHttps)
+            {
+                var responseWithNoData = DnsMessage.BuildNoData(query);
+                respond(responseWithNoData);
+                return;
+            }
 
             // Remember a non-local miss so the matcher isn't re-run for it until the lists change. An app-tunnel
             // name is matched, so it is never bypassed.
@@ -1198,16 +1241,41 @@ internal sealed class DnsProxy
                     upstream = own[0];
                 }
 
-                var lanRace = lanPool.Count > 1 && (isLocal || (!matched && _localIsLan));
-                var result = tunnelAddress
-                    ? await ResolveTunnelAsync(name!, type, query, appDns).ConfigureAwait(false)
-                    : lanRace
-                        ? await ForwardCoalescedRacedAsync(name, type, query, lanPool).ConfigureAwait(false)
-                        : await ForwardCoalescedAsync(name, type, query, upstream, secondary, isLocal ? null : Via(upstream)).ConfigureAwait(false);
+                var useDirectDns = _directDns is not null && (direct || (!matched && !isLocal && _localIsLan));
+                if (useDirectDns)
+                {
+                    upstream = _directDns!;
+                }
+
+                var lanRace = !useDirectDns && lanPool.Count > 1 && (isLocal || (!matched && _localIsLan));
+                var result = await ForwardOnPathAsync().ConfigureAwait(false);
                 leader = result.Leader;
+
+                Task<CoalescedResult> ForwardOnPathAsync()
+                {
+                    if (tunnelAddress)
+                    {
+                        return ResolveTunnelAsync(name!, type, query, appDns);
+                    }
+
+                    if (useDirectDns)
+                    {
+                        return CoalesceAsync(name, type, () => _directResolver is null
+                            ? ForwardAsync(query, upstream)
+                            : _directResolver.AskAsync(query));
+                    }
+
+                    if (lanRace)
+                    {
+                        return ForwardCoalescedRacedAsync(name, type, query, lanPool);
+                    }
+
+                    var via = isLocal ? null : Via(upstream);
+                    return ForwardCoalescedAsync(name, type, query, upstream, secondary, via);
+                }
                 // The tunnel resolver went silent: ask the local one rather than leave the client without an
                 // answer. The addresses still take the tunnel below.
-                if (result.Error is not null && matched && !isLocal && !lanRace
+                if (_tunnelOverride is null && result.Error is not null && matched && !isLocal && !lanRace
                     && await RescueAsync(name, type, query).ConfigureAwait(false) is { } local)
                 {
                     result = new CoalescedResult(local, leader, Error: null);
@@ -1423,7 +1491,7 @@ internal sealed class DnsProxy
             }
 
             var family = type == TypeA ? AddressFamily.InterNetwork : AddressFamily.InterNetworkV6;
-            var addresses = DnsMessage.Addresses(answer).Where(ip => ip.AddressFamily == family).Select(ip => ip.ToString()).ToList();
+            var addresses = DnsMessage.Addresses(answer).Where(ip => ip.AddressFamily == family && !IsFakeDnsAddress(ip)).Select(ip => ip.ToString()).ToList();
             if (addresses.Count == 0)
             {
                 _cache.TryRemove(CacheKey(name, type), out _);
@@ -1790,7 +1858,8 @@ internal sealed class DnsProxy
             var attemptStart = Environment.TickCount64;
             try
             {
-                using var client = new UdpClient();
+                var family = upstreams[idx].AddressFamily;
+                using var client = new UdpClient(family);
                 if (via is { } index)
                 {
                     UnicastInterface.Pin(client.Client, index);
@@ -2119,7 +2188,10 @@ internal sealed class DnsProxy
         var ips = new List<string>();
         foreach (var ip in DnsMessage.Addresses(response))
         {
-            ips.Add(ip.ToString());
+            if (!IsFakeDnsAddress(ip))
+            {
+                ips.Add(ip.ToString());
+            }
         }
 
         // Re-check membership at Add time: the rules may have swapped (a list edit) between the match that routed
@@ -2131,6 +2203,8 @@ internal sealed class DnsProxy
             _tracker?.Add(name, ips);
         }
     }
+
+    private bool IsFakeDnsAddress(IPAddress address) => _fakeDns is { } range && range.Contains(address);
 
     /// <summary>
     /// Proactively resolves the rule's resolvable hostnames through the tunnel resolver and installs their

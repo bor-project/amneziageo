@@ -2,47 +2,65 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
-internal sealed class XrayTunnelEngine
+internal sealed class XrayTunnelEngine : IDisposable
 {
     private static readonly TimeSpan _probeTimeout = TimeSpan.FromSeconds(4);
     private static readonly IPEndPoint _probeEndpoint = new(IPAddress.Parse("1.0.0.1"), 443);
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly XrayTunConfiguration _builder;
     private readonly XrayClientProfile _profile;
+    private readonly XrayTunOptions _options;
+    private readonly XrayDnsRelay? _dns;
     private string? _configuration;
 
     /// <summary>
     /// ctor
     /// </summary>
-    public XrayTunnelEngine(string name, XrayClientProfile profile, XrayTunSettings settings)
+    public XrayTunnelEngine(
+        string name,
+        XrayClientProfile profile,
+        XrayTunSettings settings,
+        XrayTunOptions? options = null)
     {
         _profile = profile;
         Settings = settings;
         _builder = new XrayTunConfiguration(name, settings);
+        _options = options ?? XrayTunOptions.Default;
+        if (_options.UsesCoreDns || profile.Json?.HasDns == true)
+        {
+            _dns = new XrayDnsRelay(_options.FakeDns == XrayFakeDnsMode.Client);
+        }
     }
 
     public Uri Endpoint => _profile.Endpoint;
+    public IReadOnlyList<Uri> Servers => _profile.Servers;
     public XrayTunSettings Settings { get; }
     public IReadOnlyList<string> Addresses => _builder.Addresses;
     public IReadOnlyList<string> DefaultRoutes => _builder.DefaultRoutes;
     public bool Ready => _ready.Task.IsCompletedSuccessfully;
+    public NameUpstream? DnsResolver => _dns?.Upstream;
+    public string? FakeDnsRange => _dns?.FakeRange;
+    public IPAddress? DirectDns => _dns?.DirectAddress;
+    public NameUpstream? DirectDnsResolver => _dns?.DirectUpstream;
 
     public Task WaitForPeerAsync(CancellationToken ct) => _ready.Task.WaitAsync(ct);
 
     public async Task PrepareAsync(
-        IPAddress address,
+        IReadOnlyDictionary<Uri, string> servers,
         IReadOnlyList<string> routes,
+        IReadOnlyList<string> resolvers,
+        RouteManager routeManager,
         ILogger logger,
         CancellationToken ct)
     {
-        var host = address.ToString();
-        var outbound = _profile.Outbound(host);
-        var configuration = _builder.Build(outbound, routes);
+        var dns = _dns is null ? null : await _dns.CreateInputAsync(_options, resolvers, routeManager, ct).ConfigureAwait(false);
+        var configuration = _builder.Build(_profile, servers, routes, _options, dns);
         await XrayProcess.ValidateAsync(configuration, logger, ct).ConfigureAwait(false);
         _configuration = configuration;
     }
@@ -56,6 +74,7 @@ internal sealed class XrayTunnelEngine
         CancellationToken ct)
     {
         var configuration = _configuration ?? throw new InvalidOperationException("Xray configuration has not been prepared.");
+        _dns?.ReleasePort();
         await using var core = await XrayProcess.StartAsync(configuration, logger, ct).ConfigureAwait(false);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = lifetime.Token;
@@ -86,6 +105,8 @@ internal sealed class XrayTunnelEngine
             }
         }
     }
+
+    public void Dispose() => _dns?.Dispose();
 
     private async Task ConfirmAsync(
         string name,

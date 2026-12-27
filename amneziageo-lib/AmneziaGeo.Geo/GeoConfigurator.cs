@@ -338,6 +338,12 @@ public sealed class GeoConfigurator(IStateStore store, IGeoFileStore files)
     public static GeoRule? ParseRoleRule(string text)
     {
         var (role, token) = SplitRole(text);
+        if (token.StartsWith("app:" + TrafficFilter.Prefix, StringComparison.OrdinalIgnoreCase)
+            && (role != RouteRole.Block || !TrafficFilter.TryRead(token[4..], out _)))
+        {
+            return null;
+        }
+
         var rule = ParseRule(token);
         return rule is null ? null : rule with { Role = role };
     }

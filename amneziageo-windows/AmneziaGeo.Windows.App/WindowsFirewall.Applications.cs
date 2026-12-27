@@ -1,5 +1,9 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using AmneziaGeo.Decl;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
@@ -102,48 +106,56 @@ internal sealed partial class WindowsFirewall
 
     private void AddApplicationBlock(IntPtr engine, Guid sublayer, ApplicationFilterTarget target)
     {
-        var path = target.Name ? "\\" + target.Path : AppMatcher.ToDevicePath(target.Path)
-            ?? throw new InvalidOperationException($"The application path could not be resolved: {target.Path}");
         var allocations = new List<IntPtr>();
         try
         {
-            IntPtr Blob(string value)
+            var conditions = new List<FWPM_FILTER_CONDITION0>();
+            if (target.Path.Length > 0)
             {
-                var bytes = Encoding.Unicode.GetBytes(value.ToLowerInvariant() + '\0');
-                var data = Marshal.AllocHGlobal(bytes.Length);
-                allocations.Add(data);
-                Marshal.Copy(bytes, 0, data, bytes.Length);
-                var blob = Marshal.AllocHGlobal(Marshal.SizeOf<FWP_BYTE_BLOB>());
-                allocations.Add(blob);
-                Marshal.StructureToPtr(new FWP_BYTE_BLOB { size = (uint)bytes.Length, data = data }, blob, false);
-                return blob;
+                var application = ApplicationCondition(target, allocations);
+                conditions.Add(application);
             }
 
-            var matchType = target.Name ? MatchApplicationSuffix : MatchEqual;
-            var valueType = FwpByteBlobType;
-            var value = Blob(path);
-            if (target.Directory)
+            var layers = target.Filter is null
+                ? new[] { LayerAleAuthConnectV4, LayerAleAuthConnectV6, LayerAleAuthRecvAcceptV4, LayerAleAuthRecvAcceptV6 }
+                : new[] { LayerAleAuthConnectV4, LayerAleAuthConnectV6 };
+            if (target.Network is { } network)
             {
-                var prefix = path.TrimEnd('\\') + '\\';
-                var range = new ApplicationIdRange
-                {
-                    Low = new FWP_VALUE0 { type = FwpByteBlobType, value = (ulong)Blob(prefix) },
-                    High = new FWP_VALUE0 { type = FwpByteBlobType, value = (ulong)Blob(prefix[..^1] + ']') },
-                };
-                value = Marshal.AllocHGlobal(Marshal.SizeOf<ApplicationIdRange>());
-                allocations.Add(value);
-                Marshal.StructureToPtr(range, value, false);
-                matchType = MatchApplicationRange;
-                valueType = ApplicationRangeType;
+                var address = NetworkCondition(network, allocations);
+                conditions.Add(address);
+                layers = [network.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 ? LayerAleAuthConnectV6 : LayerAleAuthConnectV4];
             }
 
-            var condition = Condition(CondAleAppId, matchType, valueType, (ulong)value);
-            foreach (var layer in new[] { LayerAleAuthConnectV4, LayerAleAuthConnectV6, LayerAleAuthRecvAcceptV4, LayerAleAuthRecvAcceptV6 })
+            if (target.Filter is { FromPort: > 0 } filter)
             {
-                var result = AddRaw(engine, sublayer, layer, WeightBlockList, ActionBlock, 0, [condition], "Block an application", out _);
-                if (result != 0)
+                var destinationPort = PortCondition(filter, allocations);
+                conditions.Add(destinationPort);
+            }
+
+            var protocols = target.Filter?.Protocol switch
+            {
+                TrafficProtocol.Tcp => new[] { ProtocolTcp },
+                TrafficProtocol.Udp => new[] { ProtocolUdp },
+                TrafficProtocol.Any => new[] { ProtocolTcp, ProtocolUdp },
+                _ => new byte[] { 0 },
+            };
+            foreach (var protocol in protocols)
+            {
+                var filters = conditions.ToList();
+                if (protocol != 0)
                 {
-                    throw new InvalidOperationException($"Application filter failed 0x{result:X8}");
+                    var transport = Condition(CondIpProtocol, MatchEqual, FwpUint8, protocol);
+                    filters.Add(transport);
+                }
+
+                var compiled = filters.ToArray();
+                foreach (var layer in layers)
+                {
+                    var result = AddRaw(engine, sublayer, layer, WeightBlockList, ActionBlock, 0, compiled, "Block traffic", out _);
+                    if (result != 0)
+                    {
+                        throw new InvalidOperationException($"Traffic filter failed 0x{result:X8}");
+                    }
                 }
             }
         }
@@ -154,6 +166,84 @@ internal sealed partial class WindowsFirewall
                 Marshal.FreeHGlobal(pointer);
             }
         }
+    }
+
+    private static FWPM_FILTER_CONDITION0 ApplicationCondition(ApplicationFilterTarget target, List<IntPtr> allocations)
+    {
+        var path = target.Name ? "\\" + target.Path : AppMatcher.ToDevicePath(target.Path)
+            ?? throw new InvalidOperationException($"The application path could not be resolved: {target.Path}");
+        if (!target.Directory)
+        {
+            var id = ApplicationBlob(path, allocations);
+            var match = target.Name ? MatchApplicationSuffix : MatchEqual;
+            return Condition(CondAleAppId, match, FwpByteBlobType, (ulong)id);
+        }
+
+        var prefix = path.TrimEnd('\\') + '\\';
+        var low = ApplicationBlob(prefix, allocations);
+        var high = ApplicationBlob(prefix[..^1] + ']', allocations);
+        var range = Range(FwpByteBlobType, (ulong)low, (ulong)high, allocations);
+        return Condition(CondAleAppId, MatchApplicationRange, ApplicationRangeType, (ulong)range);
+    }
+
+    private static IntPtr ApplicationBlob(string path, List<IntPtr> allocations)
+    {
+        var bytes = Encoding.Unicode.GetBytes(path.ToLowerInvariant() + '\0');
+        var data = Marshal.AllocHGlobal(bytes.Length);
+        allocations.Add(data);
+        Marshal.Copy(bytes, 0, data, bytes.Length);
+        var blob = Marshal.AllocHGlobal(Marshal.SizeOf<FWP_BYTE_BLOB>());
+        allocations.Add(blob);
+        var value = new FWP_BYTE_BLOB { size = (uint)bytes.Length, data = data };
+        Marshal.StructureToPtr(value, blob, false);
+        return blob;
+    }
+
+    private static FWPM_FILTER_CONDITION0 NetworkCondition(IPNetwork network, List<IntPtr> allocations)
+    {
+        var six = network.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6;
+        var pointer = Marshal.AllocHGlobal(six ? 17 : 8);
+        allocations.Add(pointer);
+        var bytes = network.BaseAddress.GetAddressBytes();
+        if (six)
+        {
+            Marshal.Copy(bytes, 0, pointer, 16);
+            Marshal.WriteByte(pointer, 16, (byte)network.PrefixLength);
+        }
+        else
+        {
+            var address = BinaryPrimitives.ReadInt32BigEndian(bytes);
+            var mask = network.PrefixLength == 0 ? 0 : -1 << (32 - network.PrefixLength);
+            Marshal.WriteInt32(pointer, 0, address);
+            Marshal.WriteInt32(pointer, 4, mask);
+        }
+
+        var type = six ? FwpV6AddrMask : FwpV4AddrMask;
+        return Condition(CondIpRemoteAddress, MatchEqual, type, (ulong)pointer);
+    }
+
+    private static FWPM_FILTER_CONDITION0 PortCondition(TrafficFilter filter, List<IntPtr> allocations)
+    {
+        if (filter.FromPort == filter.ToPort)
+        {
+            return Condition(CondIpRemotePort, MatchEqual, FwpUint16, filter.FromPort);
+        }
+
+        var range = Range(FwpUint16, filter.FromPort, filter.ToPort, allocations);
+        return Condition(CondIpRemotePort, MatchApplicationRange, ApplicationRangeType, (ulong)range);
+    }
+
+    private static IntPtr Range(uint type, ulong low, ulong high, List<IntPtr> allocations)
+    {
+        var range = new ApplicationIdRange
+        {
+            Low = new FWP_VALUE0 { type = type, value = low },
+            High = new FWP_VALUE0 { type = type, value = high },
+        };
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf<ApplicationIdRange>());
+        allocations.Add(pointer);
+        Marshal.StructureToPtr(range, pointer, false);
+        return pointer;
     }
 
     private void DisableApplicationBlocksLocked()

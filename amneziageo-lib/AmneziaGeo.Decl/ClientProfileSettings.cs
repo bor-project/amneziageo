@@ -26,7 +26,7 @@ public sealed record ClientProfileSettings(ConfigTransport? Transport, ConfigDns
         ConfigDns? dns,
         ServerOffer? offer)
     {
-        if (!XrayLinkCodec.IsLink(text) || offer is not { Ours: true })
+        if (!XrayClientProfile.IsConfig(text) || offer is not { Ours: true })
         {
             return new(local, dns, ProfileChoice.None);
         }

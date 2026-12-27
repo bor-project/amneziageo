@@ -10,9 +10,39 @@ public sealed record XrayTunInput(
     IReadOnlyList<string>? SystemRoutes = null,
     string? OutboundInterface = null);
 
+public sealed record XrayDnsInput(int Port, string DefaultResolver, string? FakePool = null, JsonObject? Hosts = null);
+
 public static class XrayConfigBuilder
 {
-    public static string Build(XrayTunInput tunnel, JsonObject outbound)
+    public static string Build(
+        XrayTunInput tunnel,
+        JsonObject outbound,
+        XrayTunOptions? options = null,
+        XrayDnsInput? dns = null)
+    {
+        var outboundCopy = outbound.DeepClone();
+        var config = new JsonObject { ["outbounds"] = new JsonArray(outboundCopy) };
+        return BuildCore(tunnel, config, options, dns, null);
+    }
+
+    public static string BuildImported(
+        XrayTunInput tunnel,
+        XrayJsonConfig profile,
+        IReadOnlyDictionary<Uri, string>? addresses = null,
+        XrayTunOptions? options = null,
+        XrayDnsInput? dns = null)
+    {
+        var config = profile.CreateRuntime(addresses, "tun");
+        var sniffing = profile.TunSniffing();
+        return BuildCore(tunnel, config, options, dns, sniffing);
+    }
+
+    private static string BuildCore(
+        XrayTunInput tunnel,
+        JsonObject config,
+        XrayTunOptions? options,
+        XrayDnsInput? dns,
+        JsonObject? importedSniffing)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tunnel.Name);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tunnel.Mtu);
@@ -41,16 +71,120 @@ public static class XrayConfigBuilder
             ["settings"] = settings,
         };
         var inbounds = new JsonArray(inbound);
-        var outboundCopy = outbound.DeepClone();
-        var outbounds = new JsonArray(outboundCopy);
-        var log = new JsonObject { ["loglevel"] = "warning" };
-        var config = new JsonObject
+        var outbounds = config["outbounds"]!.AsArray();
+        config["log"] = new JsonObject { ["loglevel"] = "warning" };
+        config["inbounds"] = inbounds;
+        inbound["sniffing"] = importedSniffing;
+
+        if (options is not null)
         {
-            ["log"] = log,
-            ["inbounds"] = inbounds,
-            ["outbounds"] = outbounds,
-        };
+            var custom = options.Document;
+            ApplySniffing(inbound, custom, options, dns?.FakePool is not null);
+            if (dns is not null)
+            {
+                AddResolver(config, inbounds, outbounds, custom, options, dns);
+            }
+        }
+
         return config.ToJsonString();
+    }
+
+    private static void ApplySniffing(JsonObject inbound, JsonObject custom, XrayTunOptions options, bool fake)
+    {
+        var selected = custom["sniffing"] as JsonObject ?? inbound["sniffing"] as JsonObject;
+        if (selected is null && options.Sniffing == XraySniffingMode.Default && !fake)
+        {
+            return;
+        }
+
+        var settings = selected?.DeepClone().AsObject() ?? new JsonObject
+        {
+            ["enabled"] = options.Sniffing == XraySniffingMode.On,
+            ["destOverride"] = new JsonArray("http", "tls", "quic"),
+            ["routeOnly"] = true,
+        };
+        if (options.Sniffing != XraySniffingMode.Default)
+        {
+            settings["enabled"] = options.Sniffing == XraySniffingMode.On;
+        }
+
+        if (fake)
+        {
+            var protocols = settings["destOverride"] as JsonArray ?? new JsonArray();
+            if (settings["enabled"]?.GetValue<bool>() != true)
+            {
+                protocols.Clear();
+            }
+
+            if (!protocols.Any(node => node?.GetValue<string>() == "fakedns"))
+            {
+                protocols.Add("fakedns");
+            }
+
+            settings["enabled"] = true;
+            settings["metadataOnly"] = protocols.Count == 1;
+            settings["destOverride"] = protocols.Parent is null ? protocols : protocols.DeepClone();
+        }
+
+        inbound["sniffing"] = settings;
+    }
+
+    private static void AddResolver(
+        JsonObject config,
+        JsonArray inbounds,
+        JsonArray outbounds,
+        JsonObject custom,
+        XrayTunOptions options,
+        XrayDnsInput input)
+    {
+        var resolver = options.UseJsonDns ? custom["dns"]?.DeepClone().AsObject() : null;
+        if (!options.UseProfileDns && !options.UseJsonDns && config["dns"] is JsonObject imported
+            && imported["servers"] is JsonArray { Count: > 0 })
+        {
+            resolver = imported.DeepClone().AsObject();
+        }
+
+        var address = options.UseProfileDns ? options.RemoteDns : input.DefaultResolver;
+        resolver ??= new JsonObject { ["servers"] = new JsonArray(address) };
+        if (input.Hosts is { Count: > 0 } hosts)
+        {
+            resolver["hosts"] = hosts.DeepClone();
+        }
+
+        if (input.FakePool is { } pool)
+        {
+            var servers = resolver["servers"]!.AsArray();
+            servers.Insert(0, "fakedns");
+            resolver["queryStrategy"] = "UseIPv4";
+            config["fakedns"] = new JsonObject { ["ipPool"] = pool, ["poolSize"] = 1023 };
+        }
+
+        config["dns"] = resolver;
+        inbounds.Add(new JsonObject
+        {
+            ["listen"] = "127.0.0.1",
+            ["port"] = input.Port,
+            ["tag"] = "ageo-dns-in",
+            ["protocol"] = "tunnel",
+            ["settings"] = new JsonObject { ["address"] = "127.0.0.1", ["port"] = 53, ["network"] = "tcp" },
+        });
+        outbounds.Add(new JsonObject
+        {
+            ["tag"] = "ageo-dns-out",
+            ["protocol"] = "dns",
+            ["settings"] = new JsonObject(),
+        });
+        var route = new JsonObject
+        {
+            ["type"] = "field",
+            ["inboundTag"] = new JsonArray("ageo-dns-in"),
+            ["outboundTag"] = "ageo-dns-out",
+        };
+        var routing = config["routing"] as JsonObject ?? new JsonObject();
+        var rules = routing["rules"] as JsonArray ?? new JsonArray();
+        rules.Insert(0, route);
+        routing["rules"] = rules;
+        config["routing"] = routing;
     }
 
     private static JsonArray Entries(IEnumerable<string> entries)

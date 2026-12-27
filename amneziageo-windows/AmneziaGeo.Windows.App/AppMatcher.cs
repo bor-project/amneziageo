@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using Microsoft.Extensions.Logging;
 
@@ -29,7 +32,8 @@ internal sealed class AppMatcher
         List<string> Dirs,
         HashSet<string> Names,
         List<string> Services,
-        HashSet<string> Packages);
+        HashSet<string> Packages,
+        List<(TrafficFilter Filter, RuleSet? App)> Filtered);
 
     // Stop the ancestry walk at generic hosts so an app rule stays scoped to its own tree.
     private static readonly HashSet<string> _ancestryStops = new(StringComparer.OrdinalIgnoreCase)
@@ -74,10 +78,18 @@ internal sealed class AppMatcher
             [],
             new HashSet<string>(StringComparer.OrdinalIgnoreCase),
             [],
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            []);
         foreach (var raw in matchers)
         {
             var token = raw.Trim();
+            if (TrafficFilter.TryRead(token, out var filter))
+            {
+                var app = filter.Target.StartsWith("app:", StringComparison.Ordinal) ? Parse([filter.Target[4..]], logger) : null;
+                set.Filtered.Add((filter, app));
+                continue;
+            }
+
             var eq = token.IndexOf('=');
             if (eq <= 0)
             {
@@ -279,7 +291,8 @@ internal sealed class AppMatcher
         get
         {
             var set = _set;
-            return set.Paths.Count > 0 || set.Dirs.Count > 0 || set.Names.Count > 0 || set.Services.Count > 0 || set.Packages.Count > 0;
+            return set.Paths.Count > 0 || set.Dirs.Count > 0 || set.Names.Count > 0 || set.Services.Count > 0
+                || HasPackageRules || set.Filtered.Count > 0;
         }
     }
 
@@ -450,12 +463,16 @@ internal sealed class AppMatcher
         return null;
     }
 
-    internal bool HasPackageRules => _set.Packages.Count > 0;
+    internal bool HasPackageRules => PackageNames(_set).Any();
 
     internal bool MatchesPackageFolder(string? name)
     {
-        return MatchesPackageFolder(name, _set.Packages);
+        var family = name is null ? null : AppPathToken.PackageFamilyFromFullName(name);
+        return family is not null && PackageNames(_set).Contains(family, StringComparer.OrdinalIgnoreCase);
     }
+
+    private static IEnumerable<string> PackageNames(RuleSet set) => set.Packages.Concat(
+        set.Filtered.Where(rule => rule.App is not null).SelectMany(rule => rule.App!.Packages));
 
     private static bool MatchesPackageFolder(string? name, IReadOnlySet<string> packages)
     {
@@ -465,7 +482,7 @@ internal sealed class AppMatcher
 
     internal string[] PackageFolders(string root)
     {
-        var packages = _set.Packages;
+        var packages = PackageNames(_set).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (packages.Count == 0)
         {
             return [];
@@ -487,7 +504,9 @@ internal sealed class AppMatcher
     internal string[] FilterUserProfiles()
     {
         var set = _set;
-        if (!set.Paths.Any(AppPathToken.UsesUserProfiles) && !set.Dirs.Any(AppPathToken.UsesUserProfiles))
+        var paths = set.Paths.Concat(set.Dirs)
+            .Concat(set.Filtered.Where(rule => rule.App is not null).SelectMany(rule => rule.App!.Paths.Concat(rule.App.Dirs)));
+        if (!paths.Any(AppPathToken.UsesUserProfiles))
         {
             return [];
         }
@@ -507,13 +526,52 @@ internal sealed class AppMatcher
             throw new NotSupportedException("Service rules cannot be used as application blocks");
         }
 
-        var packages = packageFolders.Select(folder => new ApplicationFilterTarget(folder, true));
-        return [.. set.Paths.SelectMany(AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, false))
+        var targets = StaticTargets(set, packageFolders).ToList();
+        foreach (var (filter, app) in set.Filtered)
+        {
+            if (app is not null)
+            {
+                targets.AddRange(StaticTargets(app, packageFolders).Select(target => target with { Filter = filter }));
+            }
+            else if (filter.Target == "any")
+            {
+                targets.Add(new ApplicationFilterTarget(string.Empty, false, Filter: filter));
+            }
+            else if (TryNetwork(filter.Target[5..], out var network))
+            {
+                targets.Add(new ApplicationFilterTarget(string.Empty, false, Filter: filter, Network: network));
+            }
+        }
+
+        return [.. targets.DistinctBy(target => (target.Path.ToLowerInvariant(), target.Directory, target.Name, target.Filter, target.Network))
+            .OrderBy(target => target.Path, StringComparer.OrdinalIgnoreCase).ThenBy(target => target.Directory).ThenBy(target => target.Name)];
+    }
+
+    private static IEnumerable<ApplicationFilterTarget> StaticTargets(RuleSet set, IReadOnlyList<string> packageFolders)
+    {
+        var packages = packageFolders.Where(folder => MatchesPackageFolder(Path.GetFileName(folder), set.Packages))
+            .Select(folder => new ApplicationFilterTarget(folder, true));
+        return set.Paths.SelectMany(AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, false))
             .Concat(set.Dirs.SelectMany(AppPathToken.Expand).Select(path => new ApplicationFilterTarget(path, true)))
             .Concat(set.Names.Select(name => new ApplicationFilterTarget(name, false, true)))
-            .Concat(packages)
-            .DistinctBy(target => (target.Path.ToLowerInvariant(), target.Directory, target.Name))
-            .OrderBy(target => target.Path, StringComparer.OrdinalIgnoreCase).ThenBy(target => target.Directory).ThenBy(target => target.Name)];
+            .Concat(packages);
+    }
+
+    private static bool TryNetwork(string value, out IPNetwork network)
+    {
+        if (IPNetwork.TryParse(value, out network))
+        {
+            return true;
+        }
+
+        if (IPAddress.TryParse(value, out var ip))
+        {
+            var prefix = ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+            network = new IPNetwork(ip, prefix);
+            return true;
+        }
+
+        return false;
     }
 
     // Volume device paths per drive letter, resolved once.

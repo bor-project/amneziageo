@@ -67,7 +67,7 @@
 
     <!-- Заголовок раздела над каталогом и над экранами конфигурации, у каталога справа обновление конфигураций из подписок. -->
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="10">
-      <TextBlock Grid.Column="0" Classes="section" Text="{l:Tr Main_ConfigSection}" VerticalAlignment="Center"
+      <TextBlock Grid.Column="0" Classes="section" Text="{Binding SectionTitle}" VerticalAlignment="Center"
                  TextTrimming="CharacterEllipsis" />
       <Panel Grid.Column="1" VerticalAlignment="Center" IsVisible="{Binding IsSectionCatalogue}">
         <Button Classes="linkbtn" IsVisible="{Binding HasSubscriptions}"
@@ -296,45 +296,10 @@
             <TextBlock Text="{Binding ConfigurationUpdateError}" Classes="fieldwarn" TextWrapping="Wrap"
                        IsVisible="{Binding ConfigurationUpdateError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
 
-            <ContentControl Content="{Binding ConfigExport.Details}" ContentTemplate="{StaticResource XrayDetailsTemplate}"
-                            HorizontalContentAlignment="Stretch"
-                            IsVisible="{Binding ConfigExport.Details, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <controls:SettingsLinkRow Label="{l:Tr Main_ConfigTextLabel}" LinkText="{l:Tr Main_ShowButton}"
+                                      Command="{Binding OpenConfigSourceCommand}" />
 
-            <!-- Editable .conf text: committed on the footer Save through the shared config view model. Kept away
-                 until asked for - it carries the private key - and hidden again on every entry into the section. -->
-            <StackPanel Spacing="2">
-              <Grid ColumnDefinitions="*,Auto">
-                <TextBlock Grid.Column="0" Text="{l:Tr Main_ConfigTextLabel}" FontWeight="SemiBold" FontSize="15"
-                           TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Classes="linkbtn" Command="{Binding ToggleConfigTextCommand}"
-                        VerticalAlignment="Center" HorizontalAlignment="Right">
-                  <StackPanel Orientation="Horizontal" Spacing="6">
-                    <PathIcon Data="{StaticResource AgEyeGeometry}" Width="14" Height="14" VerticalAlignment="Center" />
-                    <!-- Both captions share one cell so the link keeps its width across the toggle. -->
-                    <Panel VerticalAlignment="Center">
-                      <TextBlock Text="{l:Tr Main_ShowButton}" IsVisible="{Binding !ShowConfigText}" />
-                      <TextBlock Text="{l:Tr Main_HideButton}" IsVisible="{Binding ShowConfigText}" />
-                    </Panel>
-                  </StackPanel>
-                </Button>
-              </Grid>
-              <Border BorderBrush="{DynamicResource AgBorder2Brush}" BorderThickness="1"
-                      CornerRadius="8" Background="{DynamicResource AgPanelBrush}"
-                      IsVisible="{Binding ShowConfigText}"
-                      IsEnabled="{Binding ConfigExport.IsReady}">
-                <TextBox Classes="secondtap" Text="{Binding ConfigExport.ConfText, Mode=TwoWay}"
-                         AcceptsReturn="True" TextWrapping="NoWrap"
-                         VerticalContentAlignment="Top" Height="240"
-                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                         ScrollViewer.VerticalScrollBarVisibility="Auto"
-                         BorderThickness="0" Background="Transparent"
-                         FontFamily="IBM Plex Mono, Cascadia Mono, Consolas, monospace" FontSize="12" />
-              </Border>
-              <TextBlock Text="{Binding ConfigExport.StatusMessage}" Classes="muted" FontSize="11.5" TextWrapping="Wrap"
-                         IsVisible="{Binding ConfigExport.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-            </StackPanel>
-
-            <StackPanel Spacing="4">
+            <StackPanel Spacing="4" IsVisible="{Binding !ShowOpenXray}">
               <Button Classes="linkbtn" HorizontalAlignment="Right"
                       Content="{l:Tr Main_ServerCacheResetButton}" Command="{Binding ResetHelloCacheCommand}" />
               <TextBlock Classes="muted" Classes.fieldwarn="{Binding ConfigCacheResetFailed}" TextWrapping="Wrap"
@@ -343,6 +308,27 @@
             </StackPanel>
 
             <Border Classes="rowsep" />
+
+            <StackPanel Spacing="8" IsVisible="{Binding ShowOpenXray}">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <TextBlock Text="{l:Tr Config_XrayNode}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="linkbtn" Content="{Binding XrayDetailsCaption}"
+                        Command="{Binding ToggleXrayDetailsCommand}" />
+              </Grid>
+              <TextBlock Text="{Binding ConfigExport.Details.Host}" TextWrapping="Wrap" />
+              <controls:TagStrip Spacing="6" RowSpacing="6">
+                <Border Classes="cardchip cardtag"><TextBlock Text="{Binding ConfigExport.Details.Protocol}" /></Border>
+                <Border Classes="cardchip cardtag"><TextBlock Text="{Binding ConfigExport.Details.Transport}" /></Border>
+                <Border Classes="cardchip cardtag"><TextBlock Text="{Binding ConfigExport.Details.Security}" /></Border>
+                <Border Classes="cardchip cardtag"><TextBlock Text="TUN" /></Border>
+              </controls:TagStrip>
+              <ContentControl IsVisible="{Binding ShowXrayDetails}" Content="{Binding ConfigExport.Details}"
+                              HorizontalContentAlignment="Stretch" ContentTemplate="{StaticResource XrayDetailsTemplate}" />
+              <Border Classes="rowsep" />
+              <controls:SettingsLinkRow Label="{l:Tr Config_XrayTun}" LinkText="{l:Tr Main_ShowButton}"
+                                        Command="{Binding OpenTunEditorCommand}" />
+              <Border Classes="rowsep" />
+            </StackPanel>
 
             <StackPanel Spacing="8" IsVisible="{Binding HasVpnPriorities}">
               <TextBlock Text="{l:Tr Main_VpnPriority}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
@@ -373,6 +359,9 @@
 
             <!-- Proxy (WebSocket). -->
             <views:ConfigTransportView DataContext="{Binding ConfigTransport}" />
+
+            <controls:SettingsLinkRow Label="{l:Tr Config_TrafficFilters}" LinkText="{l:Tr Main_ShowButton}"
+                                      Command="{Binding OpenTrafficFiltersCommand}" />
 
             <Border Classes="hairline" IsVisible="{Binding IsFieldRowNarrow}" />
 
@@ -491,6 +480,46 @@
     </controls:Later>
 
     <!-- Export section: read-only QR of the .conf / of the vpn:// link, with copy / save. -->
+    <controls:Later IsVisible="{Binding IsSectionSource}" Grid.Row="2">
+      <Grid Margin="0,14,0,0" RowDefinitions="*,Auto">
+        <controls:ConfigurationTextEditor Text="{Binding ConfigExport.ConfText, Mode=TwoWay}"
+                                          IsReadOnly="{Binding !CanEditConfigText}"
+                                          IsEnabled="{Binding ConfigExport.IsReady}" />
+        <TextBlock Grid.Row="1" Margin="0,6,0,0" Classes="muted" TextWrapping="Wrap"
+                   Text="{Binding ConfigExport.StatusMessage}" />
+      </Grid>
+    </controls:Later>
+
+    <controls:Later IsVisible="{Binding IsSectionTun}" Grid.Row="2">
+      <Grid Margin="0,14,0,0" RowDefinitions="Auto,*,Auto">
+        <StackPanel Spacing="8">
+          <controls:SettingsLinkRow Label="{l:Tr Config_TrafficFilters}" LinkText="{l:Tr Main_ShowButton}"
+                                    Command="{Binding OpenTrafficFiltersCommand}" />
+          <StackPanel Spacing="8" DataContext="{Binding ConfigTransport.TunEditor}" x:DataType="vm:XrayTunEditorViewModel">
+            <TextBlock Text="{l:Tr Config_XrayTunMode}" FontWeight="SemiBold" />
+            <controls:AdaptiveComboBox Classes="field" Width="160" HorizontalAlignment="Left"
+                                       SelectedIndex="{Binding ConfigurationMode, Mode=TwoWay}">
+              <ComboBoxItem Content="{l:Tr Main_VpnDnsDefault}" />
+              <ComboBoxItem Content="{l:Tr Config_XrayTunCustom}" />
+            </controls:AdaptiveComboBox>
+            <StackPanel Spacing="8" IsVisible="{Binding IsCustom}">
+              <TextBlock Text="{l:Tr Config_XrayDnsSource}" FontWeight="SemiBold" />
+              <controls:AdaptiveComboBox Classes="field" Width="160" HorizontalAlignment="Left"
+                                         SelectedIndex="{Binding DnsSource, Mode=TwoWay}">
+                <ComboBoxItem Content="{l:Tr Main_VpnDnsDefault}" />
+                <ComboBoxItem Content="{l:Tr Config_XrayDnsJson}" />
+              </controls:AdaptiveComboBox>
+            </StackPanel>
+          </StackPanel>
+        </StackPanel>
+        <controls:ConfigurationTextEditor Grid.Row="1" Margin="0,12,0,0"
+                                          DataContext="{Binding ConfigTransport.TunEditor}" x:DataType="vm:XrayTunEditorViewModel"
+                                          IsVisible="{Binding IsCustom}" Text="{Binding Configuration, Mode=TwoWay}" />
+        <TextBlock Grid.Row="2" Margin="0,6,0,0" Classes="fieldwarn" TextWrapping="Wrap"
+                   Text="{Binding ConfigTransport.TunEditor.StatusMessage}" />
+      </Grid>
+    </controls:Later>
+
     <controls:Later IsVisible="{Binding IsSectionExport}" Grid.Row="2">
       <StackPanel x:Name="ExportSection" Margin="0,12,0,0" Spacing="12">
         <!-- Экран экспорта занимает пану целиком; возвращает с него стрелка «назад» в шапке окна. -->

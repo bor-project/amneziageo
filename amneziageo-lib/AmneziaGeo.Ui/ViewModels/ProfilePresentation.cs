@@ -64,6 +64,15 @@ internal sealed record XrayDetails(
     public static XrayDetails? Read(string? text)
     {
         var trimmed = text?.Trim();
+        if (XrayJsonConfig.Read(trimmed) is { } config)
+        {
+            var server = config.Servers[0];
+            var (protocol, network, encryption) = config.PrimaryOutbound;
+            return new XrayDetails(
+                protocol.ToUpperInvariant(), server.Host, server.Port, network.ToUpperInvariant(),
+                encryption.ToUpperInvariant(), string.Empty, string.Empty, string.Empty);
+        }
+
         if (!XrayLinkCodec.TryRead(trimmed, out var endpoint))
         {
             return null;

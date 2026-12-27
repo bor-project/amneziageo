@@ -118,12 +118,12 @@ public sealed class TransportProxyUiTests
             if (fromHome)
             {
                 host.OpenHomeProxyCommand.Execute(null);
-                return Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+                return Assert.IsAssignableFrom<ConfigTransportViewModel>(host.Config.ConfigTransport);
             }
 
             Assert.True(host.IsSettingsConfig);
             host.Config.OpenConfigFor(name);
-            var editor = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+            var editor = Assert.IsAssignableFrom<ConfigTransportViewModel>(host.Config.ConfigTransport);
             editor.ChooseProxyCommand.Execute(null);
             return editor;
         }
@@ -1155,7 +1155,7 @@ public sealed class TransportProxyUiTests
             TransportProxyChosen: true, TransportProxyEnabled: false);
         host.Config.Apply(new StatusSnapshot("1", null, [entry], [], TransportProxies: [summary]));
         host.Config.OpenConfig = "vpn";
-        var context = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        var context = Assert.IsAssignableFrom<ConfigTransportViewModel>(host.Config.ConfigTransport);
         var card = Assert.Single(host.Config.Configs);
         Assert.False(context.CanEnableSelectedProxy);
         Assert.False(card.CanToggleProxy);
@@ -1193,7 +1193,7 @@ public sealed class TransportProxyUiTests
         var entry = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Disconnected, []);
         ApplyPlan(plan);
         host.Config.OpenConfig = entry.Name;
-        var editor = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        var editor = Assert.IsAssignableFrom<ConfigTransportViewModel>(host.Config.ConfigTransport);
         var row = Assert.Single(host.Config.Configs);
         var home = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
         CheckUsage(true, false);

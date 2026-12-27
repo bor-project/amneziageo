@@ -23,15 +23,21 @@ public sealed class DohResolver : IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public DohResolver(string url, IPAddress address, TimeSpan timeout, Action<Socket>? bind = null)
+    public DohResolver(
+        string url,
+        IPAddress address,
+        TimeSpan timeout,
+        Action<Socket>? bind = null,
+        bool useProxy = true)
     {
         _url = new Uri(url);
         var handler = new SocketsHttpHandler
         {
+            UseProxy = useProxy,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectCallback = async (context, ct) =>
             {
-                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
                 try
                 {
                     bind?.Invoke(socket);

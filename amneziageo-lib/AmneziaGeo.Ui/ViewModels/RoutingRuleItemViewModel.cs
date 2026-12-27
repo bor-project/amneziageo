@@ -1,4 +1,5 @@
 using System.Globalization;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -15,6 +16,7 @@ internal partial class RoutingRuleItemViewModel : ViewModelBase
 
     // The program the token names for the device to find, empty for any other token.
     private readonly string _appName;
+    private readonly TrafficFilter? _traffic;
 
     /// <summary>
     /// ctor
@@ -22,6 +24,12 @@ internal partial class RoutingRuleItemViewModel : ViewModelBase
     public RoutingRuleItemViewModel(string token)
     {
         Token = token;
+        if (token.StartsWith(AppPrefix, StringComparison.OrdinalIgnoreCase)
+            && TrafficFilter.TryRead(token[AppPrefix.Length..], out var filter))
+        {
+            _traffic = filter;
+        }
+
         _appName = token.StartsWith(AppPrefix, StringComparison.OrdinalIgnoreCase) && AppNames.IsName(token[AppPrefix.Length..])
             ? token[AppPrefix.Length..].Trim()
             : string.Empty;
@@ -34,6 +42,13 @@ internal partial class RoutingRuleItemViewModel : ViewModelBase
     /// The stored rule token ("geosite:github", "cidr:10.0.0.0/8").
     /// </summary>
     public string Token { get; }
+    public bool IsTrafficFilter => _traffic is not null;
+    public string DisplayToken => _traffic?.Target switch
+    {
+        "any" => Loc.Instance.Get("Routing_FilterEntireTraffic"),
+        { } target => target.StartsWith("app:", StringComparison.Ordinal) ? Shown(target) : target,
+        _ => Token,
+    };
 
     /// <summary>
     /// True for geo categories - the only rules whose contents come from the geo databases.
@@ -63,7 +78,19 @@ internal partial class RoutingRuleItemViewModel : ViewModelBase
     /// <summary>
     /// Kind and type of the entry, shown under its token; for a program named to be found, what the device found.
     /// </summary>
-    public string Caption => _appName.Length == 0 ? RuleToken.Caption(Token) : AppCaption();
+    public string Caption
+    {
+        get
+        {
+            if (_traffic is not { } filter)
+            {
+                return _appName.Length == 0 ? RuleToken.Caption(Token) : AppCaption();
+            }
+
+            var protocol = filter.Protocol == TrafficProtocol.Any ? Loc.Instance.Get("Routing_FilterAnyProtocol") : filter.Protocol.ToString().ToUpperInvariant();
+            return filter.PortText.Length == 0 ? protocol : $"{protocol} · {filter.PortText}";
+        }
+    }
 
     /// <summary>
     /// Whether the device found no program the token names.

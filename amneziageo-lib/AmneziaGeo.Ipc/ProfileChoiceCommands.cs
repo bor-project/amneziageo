@@ -5,6 +5,39 @@ namespace AmneziaGeo.Ipc;
 public static class ProfileChoiceCommands
 {
     /// <summary>
+    /// Сохраняет параметры TUN профиля Xray.
+    /// </summary>
+    public static async Task<IpcAck> SetXrayTunAsync(
+        IStateStore store,
+        IReadOnlyList<string> args,
+        CancellationToken ct = default)
+    {
+        if (args.Count != 2 || !XrayTunOptions.TryRead(args[1], out var options))
+        {
+            var message = IpcMessage.Key("Config_XrayTunInvalid");
+            return new(false, message);
+        }
+
+        var name = args[0];
+        var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        if (!XrayClientProfile.IsConfig(text))
+        {
+            return new(false, "unknown-config");
+        }
+
+        var transport = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+        if (transport is null && options == XrayTunOptions.Default)
+        {
+            return new(true, string.Empty);
+        }
+
+        transport ??= new ConfigTransport(name, false, 0) { Ipv6Mode = Ipv6Mode.Auto };
+        var update = transport with { XrayTun = options == XrayTunOptions.Default ? null : options };
+        await store.SetConfigTransportAsync(update, ct).ConfigureAwait(false);
+        return new(true, string.Empty);
+    }
+
+    /// <summary>
     /// Сохраняет изменённые пользователем параметры профиля.
     /// </summary>
     public static async Task<IpcAck> SetAsync(
@@ -19,7 +52,7 @@ public static class ProfileChoiceCommands
 
         var name = args[0];
         var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
-        if (!XrayLinkCodec.TryRead(text, out _))
+        if (!XrayClientProfile.TryEndpoint(text, out _))
         {
             return new(false, "unknown-config");
         }

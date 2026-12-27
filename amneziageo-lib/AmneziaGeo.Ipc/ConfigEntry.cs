@@ -92,7 +92,8 @@ public sealed record ConfigEntry(
     RunningTransportProxy? RunningTransport = null, bool TransportProxyEnabled = true,
     int ServicesPort = 0, int DefaultServicesPort = 0, Ipv6Mode? Ipv6Mode = null, bool? Ipv6Available = null, ConfigurationUpdate? Update = null, bool TransportProxyAutomatic = false,
     ProxyFailoverPlan? TransportProxyPlan = null, bool IsXray = false, ProfileChoice LockedSettings = ProfileChoice.None,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SubscriptionOfferedRevision = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SubscriptionOfferedRevision = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] XrayTunOptions? XrayTun = null);
 
 /// <summary>
 /// Terms both sides read the handshake age by.

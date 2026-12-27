@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Avalonia.Media.Imaging;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
@@ -51,6 +52,23 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasRuleInput))]
     private string _ruleInput = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrafficFilter))]
+    private int _trafficProtocolIndex;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrafficFilter))]
+    private string _trafficPort = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrafficFilter))]
+    [NotifyPropertyChangedFor(nameof(EditingTrafficFilter))]
+    private string? _trafficToken;
+
+    public bool ShowTrafficFilter => OperatingSystem.IsWindows() && IsBlockRole;
+    public bool HasTrafficFilter => TrafficProtocolIndex > 0 || !string.IsNullOrWhiteSpace(TrafficPort) || EditingTrafficFilter;
+    public bool EditingTrafficFilter => TrafficToken is not null;
 
     // Set by the view: a wide editor drops the suggestions under the field, a narrow one lists them inline.
     [ObservableProperty]
@@ -880,6 +898,8 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
     partial void OnSelectedRoleChanged(string value)
     {
         ClearPending = false;
+        ResetTrafficFilter();
+        OnPropertyChanged(nameof(ShowTrafficFilter));
         KeepAddMethod();
         RebuildRuleItems();
         _ = ApplySuggestionFilterAsync();
@@ -1665,14 +1685,109 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
         if (token.StartsWith("app:", StringComparison.OrdinalIgnoreCase))
         {
             AddAppToken(token);
-            RuleInput = string.Empty;
             return;
         }
 
         var rule = Normalize(token);
-        if (rule.Length > 0 && !Rules.Contains(rule))
+        if (rule.Length > 0)
         {
-            Rules.Add(rule);
+            AddToken(rule);
+        }
+    }
+
+    [RelayCommand]
+    private void EditTrafficFilter(string token)
+    {
+        if (!ShowTrafficFilter || !token.StartsWith("app:", StringComparison.Ordinal)
+            || !TrafficFilter.TryRead(token[4..], out var filter))
+        {
+            return;
+        }
+
+        TrafficToken = token;
+        TrafficProtocolIndex = filter.Protocol switch
+        {
+            TrafficProtocol.Tcp => 1,
+            TrafficProtocol.Udp => 2,
+            _ => 0,
+        };
+        TrafficPort = filter.PortText;
+        AddMethod = filter.Target.StartsWith("app:", StringComparison.Ordinal) ? "app" : "address";
+        RuleInput = filter.Target == "any" ? string.Empty : filter.Target;
+    }
+
+    [RelayCommand]
+    private void ApplyTrafficFilter()
+    {
+        if (!ShowTrafficFilter || !HasTrafficFilter)
+        {
+            return;
+        }
+
+        var target = RuleInput.Trim();
+        if (target.Length == 0)
+        {
+            AddToken("any");
+        }
+        else if (IsAppMethod)
+        {
+            if (!target.StartsWith("app:", StringComparison.OrdinalIgnoreCase))
+            {
+                var name = target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? target : target + ".exe";
+                target = $"app:name={name}";
+            }
+
+            AddAppToken(target);
+        }
+        else
+        {
+            var token = Normalize(target);
+            AddToken(token);
+        }
+    }
+
+    [RelayCommand]
+    private void ResetTrafficFilter()
+    {
+        TrafficToken = null;
+        TrafficProtocolIndex = 0;
+        TrafficPort = string.Empty;
+        ValidationMessage = string.Empty;
+    }
+
+    private void AddToken(string token)
+    {
+        if (ShowTrafficFilter && HasTrafficFilter)
+        {
+            var protocol = TrafficProtocolIndex switch { 1 => TrafficProtocol.Tcp, 2 => TrafficProtocol.Udp, _ => TrafficProtocol.Any };
+            if (!TrafficFilter.TryCreate(protocol, TrafficPort, token, out var filter))
+            {
+                ValidationMessage = Loc.Instance.Get("Routing_FilterInvalid");
+                return;
+            }
+
+            var value = filter.Write();
+            var filtered = $"app:{value}";
+            var original = TrafficToken is { } previous ? Rules.IndexOf(previous) : -1;
+            var exists = Rules.Contains(filtered);
+            if (original >= 0 && !exists)
+            {
+                Rules[original] = filtered;
+            }
+            else if (original >= 0 && Rules[original] != filtered)
+            {
+                Rules.RemoveAt(original);
+            }
+            else if (!exists)
+            {
+                Rules.Add(filtered);
+            }
+
+            ResetTrafficFilter();
+        }
+        else if (!Rules.Contains(token))
+        {
+            Rules.Add(token);
         }
 
         RuleInput = string.Empty;
@@ -1839,6 +1954,14 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
     /// </summary>
     public void AddAppToken(string token)
     {
+        if (ShowTrafficFilter && HasTrafficFilter && token.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+            && AppNames.IsName(token[4..]))
+        {
+            var app = token[4..].Trim();
+            var name = app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? app : app + ".exe";
+            token = $"app:name={name}";
+        }
+
         if (!IsAppMatcherSafe(token, out var reason))
         {
             StatusMessage = reason;
@@ -1848,10 +1971,7 @@ internal partial class RoutingListEditorViewModel : ViewModelBase, IEditScope
         // Store a version-independent package match for Store apps, else a portable %ENV% path, so the rule
         // survives the app auto-updating and export to another machine or user.
         token = AmneziaGeo.Ipc.AppPathToken.NormalizeAppRule(token);
-        if (!Rules.Contains(token))
-        {
-            Rules.Add(token);
-        }
+        AddToken(token);
     }
 
     /// <summary>

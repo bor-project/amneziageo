@@ -251,6 +251,11 @@ public static class VpnLinkCodec
             return XrayLinkCodec.Decode(text);
         }
 
+        if (XrayJsonConfig.Read(text) is { } xray)
+        {
+            return new Imported(text, xray.Name);
+        }
+
         if (LooksLikeConf(text))
         {
             return new Imported(text, Remark(text));
@@ -525,7 +530,7 @@ public static class VpnLinkCodec
 
     private static (string Host, int Port) ParseEndpoint(string conf)
     {
-        if (XrayLinkCodec.TryRead(conf, out var uri))
+        if (XrayClientProfile.TryEndpoint(conf, out var uri))
         {
             return (uri.Host, uri.Port);
         }

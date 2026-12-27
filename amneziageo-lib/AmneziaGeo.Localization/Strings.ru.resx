@@ -3396,11 +3396,89 @@
   <data name="Transport_ManagedByServer" xml:space="preserve"><value>Управляется сервером</value></data>
   <data name="Config_XraySecurity" xml:space="preserve"><value>Защита</value></data>
   <data name="Config_XrayPort" xml:space="preserve"><value>Порт</value></data>
-  <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию. Вставьте полную ссылку VLESS.</value></data>
+  <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию Xray. Проверьте ссылку VLESS или JSON клиента.</value></data>
   <data name="Config_XrayQrWarning" xml:space="preserve"><value>QR-код содержит данные доступа. Не передавайте его посторонним.</value></data>
   <data name="Config_XrayImportUnavailable" xml:space="preserve"><value>Подключение через Xray станет доступно позже. Пока используйте конфигурации WireGuard или AmneziaWG.</value></data>
   <data name="Config_XrayUnavailable" xml:space="preserve"><value>В этой версии подключение через Xray пока недоступно.</value></data>
   <data name="Agent_FleetChangeUnconfirmed" xml:space="preserve">
     <value>Не удалось подтвердить изменение VPN. Проверьте текущее состояние VPN и повторите попытку.</value>
+  </data>
+  <data name="Config_XrayTun" xml:space="preserve">
+    <value>Конфигурация TUN</value>
+  </data>
+  <data name="Config_XrayTunMode" xml:space="preserve">
+    <value>Режим</value>
+  </data>
+  <data name="Config_XrayTunCustom" xml:space="preserve">
+    <value>Пользовательская</value>
+  </data>
+  <data name="Config_XrayTunInvalid" xml:space="preserve">
+    <value>Проверьте JSON конфигурации TUN и адреса DNS, затем повторите сохранение.</value>
+  </data>
+  <data name="Config_XrayNode" xml:space="preserve">
+    <value>Узел Xray</value>
+  </data>
+  <data name="Config_XrayDetails" xml:space="preserve">
+    <value>Подробнее</value>
+  </data>
+  <data name="Config_XrayDnsSource" xml:space="preserve">
+    <value>Источник DNS</value>
+  </data>
+  <data name="Config_XrayDnsJson" xml:space="preserve">
+    <value>Из JSON</value>
+  </data>
+  <data name="Config_TrafficFilters" xml:space="preserve">
+    <value>Фильтры трафика</value>
+  </data>
+  <data name="Config_XrayDnsRemote" xml:space="preserve">
+    <value>Удалённый DNS (через VPN)</value>
+  </data>
+  <data name="Config_XrayDnsDirect" xml:space="preserve">
+    <value>Прямой DNS</value>
+  </data>
+  <data name="Config_XrayAdvanced" xml:space="preserve">
+    <value>Дополнительно</value>
+  </data>
+  <data name="Config_XrayBootstrapDns" xml:space="preserve">
+    <value>Bootstrap DNS</value>
+  </data>
+  <data name="Config_XraySniffing" xml:space="preserve">
+    <value>Распознавание доменов</value>
+  </data>
+  <data name="Config_XrayEnabled" xml:space="preserve">
+    <value>Включено</value>
+  </data>
+  <data name="Config_XrayDisabled" xml:space="preserve">
+    <value>Выключено</value>
+  </data>
+  <data name="Config_XrayFakeClient" xml:space="preserve">
+    <value>Клиентский</value>
+  </data>
+  <data name="Config_XrayFakeServer" xml:space="preserve">
+    <value>Серверный</value>
+  </data>
+  <data name="Routing_FilterProtocol" xml:space="preserve">
+    <value>Протокол</value>
+  </data>
+  <data name="Routing_FilterAnyProtocol" xml:space="preserve">
+    <value>Любой протокол</value>
+  </data>
+  <data name="Routing_FilterPort" xml:space="preserve">
+    <value>Порт назначения</value>
+  </data>
+  <data name="Routing_FilterApply" xml:space="preserve">
+    <value>Применить фильтр</value>
+  </data>
+  <data name="Routing_FilterEdit" xml:space="preserve">
+    <value>Изменить</value>
+  </data>
+  <data name="Routing_FilterReset" xml:space="preserve">
+    <value>Сбросить фильтр</value>
+  </data>
+  <data name="Routing_FilterEntireTraffic" xml:space="preserve">
+    <value>Весь трафик</value>
+  </data>
+  <data name="Routing_FilterInvalid" xml:space="preserve">
+    <value>Проверьте порт назначения и выберите приложение или IP-адрес. Чтобы применить фильтр ко всему трафику, оставьте адрес пустым.</value>
   </data>
 </root>

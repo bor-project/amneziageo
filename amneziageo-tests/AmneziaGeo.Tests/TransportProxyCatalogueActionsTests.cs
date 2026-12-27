@@ -251,7 +251,7 @@ public sealed class TransportProxyCatalogueActionsTests
             TransportProxy: First, TransportProxyChosen: true, TransportProxyEnabled: false);
         host.Config.Apply(new StatusSnapshot("1", null, [entry], [], TransportProxies: agent.Summaries));
         host.Config.OpenConfig = "vpn";
-        var context = Assert.IsType<ConfigTransportViewModel>(host.Config.ConfigTransport);
+        var context = Assert.IsAssignableFrom<ConfigTransportViewModel>(host.Config.ConfigTransport);
         context.SelectFromPicker(Summary(Second), true);
         context.SelectedProxyEnabled = true;
         context.MtuMode = (int)MtuMode.Custom;

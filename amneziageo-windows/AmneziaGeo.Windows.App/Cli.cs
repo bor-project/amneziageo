@@ -467,7 +467,7 @@ internal sealed class Cli(
         if (WindowsServiceHelpers.IsWindowsService())
         {
             var text = await store.GetConfigTextAsync(name).ConfigureAwait(false);
-            if (XrayLinkCodec.IsLink(text))
+            if (XrayClientProfile.IsConfig(text))
             {
                 var serviceName = TunnelPaths.ServiceName(name);
                 using var service = new ManagedTunnelService(serviceName, ct => tunnelRunner.RunAsync(name, ct), logger);

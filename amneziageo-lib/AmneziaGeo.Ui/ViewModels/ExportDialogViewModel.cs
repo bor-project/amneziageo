@@ -201,7 +201,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     {
         // Baseline before the field, so seeding it does not read as a dirty edit (#143).
         _baseConfText = confText;
-        var isXray = XrayLinkCodec.IsLink(confText);
+        var isXray = XrayClientProfile.IsConfig(confText);
         _profile = ProfilePresentation.Select(isXray);
         OnPropertyChanged(nameof(CanExportConf));
         ConfText = confText;
@@ -307,7 +307,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
         var text = ConfText.Trim();
         if (!CanExportConf)
         {
-            if (XrayLinkCodec.TryRead(text, out _))
+            if (XrayClientProfile.TryEndpoint(text, out _))
             {
                 return true;
             }

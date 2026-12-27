@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json.Nodes;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Windows.App;
@@ -20,7 +19,7 @@ internal sealed class XrayTunConfiguration
 
         var bytes = Encoding.UTF8.GetBytes(_adapter);
         var fingerprint = SHA256.HashData(bytes);
-        var ipv4 = $"198.18.{fingerprint[0]}.{fingerprint[1]}/32";
+        var ipv4 = $"198.18.{fingerprint[0] & 127}.{fingerprint[1]}/32";
         var ipv6 = $"fd6f:fc4b:d976:{fingerprint[2]:x2}{fingerprint[3]:x2}:{fingerprint[4]:x2}{fingerprint[5]:x2}::1/128";
         Addresses = settings.Ipv6 ? [ipv4, ipv6] : [ipv4];
         DefaultRoutes = settings.Ipv6 ? ["0.0.0.0/0", "::/0"] : ["0.0.0.0/0"];
@@ -29,9 +28,21 @@ internal sealed class XrayTunConfiguration
     public IReadOnlyList<string> Addresses { get; }
     public IReadOnlyList<string> DefaultRoutes { get; }
 
-    public string Build(JsonObject outbound, IReadOnlyList<string> routes)
+    public string Build(
+        XrayClientProfile profile,
+        IReadOnlyDictionary<Uri, string> servers,
+        IReadOnlyList<string> routes,
+        XrayTunOptions options,
+        XrayDnsInput? dns)
     {
         var input = new XrayTunInput(_adapter, "AmneziaGeo Wintun", _settings.Mtu, Addresses, routes, "");
-        return XrayConfigBuilder.Build(input, outbound);
+        if (profile.Json is { } config)
+        {
+            return XrayConfigBuilder.BuildImported(input, config, servers, options, dns);
+        }
+
+        var host = servers[profile.Endpoint];
+        var outbound = profile.Outbound(host);
+        return XrayConfigBuilder.Build(input, outbound, options, dns);
     }
 }

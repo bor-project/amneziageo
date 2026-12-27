@@ -6,10 +6,12 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed partial class ConfigTransportViewModel
+internal partial class ConfigTransportViewModel
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowInbound))]
+    [NotifyPropertyChangedFor(nameof(ShowRouter))]
+    [NotifyPropertyChangedFor(nameof(CanEditServicesPort))]
     private bool _isXray;
 
     [ObservableProperty]
@@ -28,6 +30,32 @@ internal sealed partial class ConfigTransportViewModel
     private ProfileChoice _lockedSettings;
 
     public bool ShowInbound => !IsXray && InboundAvailable;
+    public bool ShowRouter => !IsXray && RouterAvailable;
+    public bool CanEditServicesPort => !IsXray;
+    public virtual XrayTunEditorViewModel? TunEditor => null;
+    public virtual bool CanEditSource => true;
+    public bool ShowXrayDnsAddresses => TunEditor?.UseProfileDns == true;
+    public int DnsSelection
+    {
+        get => ShowXrayDnsAddresses ? 4 : VpnDnsMode;
+        set
+        {
+            if (value is < 0 or > 4)
+            {
+                return;
+            }
+
+            if (TunEditor is { } editor)
+            {
+                editor.UseProfileDns = value == 4;
+            }
+
+            if (value < 4)
+            {
+                VpnDnsMode = value;
+            }
+        }
+    }
     public bool MtuEditable => !LockedSettings.HasFlag(ProfileChoice.Mtu);
     public bool Ipv6Editable => !LockedSettings.HasFlag(ProfileChoice.Ipv6);
     public bool DnsEditable => !LockedSettings.HasFlag(ProfileChoice.Dns);

@@ -450,6 +450,7 @@ internal partial class AgentStatusBroker(
                 IpcContract.OpSetGeo => await SetGeoAsync(command.Args, ct),
                 IpcContract.OpSetWebSocket => await SetWebSocketAsync(command.Args, ct),
                 IpcContract.OpSetProfileChoices => await ProfileChoiceCommands.SetAsync(store, command.Args, ct).ConfigureAwait(false),
+                IpcContract.OpSetXrayTun => await ProfileChoiceCommands.SetXrayTunAsync(store, command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpSetServicesPort => await ConfigServicePortCommands.SetAsync(store, command.Args,
                     command.Args.Count > 0 && await configRepo.ExistsAsync(command.Args[0], ct).ConfigureAwait(false), ct).ConfigureAwait(false),
                 IpcContract.OpSetSignal => await SetSignalAsync(command.Args, ct),
@@ -644,10 +645,49 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, IpcMessage.Key("Agent_ConfigNameTaken", args[0]));
         }
 
+        var rejection = await CheckXrayJsonAsync(args[1], ct).ConfigureAwait(false);
+        if (rejection is not null)
+        {
+            return rejection;
+        }
+
         await configRepo.AddFromTextAsync(args[0], args[1], ct);
         await SelectImportedAsync(args[0], ct).ConfigureAwait(false);
         logger.LogInformation("imported config {Name}", args[0]);
         return new IpcAck(true, IpcMessage.Key("Agent_ConfigImported", args[0]));
+    }
+
+    private async Task<IpcAck?> CheckXrayJsonAsync(string text, CancellationToken ct)
+    {
+        if (!XrayJsonConfig.Recognizes(text))
+        {
+            return null;
+        }
+
+        if (!XrayProcess.Available)
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
+        var profile = XrayJsonConfig.Read(text);
+        var invalid = IpcMessage.Key("Config_XrayInvalid");
+        if (profile is null)
+        {
+            return new IpcAck(false, invalid);
+        }
+
+        try
+        {
+            var input = new XrayTunInput("ageo-validation", "AmneziaGeo", 1500, ["198.18.0.1/32"]);
+            var configuration = XrayConfigBuilder.BuildImported(input, profile);
+            await XrayProcess.ValidateAsync(configuration, logger, ct).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is ConnectFailureException or InvalidOperationException or ArgumentException)
+        {
+            logger.LogWarning(ex, "Xray rejected the imported JSON configuration");
+            return new IpcAck(false, invalid);
+        }
     }
 
     private async Task<IpcAck> AddSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -901,6 +941,12 @@ internal partial class AgentStatusBroker(
         if (!await configRepo.ExistsAsync(args[0], ct))
         {
             return new IpcAck(false, $"unknown config: {args[0]}");
+        }
+
+        var rejection = await CheckXrayJsonAsync(args[1], ct).ConfigureAwait(false);
+        if (rejection is not null)
+        {
+            return rejection;
         }
 
         await configRepo.EditFromTextAsync(args[0], args[1], ct);
@@ -2295,6 +2341,28 @@ internal partial class AgentStatusBroker(
         }
 
         var lists = await store.ListRoutingListsAsync(ct);
+
+        foreach (var entry in args.Skip(2))
+        {
+            var token = TokenOf(entry);
+            if (!token.StartsWith("app:" + TrafficFilter.Prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var valid = TrafficFilter.TryRead(token[4..], out var filter);
+            if (!valid || !entry.StartsWith("block|", StringComparison.OrdinalIgnoreCase))
+            {
+                var invalid = IpcMessage.Key("Routing_FilterInvalid");
+                return new IpcAck(false, invalid);
+            }
+
+            if (OwnAppRule.Names(filter.Target))
+            {
+                var forbidden = IpcMessage.Key("Agent_RoutingListOwnApp", filter.Target);
+                return new IpcAck(false, forbidden);
+            }
+        }
 
         // A rule on this application would tunnel the agent's own downloads, the resolver upstream and the
         // websocket carrier. The window keeps such a rule out; this closes the same door to the console.
@@ -4179,7 +4247,7 @@ internal partial class AgentStatusBroker(
             var staleRevision = member is null ? null : stale.GetValueOrDefault(member.Subscription);
             configs.Add(new ConfigEntry(name, ReadEndpoint(configText), geoSettings?.GeoSplit ?? false, status, rules, transport?.UseWebSocket ?? false, configDns?.Servers ?? string.Empty, exclusions, transport?.Mtu ?? 0, Ipv6Plan.Enabled(transport, configText), handshake, reading.RxBitsPerSecond, reading.TxBitsPerSecond, reading.HandshakesPerMinute, shown.LossPercent, shown.RttMs, member?.Subscription ?? string.Empty, member is { Present: false }, WgConfigEditor.GetMtu(configText), transport?.MtuMode ?? MtuMode.Auto, MtuPlan.ResolveForLearnedLink(transport, configText), transport?.UseRouter ?? true, transport?.AllowInbound ?? false, transport?.InboundNetwork ?? false, string.Join(", ", WgConfigEditor.GetAddresses(configText)), WsEndpoint.Of(configText, offer, transport)?.Display() ?? string.Empty, transport?.UseRouting ?? true, transport?.WebSocketHost ?? string.Empty, transport?.WebSocketPort ?? 0, WsEndpoint.SourceOf(configText, offer) == WsSource.Settings, staleRevision is not null, reading.Churning, shown.LossStreak, transport?.AllowSignal ?? true, offer.SignalAllowed, transport?.HoldTraffic ?? true, configDns?.VpnMode ?? VpnDnsMode.Default, configDns?.VpnServers ?? string.Empty, vpnDns.Shown, vpnDns.Network, vpnDns.Server, vpnDns.Default, vpnDns.DefaultNetwork, offer.PresetsOnly, offer.Ours, offeredSubscription?.Fault ?? string.Empty, offeredSubscription?.Detail ?? string.Empty, proxy.Reference, proxy.UserChosen, runningTransport, proxy.Enabled,
                 ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(configText), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(configText),
-                TransportProxyAutomatic: proxy.Automatic, IsXray: XrayLinkCodec.IsLink(configText), LockedSettings: profileSettings.Locked, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText), SubscriptionOfferedRevision: staleRevision));
+                TransportProxyAutomatic: proxy.Automatic, IsXray: XrayClientProfile.IsConfig(configText), LockedSettings: profileSettings.Locked, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText), SubscriptionOfferedRevision: staleRevision, XrayTun: transport?.XrayTun));
         }
 
         var routingLists = new List<RoutingListEntry>();
@@ -4356,7 +4424,7 @@ internal partial class AgentStatusBroker(
     // Extract Endpoint from a config's wg-quick text.
     private static string ReadEndpoint(string config)
     {
-        if (XrayLinkCodec.TryRead(config, out var uri))
+        if (XrayClientProfile.TryEndpoint(config, out var uri))
         {
             return uri.Authority;
         }

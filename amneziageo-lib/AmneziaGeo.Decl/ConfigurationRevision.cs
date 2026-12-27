@@ -22,7 +22,7 @@ public static class ConfigurationRevision
 
         var original = before.TrimStart();
         var updated = after.TrimStart();
-        if (XrayLinkCodec.IsLink(original) || XrayLinkCodec.IsLink(updated))
+        if (XrayClientProfile.IsConfig(original) || XrayClientProfile.IsConfig(updated))
         {
             return ["Configuration"];
         }
@@ -52,7 +52,7 @@ public static class ConfigurationRevision
     private static string Normalize(string text)
     {
         var trimmed = text.Trim();
-        if (XrayLinkCodec.IsLink(trimmed))
+        if (XrayClientProfile.IsConfig(trimmed))
         {
             return trimmed;
         }

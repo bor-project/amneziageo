@@ -7,7 +7,7 @@ using AmneziaGeo.Ui.Services;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed partial class ConfigTransportViewModel
+internal partial class ConfigTransportViewModel
 {
     private sealed record ProxyCheck(ProxyReference Reference, string Definition, string Config, string Target);
 

@@ -336,6 +336,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             await AddColumnAsync(connection, schema, "config_transport", "ipv6_mode", "INTEGER", ct).ConfigureAwait(false);
 
             await AddColumnAsync(connection, schema, "config_transport", "client_choices", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "config_transport", "xray_tun", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
 
             if (LegacyIpv6Mode is { } legacyMode)
             {
@@ -1138,7 +1139,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
             {
-                command.CommandText = "SELECT use_ws, mtu, use_ipv6, mtu_mode, use_router, allow_inbound, inbound_network, use_routing, ws_host, ws_port, allow_signal, hold_traffic, services_port, ipv6_mode, client_choices FROM config_transport WHERE name = $name;";
+                command.CommandText = "SELECT use_ws, mtu, use_ipv6, mtu_mode, use_router, allow_inbound, inbound_network, use_routing, ws_host, ws_port, allow_signal, hold_traffic, services_port, ipv6_mode, client_choices, xray_tun FROM config_transport WHERE name = $name;";
                 command.Parameters.AddWithValue("$name", name);
 
                 var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
@@ -1149,7 +1150,9 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                         return null;
                     }
 
-                    return new ConfigTransport(name, reader.GetInt32(0) != 0, reader.GetInt32(1), reader.GetInt32(2) != 0, MtuModes.From(reader.GetInt32(3)), reader.GetInt32(4) != 0, reader.GetInt32(5) != 0, reader.GetInt32(6) != 0, reader.GetInt32(7) != 0, reader.GetString(8), reader.GetInt32(9), reader.GetInt32(10) != 0, reader.GetInt32(11) != 0) { Choices = (ProfileChoice)reader.GetInt32(14), ServicesPort = reader.GetInt32(12), Ipv6Mode = reader.IsDBNull(13) ? LegacyIpv6Mode : Enum.IsDefined((Ipv6Mode)reader.GetInt32(13)) ? (Ipv6Mode)reader.GetInt32(13) : Ipv6Mode.Off };
+                    var storedTun = reader.GetString(15);
+                    var tun = storedTun.Length == 0 ? null : XrayTunOptions.Read(storedTun);
+                    return new ConfigTransport(name, reader.GetInt32(0) != 0, reader.GetInt32(1), reader.GetInt32(2) != 0, MtuModes.From(reader.GetInt32(3)), reader.GetInt32(4) != 0, reader.GetInt32(5) != 0, reader.GetInt32(6) != 0, reader.GetInt32(7) != 0, reader.GetString(8), reader.GetInt32(9), reader.GetInt32(10) != 0, reader.GetInt32(11) != 0) { Choices = (ProfileChoice)reader.GetInt32(14), ServicesPort = reader.GetInt32(12), Ipv6Mode = reader.IsDBNull(13) ? LegacyIpv6Mode : Enum.IsDefined((Ipv6Mode)reader.GetInt32(13)) ? (Ipv6Mode)reader.GetInt32(13) : Ipv6Mode.Off, XrayTun = tun };
                 }
             }
         }
@@ -1168,8 +1171,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             {
                 command.CommandText =
                     """
-                    INSERT INTO config_transport (name, use_ws, ws_host, ws_port, mtu, use_ipv6, mtu_mode, use_router, allow_inbound, inbound_network, use_routing, allow_signal, hold_traffic, services_port, ipv6_mode, client_choices, updated_at)
-                    VALUES ($name, $use, $host, $port, $mtu, $v6, $mode, $router, $inbound, $network, $routing, $signal, $hold, $services, $ipv6mode, $choices, $updated)
+                    INSERT INTO config_transport (name, use_ws, ws_host, ws_port, mtu, use_ipv6, mtu_mode, use_router, allow_inbound, inbound_network, use_routing, allow_signal, hold_traffic, services_port, ipv6_mode, client_choices, xray_tun, updated_at)
+                    VALUES ($name, $use, $host, $port, $mtu, $v6, $mode, $router, $inbound, $network, $routing, $signal, $hold, $services, $ipv6mode, $choices, $xrayTun, $updated)
                     ON CONFLICT(name) DO UPDATE SET
                         use_ws     = excluded.use_ws,
                         ws_host    = excluded.ws_host,
@@ -1186,6 +1189,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                         services_port = excluded.services_port,
                         ipv6_mode = excluded.ipv6_mode,
                         client_choices = excluded.client_choices,
+                        xray_tun = excluded.xray_tun,
                         updated_at = excluded.updated_at;
                     """;
                 command.Parameters.AddWithValue("$name", transport.Name);
@@ -1204,6 +1208,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.Parameters.AddWithValue("$services", transport.ServicesPort);
                 var choices = (int)transport.Choices;
                 command.Parameters.AddWithValue("$choices", choices);
+                var xrayTun = transport.XrayTun?.Write() ?? string.Empty;
+                command.Parameters.AddWithValue("$xrayTun", xrayTun);
                 command.Parameters.AddWithValue("$ipv6mode", (transport.Ipv6Mode ?? LegacyIpv6Mode) is { } ipv6Mode ? (object)(int)ipv6Mode : DBNull.Value);
                 command.Parameters.AddWithValue("$updated", Timestamp());
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);

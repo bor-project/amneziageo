@@ -13,7 +13,7 @@ public static class ProfileImport
 
     public static void Validate(string text)
     {
-        if (!XrayLinkCodec.TryRead(text, out _))
+        if (!XrayClientProfile.TryEndpoint(text, out _))
         {
             WgConfigValidator.Validate(text);
         }
@@ -21,7 +21,7 @@ public static class ProfileImport
 
     public static string Address(string text)
     {
-        if (XrayLinkCodec.TryRead(text, out var endpoint))
+        if (XrayClientProfile.TryEndpoint(text, out var endpoint))
         {
             return endpoint.Authority;
         }

@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="AmneziaGeo.Ui.Controls.SettingsLinkRow" x:Name="RowControl"
+             x:CompileBindings="True">
+  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+    <TextBlock Text="{Binding #RowControl.Label}" FontWeight="SemiBold" FontSize="15"
+               TextWrapping="Wrap" VerticalAlignment="Center" />
+    <Button Grid.Column="1" Classes="linkbtn" Command="{Binding #RowControl.Command}"
+            AutomationProperties.Name="{Binding #RowControl.Label}"
+            VerticalAlignment="Center" HorizontalAlignment="Right">
+      <StackPanel Orientation="Horizontal" Spacing="6">
+        <TextBlock Text="{Binding #RowControl.LinkText}" VerticalAlignment="Center" />
+        <PathIcon Data="{DynamicResource AgChevronGeometry}" Width="10" Height="10" VerticalAlignment="Center" />
+      </StackPanel>
+    </Button>
+  </Grid>
+</UserControl>

@@ -1,3 +1,5 @@
+using AmneziaGeo.Decl;
+using AmneziaGeo.Geo;
 using AmneziaGeo.Windows.App;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -69,5 +71,42 @@ public class AppMatcherReloadTests
 
         Assert.True(matcher.Reload([]));
         Assert.False(matcher.HasMatchers);
+    }
+
+    [Fact]
+    public void FilteredBlockKeepsItsProtocolAndPortRangeOnTheApp()
+    {
+        const string token = "block|app:flow=udp;443-445;app:name=firefox.exe";
+        var stored = GeoConfigurator.ParseRoleRule(token);
+        Assert.NotNull(stored);
+        var formatted = GeoConfigurator.FormatWithRole(stored);
+        Assert.Equal(token, formatted);
+        var matcher = Matcher(stored.Value);
+        var targets = matcher.FilterTargets([]);
+        var target = Assert.Single(targets);
+        Assert.Equal("firefox.exe", target.Path);
+        Assert.True(target.Name);
+        Assert.NotNull(target.Filter);
+        Assert.Equal(TrafficProtocol.Udp, target.Filter.Protocol);
+        Assert.Equal((ushort)443, target.Filter.FromPort);
+        Assert.Equal((ushort)445, target.Filter.ToPort);
+
+        var changed = matcher.Reload(["flow=tcp;8080;cidr:192.0.2.0/24"]);
+        Assert.True(changed);
+        var filtered = matcher.FilterTargets([]);
+        var range = Assert.Single(filtered);
+        Assert.Equal("192.0.2.0/24", range.Network?.ToString());
+        Assert.Empty(range.Path);
+    }
+
+    [Theory]
+    [InlineData("direct|app:flow=tcp;443;any")]
+    [InlineData("block|app:flow=tcp;0;any")]
+    [InlineData("block|app:flow=udp;445-443;cidr:192.0.2.0/24")]
+    [InlineData("block|app:flow=any;;any")]
+    public void InvalidFiltersDoNotBecomeUnconditionalRules(string token)
+    {
+        var rule = GeoConfigurator.ParseRoleRule(token);
+        Assert.Null(rule);
     }
 }

@@ -304,15 +304,17 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
     private List<CardTag> Built()
     {
+        var type = IsXray ? ProfileTag.Xray : ProfileTag.AmneziaWg;
+        var caption = IsXray ? "Xray" : "AmneziaWG";
+        var profile = new CardTag(caption, true, plain: true) { Profile = type };
+        var built = new List<CardTag>(3) { profile };
         if (!Profile.SupportsTransportProxy)
         {
-            return [];
+            return built;
         }
 
-        var built = new List<CardTag>(2)
-        {
-            new(Loc.Instance.Get("Proxies_Title"), ProxyEnabled, ToggleProxyCommand),
-        };
+        var proxies = Loc.Instance.Get("Proxies_Title");
+        built.Add(new(proxies, ProxyEnabled, ToggleProxyCommand));
 
         if (ConfigTransportViewModel.RouterVisible && OperatingSystem.IsAndroid())
         {

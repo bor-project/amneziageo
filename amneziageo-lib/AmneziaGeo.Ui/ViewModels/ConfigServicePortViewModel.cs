@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed partial class ConfigTransportViewModel
+internal partial class ConfigTransportViewModel
 {
     private string _baseServicesPort = string.Empty;
     private int _defaultServicesPort;

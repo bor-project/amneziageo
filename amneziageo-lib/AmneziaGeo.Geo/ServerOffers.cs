@@ -215,7 +215,7 @@ public sealed class ServerOffers
     {
         ArgumentNullException.ThrowIfNull(targets);
         var configurations = targets
-            .Where(target => !XrayLinkCodec.IsLink(target.Text))
+            .Where(target => !XrayClientProfile.IsConfig(target.Text))
             .DistinctBy(target => target.Config, StringComparer.Ordinal)
             .ToArray();
         if (!configurations.Any(target => target.Config == owner)

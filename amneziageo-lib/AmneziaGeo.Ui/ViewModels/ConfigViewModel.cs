@@ -79,6 +79,8 @@ internal partial class ConfigViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(IsConfigManage))]
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
+    [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionTun))]
     [NotifyPropertyChangedFor(nameof(DeleteConfigPrompt))]
     [NotifyPropertyChangedFor(nameof(IsOpenConfigActive))]
     [NotifyPropertyChangedFor(nameof(UseOpenConfig))]
@@ -96,11 +98,14 @@ internal partial class ConfigViewModel : ViewModelBase
     private ExportDialogViewModel? _configExport;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSectionTun))]
+    [NotifyPropertyChangedFor(nameof(ShowOpenXray))]
+    [NotifyPropertyChangedFor(nameof(CanEditConfigText))]
     private ConfigTransportViewModel? _configTransport;
 
-    // Whether the .conf text is on screen. Off until asked for: the text carries the private key.
     [ObservableProperty]
-    private bool _showConfigText;
+    [NotifyPropertyChangedFor(nameof(XrayDetailsCaption))]
+    private bool _showXrayDetails;
 
     [ObservableProperty]
     private string _configDeleteStatus = string.Empty;
@@ -119,6 +124,8 @@ internal partial class ConfigViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(IsSectionImport))]
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
+    [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionTun))]
     [NotifyPropertyChangedFor(nameof(ShowSaveBar))]
     [NotifyPropertyChangedFor(nameof(ShowSaveButton))]
     [NotifyPropertyChangedFor(nameof(CanSave))]
@@ -132,6 +139,9 @@ internal partial class ConfigViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
+    [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionTun))]
+    [NotifyPropertyChangedFor(nameof(SectionTitle))]
     [NotifyPropertyChangedFor(nameof(IsEditDirty))]
     [NotifyPropertyChangedFor(nameof(ShowSaveBar))]
     [NotifyPropertyChangedFor(nameof(CanSave))]
@@ -193,6 +203,8 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private void OnCultureChanged()
     {
+        OnPropertyChanged(nameof(SectionTitle));
+        OnPropertyChanged(nameof(XrayDetailsCaption));
         RefreshVpnPriorities(force: true);
         foreach (var row in Configs)
         {
@@ -303,6 +315,17 @@ internal partial class ConfigViewModel : ViewModelBase
     public bool IsSectionConfig => !IsCreatingSectionConfig && OpenConfig is not null && ManageSection == ConfigSection.Config;
 
     public bool IsSectionExport => !IsCreatingSectionConfig && OpenConfig is not null && ManageSection == ConfigSection.Export;
+    public bool IsSectionSource => !IsCreatingSectionConfig && OpenConfig is not null && ManageSection == ConfigSection.Source;
+    public bool IsSectionTun => !IsCreatingSectionConfig && ConfigTransport?.TunEditor is not null && ManageSection == ConfigSection.Tun;
+    public bool ShowOpenXray => ConfigTransport is XrayTransportViewModel;
+    public bool CanEditConfigText => ConfigTransport?.CanEditSource == true;
+    public string XrayDetailsCaption => Loc.Instance.Get(ShowXrayDetails ? "Main_HideButton" : "Config_XrayDetails");
+    public string SectionTitle => Loc.Instance.Get(ManageSection switch
+    {
+        ConfigSection.Source when IsSectionSource => "Main_ConfigTextLabel",
+        ConfigSection.Tun when IsSectionTun => "Config_XrayTun",
+        _ => "Main_ConfigSection",
+    });
 
     /// <summary>
     /// Стоит ли на экране каталог карточек: нажатие по карточке открывает настройки конфигурации, «назад»
@@ -407,13 +430,21 @@ internal partial class ConfigViewModel : ViewModelBase
     /// stays up when switching Config ↔ Export with a pending edit (the editors are null during Import).
     /// </summary>
     public bool IsEditDirty =>
-        (ConfigExport?.IsDirty ?? false) || (ConfigTransport?.IsDirty ?? false) || RenameDirty;
+        (ConfigExport?.IsDirty ?? false) || (ConfigTransport?.IsDirty ?? false)
+        || (ConfigTransport?.TunEditor?.IsDirty ?? false) || RenameDirty;
+
+    private bool CurrentEditorDirty => ManageSection switch
+    {
+        ConfigSection.Source => CanEditConfigText && ConfigExport?.IsDirty == true,
+        ConfigSection.Tun => ConfigTransport?.TunEditor?.IsDirty == true,
+        _ => IsEditDirty,
+    };
 
     /// <summary>
     /// Whether the footer Save/Cancel bar is shown: an import draft, or dirty open-config edits (only while this
     /// section is the one on screen).
     /// </summary>
-    public bool ShowSaveBar => IsActiveSection && HasUnsavedChanges;
+    public bool ShowSaveBar => IsActiveSection && (IsCreatingSectionConfig ? !IsImportPicker : CurrentEditorDirty);
 
     /// <summary>
     /// Есть ли черновик или правки, для которых раздел держит полосу «Сохранить».
@@ -433,7 +464,7 @@ internal partial class ConfigViewModel : ViewModelBase
     /// <summary>
     /// Whether the footer Save button is enabled.
     /// </summary>
-    public bool CanSave => IsCreatingSectionConfig ? CanSaveSectionConfig : IsEditDirty;
+    public bool CanSave => IsCreatingSectionConfig ? CanSaveSectionConfig : CurrentEditorDirty;
 
     /// <summary>
     /// Whether Save carries a websocket address the front did not accept: it still saves, dimmed to say what is
@@ -558,17 +589,30 @@ internal partial class ConfigViewModel : ViewModelBase
         await _host.Home.ToggleConfigConnectionAsync(name, true);
     }
 
-    /// <summary>
-    /// Показывает или прячет текст конфигурации.
-    /// </summary>
     [RelayCommand]
-    private void ToggleConfigText() => ShowConfigText = !ShowConfigText;
+    private void OpenConfigSource() => ManageSection = ConfigSection.Source;
+
+    [RelayCommand]
+    private void OpenTunEditor()
+    {
+        if (ConfigTransport?.TunEditor is not null)
+        {
+            ManageSection = ConfigSection.Tun;
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleXrayDetails() => ShowXrayDetails = !ShowXrayDetails;
+
+    [RelayCommand]
+    private void OpenTrafficFilters() => _host.ShowRouting();
 
     // Entering the config settings section: keep an in-progress draft, otherwise stand on the catalogue, where a
     // card opens the settings of its own configuration.
     public void EnterSection()
     {
-        ShowConfigText = false;
+        ShowXrayDetails = false;
+        ManageSection = ConfigSection.Config;
         if (IsCreatingSectionConfig)
         {
             return;
@@ -597,7 +641,7 @@ internal partial class ConfigViewModel : ViewModelBase
             return;
         }
 
-        ShowConfigText = false;
+        ShowXrayDetails = false;
         LeaveImport();
         SelectFirstIfNone();
         ManageSection = target == "export" ? ConfigSection.Export : ConfigSection.Config;
@@ -612,7 +656,7 @@ internal partial class ConfigViewModel : ViewModelBase
     /// </summary>
     public bool TryNavigateBack()
     {
-        if (IsSectionExport)
+        if (IsSectionExport || IsSectionSource || IsSectionTun)
         {
             SelectConfigSection("config");
             return true;
@@ -1403,7 +1447,7 @@ internal partial class ConfigViewModel : ViewModelBase
             FollowActiveCard(_host.Home.ActiveConfig?.Name);
         }
 
-        ShowConfigText = false;
+        ShowXrayDetails = false;
         ConfigDeleteStatus = string.Empty;
         ConfigDeletePending = false;
         // Set the rename baseline before the field so seeding it does not read as a dirty edit (#143).
@@ -1423,7 +1467,10 @@ internal partial class ConfigViewModel : ViewModelBase
         _ = export.LoadAsync();
 
         var item = Configs.FirstOrDefault(c => string.Equals(c.Name, value, StringComparison.Ordinal));
-        ConfigTransport = new ConfigTransportViewModel(_connection, value, item?.UseWebSocket ?? false, item?.Mtu ?? 0, item?.UseIpv6 ?? false, item?.MtuMode ?? MtuMode.Auto, item?.ResolvedMtu ?? 0, item?.UseRouter ?? true, item?.AllowInbound ?? false, item?.InboundNetwork ?? false, item?.Address ?? string.Empty, item?.WebSocketOffered ?? false, item?.UseRouting ?? true, item?.WebSocketManual ?? false, item?.Endpoint ?? string.Empty, item?.WebSocketHost ?? string.Empty, item?.WebSocketPort ?? 0, item?.AllowSignal ?? true, item?.SignalOffered ?? false, item?.HoldTraffic ?? true, item?.VpnDnsMode ?? VpnDnsMode.Default, item?.VpnDns ?? string.Empty, item?.VpnDnsShown ?? string.Empty, item?.VpnDnsNetwork ?? false, item?.ServerDns ?? string.Empty, item?.DefaultDns ?? string.Empty, item?.DefaultDnsNetwork ?? false, item?.Ipv6Mode, item?.Ipv6Available);
+        ConfigTransportViewModel profile = item is { IsXray: true }
+            ? new XrayTransportViewModel(_connection, value, item)
+            : new AmneziaWgTransportViewModel(_connection, value, item);
+        ConfigTransport = profile;
         ConfigTransport.ServerListsOnly = item?.ServerListsOnly ?? false;
         ConfigTransport.ServerOurs = item?.ServerOurs ?? false;
         SeedProxyChoice(ConfigTransport);
@@ -1462,16 +1509,17 @@ internal partial class ConfigViewModel : ViewModelBase
     private void SeedProxyChoice(ConfigTransportViewModel transport)
     {
         _transportEntries.TryGetValue(transport.ConfigName, out var entry);
+        transport.ApplyServicesPort(entry?.ServicesPort ?? 0, entry?.DefaultServicesPort ?? 0);
         if (entry is not null)
         {
             transport.ApplyProfile(entry);
+            transport.TunEditor?.Apply(entry.XrayTun);
             if (entry.IsXray)
             {
                 return;
             }
         }
 
-        transport.ApplyServicesPort(entry?.ServicesPort ?? 0, entry?.DefaultServicesPort ?? 0);
         transport.ApplyProxyCatalog(_transportProxies, entry?.TransportProxy, entry?.TransportProxyChosen ?? false, entry?.TransportProxyEnabled ?? true, entry?.TransportProxyAutomatic ?? false);
         transport.ApplyProxyPlan(entry?.TransportProxyPlan);
         transport.ApplyRunningProxy(entry?.RunningTransport, entry is not null && Running(entry.Status));
@@ -1519,6 +1567,10 @@ internal partial class ConfigViewModel : ViewModelBase
         if (oldValue is not null)
         {
             oldValue.DirtyChanged -= OnEditScopeDirty;
+            if (oldValue.TunEditor is { } editor)
+            {
+                editor.DirtyChanged -= OnEditScopeDirty;
+            }
             oldValue.OpenProxyRequested -= OpenTransportProxy;
             oldValue.ProxyListRequested -= OpenConfigProxyList;
             oldValue.ProbeChanged -= OnEditScopeDirty;
@@ -1529,6 +1581,10 @@ internal partial class ConfigViewModel : ViewModelBase
         if (newValue is not null)
         {
             newValue.DirtyChanged += OnEditScopeDirty;
+            if (newValue.TunEditor is { } editor)
+            {
+                editor.DirtyChanged += OnEditScopeDirty;
+            }
             newValue.OpenProxyRequested += OpenTransportProxy;
             newValue.ProxyListRequested += OpenConfigProxyList;
             newValue.ProbeChanged += OnEditScopeDirty;
@@ -1586,7 +1642,7 @@ internal partial class ConfigViewModel : ViewModelBase
         value ??= string.Empty;
         DraftDetails = XrayDetails.Read(value);
         var trimmed = value.Trim();
-        var isXray = XrayLinkCodec.IsLink(trimmed);
+        var isXray = XrayClientProfile.IsConfig(trimmed);
         SectionTransport?.SetXray(isXray);
         if (VpnLinkCodec.TryDecode(value) is { } imported)
         {
@@ -2034,6 +2090,14 @@ internal partial class ConfigViewModel : ViewModelBase
         {
             AbandonCreate();
         }
+        else if (IsSectionSource)
+        {
+            ConfigExport?.Revert();
+        }
+        else if (IsSectionTun)
+        {
+            ConfigTransport?.TunEditor?.Revert();
+        }
         else
         {
             CancelConfigEdit();
@@ -2050,7 +2114,7 @@ internal partial class ConfigViewModel : ViewModelBase
             return;
         }
 
-        if (ConfigExport is { IsDirty: true } export)
+        if (!IsSectionTun && CanEditConfigText && ConfigExport is { IsDirty: true } export)
         {
             if (!await export.CommitAsync())
             {
@@ -2063,6 +2127,31 @@ internal partial class ConfigViewModel : ViewModelBase
             {
                 _host.ArmReconnectPrompt();
             }
+        }
+
+        if (IsSectionSource)
+        {
+            RefreshEditBar();
+            return;
+        }
+
+        if (ConfigTransport?.TunEditor is { IsDirty: true } tun)
+        {
+            if (!await tun.CommitAsync())
+            {
+                return;
+            }
+
+            if (IsRunningConfig(OpenConfig))
+            {
+                _host.ArmReconnectPrompt();
+            }
+        }
+
+        if (IsSectionTun)
+        {
+            RefreshEditBar();
+            return;
         }
 
         if (ConfigTransport is { IsDirty: true } transport)
@@ -2095,6 +2184,7 @@ internal partial class ConfigViewModel : ViewModelBase
     {
         ConfigExport?.Revert();
         ConfigTransport?.Revert();
+        ConfigTransport?.TunEditor?.Revert();
         ConfigRename = _baseConfigRename;
         ConfigRenameStatus = string.Empty;
         RefreshEditBar();
@@ -2376,4 +2466,6 @@ internal enum ConfigSection
 {
     Config,
     Export,
+    Source,
+    Tun,
 }

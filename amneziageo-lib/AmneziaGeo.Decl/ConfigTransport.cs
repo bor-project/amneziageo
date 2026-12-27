@@ -23,6 +23,7 @@ public sealed record ConfigTransport(
     public ProfileChoice Choices { get; init; }
     public int ServicesPort { get; init; }
     public Ipv6Mode? Ipv6Mode { get; init; }
+    public XrayTunOptions? XrayTun { get; init; }
 
     /// <summary>
     /// Returns the port a text names: zero for an empty text, minus one for a text that is not a port.

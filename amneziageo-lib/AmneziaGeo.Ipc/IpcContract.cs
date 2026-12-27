@@ -89,6 +89,7 @@ public static class IpcContract
     /// </summary>
     public const string OpSetSignal = "set-signal";
     public const string OpSetProfileChoices = "set-profile-choices";
+    public const string OpSetXrayTun = "set-xray-tun";
     public const string OpSetServicesPort = "set-services-port";
 
     /// <summary>

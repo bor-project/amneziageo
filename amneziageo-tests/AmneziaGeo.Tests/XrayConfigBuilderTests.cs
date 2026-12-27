@@ -52,4 +52,109 @@ public sealed class XrayConfigBuilderTests
         Assert.True(custom.Ipv6);
         Assert.False(v4.Ipv6);
     }
+
+    [Fact]
+    public void FakeDnsUsesTheAllocatedPoolAndKeepsTunRoutesUnderAgentControl()
+    {
+        var tunnel = new XrayTunInput("xr-test", "Test", 1500, ["198.18.0.1/32"]);
+        var outbound = new JsonObject { ["protocol"] = "freedom" };
+        var options = new XrayTunOptions(FakeDns: XrayFakeDnsMode.Client, Sniffing: XraySniffingMode.Off);
+        var dns = new XrayDnsInput(53000, "1.1.1.1", "198.18.128.0/22");
+        var configuration = XrayConfigBuilder.Build(tunnel, outbound, options, dns);
+        var parsed = JsonNode.Parse(configuration);
+        Assert.NotNull(parsed);
+
+        var inbounds = parsed["inbounds"]!;
+        var sniffing = inbounds[0]!["sniffing"]!;
+        Assert.True((bool?)sniffing["enabled"]);
+        Assert.True((bool?)sniffing["metadataOnly"]);
+        var overrides = sniffing["destOverride"]!.AsArray();
+        var protocol = Assert.Single(overrides);
+        Assert.Equal("fakedns", (string?)protocol);
+        Assert.Null(inbounds[0]!["settings"]!["autoSystemRoutingTable"]);
+        Assert.Equal("127.0.0.1", (string?)inbounds[1]!["listen"]);
+        Assert.Equal(53000, (int?)inbounds[1]!["port"]);
+        Assert.Equal("198.18.128.0/22", (string?)parsed["fakedns"]!["ipPool"]);
+        Assert.Equal(1023, (int?)parsed["fakedns"]!["poolSize"]);
+        Assert.Equal("fakedns", (string?)parsed["dns"]!["servers"]![0]);
+    }
+
+    [Fact]
+    public void TunOptionsRoundTripAndRequireTheSelectedDnsSource()
+    {
+        var settings = new XrayTunOptions(
+            CustomJson: """{"dns":{"servers":["https://dns.example.net/dns-query"]}}""",
+            UseJsonDns: true,
+            FakeDns: XrayFakeDnsMode.Client);
+        var serialized = settings.Write();
+        var wasRead = XrayTunOptions.TryRead(serialized, out var saved);
+
+        Assert.True(wasRead);
+        Assert.Equal(settings, saved);
+
+        var missingResolver = settings with { CustomJson = "{}" };
+        var unsupportedServerMode = settings with { FakeDns = XrayFakeDnsMode.Server };
+        var unmanagedRoutes = settings with { CustomJson = """{"routing":{"rules":[]}}""" };
+        Assert.False(missingResolver.IsValid);
+        Assert.False(unsupportedServerMode.IsValid);
+        Assert.False(unmanagedRoutes.IsValid);
+    }
+
+    [Fact]
+    public void FullJsonKeepsSourceAndReusesItsOutboundsAndRouting()
+    {
+        var source = """
+            {
+              "remarks": "Custom profile",
+              "inbounds": [{"tag":"socks","protocol":"socks","listen":"127.0.0.1","port":1080}],
+              "outbounds": [
+                {"tag":"up","protocol":"vless","settings":{"vnext":[{"address":"node.example","port":443,"users":[{"id":"89025c9d-283b-4b79-9c5f-954a9c16e802","encryption":"none"}]}]},
+                 "streamSettings":{"network":"ws","security":"tls","tlsSettings":{},"wsSettings":{"path":"/custom"}}},
+                {"tag":"direct","protocol":"freedom"}
+              ],
+              "routing":{"domainStrategy":"AsIs","rules":[{"inboundTag":["socks"],"domain":["domain:example.org"],"outboundTag":"direct"}]},
+              "dns":{"servers":["https://dns.example.net/dns-query","localhost"]}
+            }
+            """;
+        var imported = VpnLinkCodec.TryDecode(source);
+        Assert.NotNull(imported);
+        Assert.Equal(source, imported.ConfText);
+        var profile = XrayClientProfile.Read(imported.ConfText);
+        Assert.NotNull(profile?.Json);
+        Assert.True(profile.Json.HasDns);
+        Assert.Equal("node.example", profile.Endpoint.Host);
+        var addresses = new Dictionary<Uri, string> { [profile.Endpoint] = "192.0.2.10" };
+        var tun = new XrayTunInput("xr-test", "Test", 1500, ["198.18.0.1/32"]);
+        var relay = new XrayDnsInput(53000, "1.1.1.1");
+        var config = XrayConfigBuilder.BuildImported(tun, profile.Json, addresses, XrayTunOptions.Default, relay);
+        var parsed = JsonNode.Parse(config);
+        Assert.NotNull(parsed);
+
+        var inbounds = parsed["inbounds"]!.AsArray();
+        Assert.Equal(2, inbounds.Count);
+        Assert.Equal("tun", (string?)inbounds[0]!["protocol"]);
+        Assert.Equal("127.0.0.1", (string?)inbounds[1]!["listen"]);
+        var outbound = parsed["outbounds"]![0]!;
+        Assert.Equal("192.0.2.10", (string?)outbound["settings"]!["vnext"]![0]!["address"]);
+        Assert.Equal("node.example", (string?)outbound["streamSettings"]!["tlsSettings"]!["serverName"]);
+        Assert.Equal("/custom", (string?)outbound["streamSettings"]!["wsSettings"]!["path"]);
+        var rules = parsed["routing"]!["rules"]!.AsArray();
+        Assert.Equal("ageo-dns-in", (string?)rules[0]!["inboundTag"]![0]);
+        Assert.Equal("tun", (string?)rules[1]!["inboundTag"]![0]);
+        Assert.Equal("direct", (string?)rules[1]!["outboundTag"]);
+        var resolvers = parsed["dns"]!["servers"]!.AsArray();
+        var resolver = Assert.Single(resolvers);
+        Assert.Equal("https://dns.example.net/dns-query", (string?)resolver);
+    }
+
+    [Fact]
+    public void FullJsonDoesNotReadExternalCertificateFiles()
+    {
+        var source = """
+            {"outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"node.example","port":443}]},
+             "streamSettings":{"security":"tls","tlsSettings":{"certificates":[{"keyFile":"C:/example.key"}]}}}]}
+            """;
+        var config = XrayJsonConfig.Read(source);
+        Assert.Null(config);
+    }
 }

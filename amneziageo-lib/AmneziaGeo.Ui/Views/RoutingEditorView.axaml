@@ -174,6 +174,31 @@
             <TextBlock Text="{Binding AppBucketsHint}" Classes="muted" FontSize="11" TextWrapping="Wrap"
                        IsVisible="{Binding !CanAddApps}" />
 
+            <StackPanel IsVisible="{Binding ShowTrafficFilter}" Spacing="8">
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Spacing="4">
+                  <TextBlock Text="{l:Tr Routing_FilterProtocol}" Classes="muted" />
+                  <controls:AdaptiveComboBox Classes="field" SelectedIndex="{Binding TrafficProtocolIndex, Mode=TwoWay}"
+                                             AutomationProperties.Name="{l:Tr Routing_FilterProtocol}">
+                    <ComboBoxItem Content="{l:Tr Routing_FilterAnyProtocol}" />
+                    <ComboBoxItem Content="TCP" />
+                    <ComboBoxItem Content="UDP" />
+                  </controls:AdaptiveComboBox>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="{l:Tr Routing_FilterPort}" Classes="muted" />
+                  <TextBox Classes="field" Text="{Binding TrafficPort, Mode=TwoWay}"
+                           AutomationProperties.Name="{l:Tr Routing_FilterPort}" MaxLength="11" />
+                </StackPanel>
+              </Grid>
+              <StackPanel Spacing="6" IsVisible="{Binding HasTrafficFilter}">
+                <Button Classes="softbtn" Content="{l:Tr Routing_FilterApply}"
+                        Command="{Binding ApplyTrafficFilterCommand}" />
+                <Button Classes="linkbtn" Content="{l:Tr Routing_FilterReset}"
+                        Command="{Binding ResetTrafficFilterCommand}" />
+              </StackPanel>
+            </StackPanel>
+
             <!-- Добавление записи; сюда уходит фокус, когда удалена последняя строка. -->
             <Panel x:Name="AddRow">
               <!-- Адрес и приложение вводятся одним полем; подсказки приходят выпадашкой на широком экране и
@@ -266,9 +291,9 @@
                     <Border Background="{DynamicResource AgInsetBrush}"
                             BorderBrush="{DynamicResource AgBorderBrush}" BorderThickness="1"
                             CornerRadius="8" Padding="10,7" Margin="0,3">
-                      <Grid ColumnDefinitions="*,Auto,Auto">
+                      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                         <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
-                          <TextBlock Text="{Binding Token}" Classes="mono" FontSize="12.5"
+                          <TextBlock Text="{Binding DisplayToken}" Classes="mono" FontSize="12.5"
                                      TextTrimming="CharacterEllipsis" />
                           <TextBlock Text="{Binding Caption}" Classes="muted" FontSize="11"
                                      Classes.warn="{Binding CaptionWarn}" ToolTip.Tip="{Binding CaptionTip}"
@@ -288,7 +313,17 @@
                           <!-- Scaled at render time: the glyph matches the delete cross without growing the row. -->
                           <TextBlock Text="{Binding Glyph}" RenderTransform="scale(1.5)" />
                         </Button>
-                        <Button Grid.Column="2" Classes="icon"
+                        <Button Grid.Column="2" Classes="linkbtn" Content="{l:Tr Routing_FilterEdit}"
+                                Command="{Binding $parent[ItemsControl].((vm:RoutingListEditorViewModel)DataContext).EditTrafficFilterCommand}"
+                                CommandParameter="{Binding Token}">
+                          <Button.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                              <Binding Path="IsTrafficFilter" />
+                              <Binding Path="!$parent[ItemsControl].((vm:RoutingListEditorViewModel)DataContext).IsReadOnly" />
+                            </MultiBinding>
+                          </Button.IsVisible>
+                        </Button>
+                        <Button Grid.Column="3" Classes="icon"
                                 IsVisible="{Binding !$parent[ItemsControl].((vm:RoutingListEditorViewModel)DataContext).IsReadOnly}"
                                 Command="{Binding $parent[ItemsControl].((vm:RoutingListEditorViewModel)DataContext).RemoveRuleCommand}"
                                 CommandParameter="{Binding Token}">

@@ -75,10 +75,16 @@ public sealed class XrayPresentationTests
     {
         var row = new ConfigItemViewModel { IsXray = true };
         Assert.False(row.Profile.CanConnect);
-        Assert.Empty(row.Tags);
+        var xray = Assert.Single(row.Tags);
+        Assert.Equal("Xray", xray.Text);
+        Assert.True(xray.IsXray);
+        Assert.False(xray.Interactive);
         row.IsXray = false;
         Assert.True(row.Profile.CanConnect);
         Assert.True(row.Profile.SupportsTransportProxy);
+        var wg = Assert.Single(row.Tags.Where(tag => tag.IsAmneziaWg));
+        Assert.Equal("AmneziaWG", wg.Text);
+        Assert.False(wg.Interactive);
     }
 
     [Fact]

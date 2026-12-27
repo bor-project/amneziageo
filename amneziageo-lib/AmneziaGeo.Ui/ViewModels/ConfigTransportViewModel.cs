@@ -10,7 +10,7 @@ namespace AmneziaGeo.Ui.ViewModels;
 /// <summary>
 /// The transport settings of a config: the WebSocket switch with the front of the settings (the server address, the TLS port, an authorization mode - none / basic login+password / path token - with its inputs), taken only while neither the server nor the config names a front, the MTU with its mode, IPv6, the router, inbound access, routing and the signal of the server to disconnect. The mode + inputs are folded into one stored address string on save and parsed back on load. Saving sends set-websocket, and set-signal once that switch differs.
 /// </summary>
-internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditScope
+internal partial class ConfigTransportViewModel : ViewModelBase, IEditScope
 {
     // Wait before an edited address is tried, so typing does not dial on every keystroke.
     private const int ProbeDelayMs = 2000;
@@ -174,6 +174,7 @@ internal sealed partial class ConfigTransportViewModel : ViewModelBase, IEditSco
     [NotifyPropertyChangedFor(nameof(IsVpnDnsReadOnly))]
     [NotifyPropertyChangedFor(nameof(VpnDnsText))]
     [NotifyPropertyChangedFor(nameof(VpnDnsWatermark))]
+    [NotifyPropertyChangedFor(nameof(DnsSelection))]
     private int _vpnDnsMode;
 
     // The servers of its own the field holds while the choice is the field.

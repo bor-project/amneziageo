@@ -266,7 +266,7 @@ internal sealed partial class ConfigRunner(
         }
 
         var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
-        _isXray = XrayLinkCodec.IsLink(text);
+        _isXray = XrayClientProfile.IsConfig(text);
         await ProjectRoutingAsync(config, ct).ConfigureAwait(false);
         ReapForeignTunnels(roster.Standing(config));
         Stop(config);
@@ -705,7 +705,7 @@ internal sealed partial class ConfigRunner(
         }
 
         var text = await source.GetConfigTextAsync(member, ct).ConfigureAwait(false) ?? string.Empty;
-        var endpoint = XrayLinkCodec.TryRead(text, out var xrayEndpoint)
+        var endpoint = XrayClientProfile.TryEndpoint(text, out var xrayEndpoint)
             ? $"{xrayEndpoint.Host}:{xrayEndpoint.Port}"
             : WgConfigEditor.GetEndpoint(text);
         if (TunnelEndpoint.Parse(endpoint) is not { } target)

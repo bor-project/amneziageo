@@ -178,6 +178,8 @@ internal sealed partial class TunnelRunner(
         }
         finally
         {
+            _xray?.Dispose();
+            _xray = null;
             if (turn.Held)
             {
                 routes.RestoreHostRoutes(name);
@@ -219,7 +221,7 @@ internal sealed partial class TunnelRunner(
         }
 
         var node = await store.GetSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false) ?? string.Empty;
-        var isXray = XrayLinkCodec.IsLink(config);
+        var isXray = XrayClientProfile.IsConfig(config);
         var linked = !isXray && node.Length > 0;
         if (linked)
         {
@@ -244,7 +246,7 @@ internal sealed partial class TunnelRunner(
             var profile = XrayClientProfile.Read(config)
                 ?? throw new ConnectFailureException(ConnectFailureReason.ConfigInvalid, "This Xray link uses unsupported or invalid settings.");
             var defaults = XrayTunSettings.Resolve(transport);
-            _xray = new XrayTunnelEngine(name, profile, defaults);
+            _xray = new XrayTunnelEngine(name, profile, defaults, transport?.XrayTun);
         }
 
         var offer = linked || isXray ? ServerOffer.None
@@ -369,7 +371,8 @@ internal sealed partial class TunnelRunner(
         TunnelServices PlanServices(ServerOffer server)
         {
             var local = routes.LocalSubnets();
-            return TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, handlesNames, useCarrier, encrypted, geoSplit);
+            var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, handlesNames, useCarrier, encrypted, geoSplit);
+            return _xray?.FakeDnsRange is { } range ? services with { Routes = [.. services.Routes, range] } : services;
         }
 
         var services = PlanServices(offer);
@@ -585,6 +588,7 @@ internal sealed partial class TunnelRunner(
 
         // Probe for the underlay hop. Read from the endpoint because it keeps an explicit off-tunnel route, so the
         // lookup still answers with the physical gateway after the tunnel's default halves are installed.
+        var xrayEndpointRoutes = new List<string>();
         if (_xray is { } engine)
         {
             if (directAddress is null)
@@ -592,7 +596,27 @@ internal sealed partial class TunnelRunner(
                 throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "No address of the Xray server is reachable.");
             }
 
-            await engine.PrepareAsync(directAddress, allowedIps, logger, ct).ConfigureAwait(false);
+            var servers = new Dictionary<Uri, string> { [engine.Endpoint] = directAddress.ToString() };
+            foreach (var server in engine.Servers)
+            {
+                if (server == engine.Endpoint)
+                {
+                    continue;
+                }
+
+                ct.ThrowIfCancellationRequested();
+                var address = await DialAddressAsync(server.IdnHost, dial).ConfigureAwait(false);
+                if (address is null)
+                {
+                    throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, $"Could not resolve Xray outbound {server.IdnHost}.");
+                }
+
+                servers.Add(server, address.ToString());
+                var prefix = address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
+                xrayEndpointRoutes.Add($"{address}/{prefix}");
+            }
+
+            await engine.PrepareAsync(servers, allowedIps, tunnelResolver, routes, logger, ct).ConfigureAwait(false);
         }
 
         var underlayProbe = wsServerIp ?? directAddress;
@@ -605,6 +629,14 @@ internal sealed partial class TunnelRunner(
         // A geoip country rule brings tens of thousands of entries; a scan per entry is quadratic.
         var seenCidrs = new HashSet<string>(exclusionCidrs, StringComparer.Ordinal);
         foreach (var cidr in parsedCidrs)
+        {
+            if (seenCidrs.Add(cidr))
+            {
+                exclusionCidrs.Add(cidr);
+            }
+        }
+
+        foreach (var cidr in xrayEndpointRoutes)
         {
             if (seenCidrs.Add(cidr))
             {
@@ -626,6 +658,13 @@ internal sealed partial class TunnelRunner(
         if (lanResolverRoutes.Count > 0)
         {
             logger.LogInformation("{Name}: your own network's resolvers {Resolvers} stand outside the networks this machine is in, so they are reached past the tunnel and the names kept off it keep resolving", name, string.Join(", ", lanResolverRoutes));
+        }
+
+        var directDns = _xray?.DirectDns;
+        var directDnsRoute = directDns is null ? null : $"{directDns}/{(directDns.AddressFamily == AddressFamily.InterNetwork ? 32 : 128)}";
+        if (directDnsRoute is not null && seenCidrs.Add(directDnsRoute))
+        {
+            exclusionCidrs.Add(directDnsRoute);
         }
 
         // The Direct bucket is not materialized here at all: each of its prefixes becomes a host route on contact.
@@ -697,6 +736,11 @@ internal sealed partial class TunnelRunner(
         _throughTunnel = [.. proxyRanges, .. _throughPinned];
         // The server and the own network's resolvers keep the routes set up for them.
         var bypassed = new List<string>(lanResolverRoutes);
+        bypassed.AddRange(xrayEndpointRoutes);
+        if (directDnsRoute is not null)
+        {
+            bypassed.Add(directDnsRoute);
+        }
         if (underlayProbe is { AddressFamily: AddressFamily.InterNetwork } serverAddress)
         {
             bypassed.Add($"{serverAddress}/32");
@@ -1587,7 +1631,10 @@ internal sealed partial class TunnelRunner(
         var tunnelSecondary = tunnelUpstream.Count > 1 && IPAddress.TryParse(tunnelUpstream[1], out var ts) ? ts : null;
         var localIp = ParseFirst(localUpstream, tunnelIp);
         var (lanIp, lanPool) = LanResolvers(lanUpstream);
-        var proxy = new DnsProxy(domains, blockDomains, tunnelIp, localIp, lanIp, lanPool, localIsLan, localDomains, directDomains, tracker, loggerFactory.CreateLogger<DnsProxy>(), stripV6, tunnelSecondary, appDns, routing, listen, tunnelInterface, dnsTransport, passDns, networkAnswers);
+        var logger = loggerFactory.CreateLogger<DnsProxy>();
+        var proxy = new DnsProxy(domains, blockDomains, tunnelIp, localIp, lanIp, lanPool, localIsLan, localDomains, directDomains, tracker, logger, stripV6, tunnelSecondary, appDns, routing, listen, tunnelInterface, dnsTransport, passDns, networkAnswers,
+            tunnelResolver: _xray?.DnsResolver, directDns: _xray?.DirectDns, fakeDnsRange: _xray?.FakeDnsRange,
+            directResolver: _xray?.DirectDnsResolver);
         proxy.SetRouteTtl(routeTtlSeconds);
         if (!listen)
         {

@@ -3396,11 +3396,89 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Transport_ManagedByServer" xml:space="preserve"><value>Managed by the server</value></data>
   <data name="Config_XraySecurity" xml:space="preserve"><value>Security</value></data>
   <data name="Config_XrayPort" xml:space="preserve"><value>Port</value></data>
-  <data name="Config_XrayInvalid" xml:space="preserve"><value>Cannot read the configuration. Paste the complete VLESS link.</value></data>
+  <data name="Config_XrayInvalid" xml:space="preserve"><value>Cannot read the Xray configuration. Check the VLESS link or the client JSON.</value></data>
   <data name="Config_XrayQrWarning" xml:space="preserve"><value>This QR code contains access credentials. Do not share it with others.</value></data>
   <data name="Config_XrayImportUnavailable" xml:space="preserve"><value>Xray connections will be available later. For now, use a WireGuard or AmneziaWG configuration.</value></data>
   <data name="Config_XrayUnavailable" xml:space="preserve"><value>Xray connections are not available in this version.</value></data>
   <data name="Agent_FleetChangeUnconfirmed" xml:space="preserve">
     <value>The VPN change could not be confirmed. Check the current VPN state and try again.</value>
+  </data>
+  <data name="Config_XrayTun" xml:space="preserve">
+    <value>Xray TUN configuration</value>
+  </data>
+  <data name="Config_XrayTunMode" xml:space="preserve">
+    <value>Mode</value>
+  </data>
+  <data name="Config_XrayTunCustom" xml:space="preserve">
+    <value>Custom</value>
+  </data>
+  <data name="Config_XrayTunInvalid" xml:space="preserve">
+    <value>Check the Xray TUN JSON and DNS addresses, then try saving again.</value>
+  </data>
+  <data name="Config_XrayNode" xml:space="preserve">
+    <value>Xray node</value>
+  </data>
+  <data name="Config_XrayDetails" xml:space="preserve">
+    <value>Details</value>
+  </data>
+  <data name="Config_XrayDnsSource" xml:space="preserve">
+    <value>DNS source</value>
+  </data>
+  <data name="Config_XrayDnsJson" xml:space="preserve">
+    <value>From JSON</value>
+  </data>
+  <data name="Config_TrafficFilters" xml:space="preserve">
+    <value>Traffic filters</value>
+  </data>
+  <data name="Config_XrayDnsRemote" xml:space="preserve">
+    <value>Remote DNS (through VPN)</value>
+  </data>
+  <data name="Config_XrayDnsDirect" xml:space="preserve">
+    <value>Direct DNS</value>
+  </data>
+  <data name="Config_XrayAdvanced" xml:space="preserve">
+    <value>Advanced</value>
+  </data>
+  <data name="Config_XrayBootstrapDns" xml:space="preserve">
+    <value>Bootstrap DNS</value>
+  </data>
+  <data name="Config_XraySniffing" xml:space="preserve">
+    <value>Domain detection</value>
+  </data>
+  <data name="Config_XrayEnabled" xml:space="preserve">
+    <value>Enabled</value>
+  </data>
+  <data name="Config_XrayDisabled" xml:space="preserve">
+    <value>Disabled</value>
+  </data>
+  <data name="Config_XrayFakeClient" xml:space="preserve">
+    <value>Client</value>
+  </data>
+  <data name="Config_XrayFakeServer" xml:space="preserve">
+    <value>Server</value>
+  </data>
+  <data name="Routing_FilterProtocol" xml:space="preserve">
+    <value>Protocol</value>
+  </data>
+  <data name="Routing_FilterAnyProtocol" xml:space="preserve">
+    <value>Any protocol</value>
+  </data>
+  <data name="Routing_FilterPort" xml:space="preserve">
+    <value>Destination port</value>
+  </data>
+  <data name="Routing_FilterApply" xml:space="preserve">
+    <value>Apply traffic filter</value>
+  </data>
+  <data name="Routing_FilterEdit" xml:space="preserve">
+    <value>Edit</value>
+  </data>
+  <data name="Routing_FilterReset" xml:space="preserve">
+    <value>Reset filter</value>
+  </data>
+  <data name="Routing_FilterEntireTraffic" xml:space="preserve">
+    <value>All traffic</value>
+  </data>
+  <data name="Routing_FilterInvalid" xml:space="preserve">
+    <value>Check the destination port and select an application or an IP address. Leave the address empty to match all traffic.</value>
   </data>
 </root>

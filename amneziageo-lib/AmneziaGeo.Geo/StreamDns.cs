@@ -14,13 +14,24 @@ public static class StreamDns
     /// <summary>
     /// Sends one query as it stands and returns the answer as it came.
     /// </summary>
-    public static async Task<byte[]> AskAsync(byte[] query, IPAddress server, TimeSpan timeout, Action<Socket>? bind = null, CancellationToken ct = default)
+    public static Task<byte[]> AskAsync(byte[] query, IPAddress server, TimeSpan timeout, Action<Socket>? bind = null, CancellationToken ct = default)
+    {
+        var endpoint = new IPEndPoint(server, Port);
+        return AskAsync(query, endpoint, timeout, bind, ct);
+    }
+
+    public static async Task<byte[]> AskAsync(
+        byte[] query,
+        IPEndPoint endpoint,
+        TimeSpan timeout,
+        Action<Socket>? bind = null,
+        CancellationToken ct = default)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        using var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         bind?.Invoke(socket);
-        await socket.ConnectAsync(new IPEndPoint(server, Port), deadline.Token).ConfigureAwait(false);
+        await socket.ConnectAsync(endpoint, deadline.Token).ConfigureAwait(false);
 
         var framed = new byte[query.Length + 2];
         BinaryPrimitives.WriteUInt16BigEndian(framed, (ushort)query.Length);

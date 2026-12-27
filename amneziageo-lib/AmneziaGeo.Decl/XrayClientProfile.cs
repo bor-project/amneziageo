@@ -15,9 +15,41 @@ public sealed class XrayClientProfile
     {
         Endpoint = endpoint;
         _outbound = outbound;
+        Servers = [endpoint];
     }
 
     public Uri Endpoint { get; }
+    public IReadOnlyList<Uri> Servers { get; }
+    public XrayJsonConfig? Json { get; }
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    private XrayClientProfile(XrayJsonConfig config)
+    {
+        Json = config;
+        Servers = config.Servers;
+        Endpoint = Servers[0];
+        _outbound = new JsonObject();
+    }
+
+    public static bool IsConfig(string? text)
+    {
+        var source = text?.TrimStart();
+        return XrayLinkCodec.IsLink(source) || XrayJsonConfig.Recognizes(source);
+    }
+
+    public static bool TryEndpoint(string? text, out Uri endpoint)
+    {
+        if (XrayLinkCodec.TryRead(text?.Trim(), out endpoint))
+        {
+            return true;
+        }
+
+        var document = XrayJsonConfig.Read(text);
+        endpoint = document?.Servers[0]!;
+        return document is not null;
+    }
 
     public JsonObject Outbound(string address)
     {
@@ -31,7 +63,8 @@ public sealed class XrayClientProfile
         var link = text?.Trim();
         if (!XrayLinkCodec.TryRead(link, out var endpoint))
         {
-            return null;
+            var document = XrayJsonConfig.Read(text);
+            return document is null ? null : new XrayClientProfile(document);
         }
 
         var query = HttpUtility.ParseQueryString(endpoint.Query);

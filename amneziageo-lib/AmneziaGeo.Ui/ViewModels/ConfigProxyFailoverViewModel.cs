@@ -6,7 +6,7 @@ using AmneziaGeo.Ui.Services;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed partial class ConfigTransportViewModel
+internal partial class ConfigTransportViewModel
 {
     private ProxyFailoverPlan? _proxyPlan;
     private Task _proxyPlanSave = Task.CompletedTask;

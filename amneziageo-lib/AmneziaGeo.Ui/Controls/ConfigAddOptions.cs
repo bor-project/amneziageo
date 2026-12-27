@@ -75,7 +75,7 @@ internal static class ConfigAddOptions
         var file = await FilePickers.OpenAsync(
             owner,
             Loc.Instance.Get("MainCode_ConfigurationTitle"),
-            "conf", "txt", "vpn", "png", "jpg", "jpeg", "bmp", "gif");
+            "conf", "json", "txt", "vpn", "png", "jpg", "jpeg", "bmp", "gif");
         if (file is null)
         {
             return;

@@ -64,12 +64,13 @@
 
     <Border IsVisible="{Binding !IsXray}" Classes="rowsep" />
 
-    <Grid IsVisible="{Binding !IsXray}" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40">
+    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40">
       <StackPanel Spacing="2" VerticalAlignment="Center">
         <TextBlock Text="{l:Tr Transport_ServicesPort}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
         <TextBlock Text="{l:Tr Transport_ServicesPortHint}" Classes="muted" FontSize="11.5" TextWrapping="Wrap" />
       </StackPanel>
       <TextBox Classes="field" Width="110" HorizontalAlignment="Left" Text="{Binding ServicesPort}" PlaceholderText="{Binding ServicesPortDefault}"
+               IsEnabled="{Binding CanEditServicesPort}" ToolTip.ShowOnDisabled="True"
                ToolTip.Tip="{l:Tr Transport_ServicesPortTip}" controls:NumericInput.AllowEmpty="True"
                controls:NumericInput.Minimum="1" controls:NumericInput.Maximum="65535"
                Grid.Row="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=row}"
@@ -77,7 +78,7 @@
                Margin="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gapTop8}" />
     </Grid>
 
-    <Border IsVisible="{Binding !IsXray}" Height="1" Background="{DynamicResource AgBorderBrush}" />
+    <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
     <StackPanel Spacing="8">
       <StackPanel Spacing="2">
@@ -105,6 +106,7 @@
     <Border Classes="rowsep" />
 
     <!-- DNS для имён через VPN: выбор и его серверы. -->
+    <StackPanel Spacing="8">
     <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" MinHeight="40" HorizontalAlignment="Stretch">
       <StackPanel Grid.Row="0" Grid.Column="0" Spacing="2" VerticalAlignment="Center">
         <StackPanel Orientation="Horizontal">
@@ -120,19 +122,61 @@
             ColumnDefinitions="Auto,*" ColumnSpacing="8" VerticalAlignment="Center"
             HorizontalAlignment="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchL}">
         <controls:AdaptiveComboBox Grid.Column="0" Classes="field" HorizontalAlignment="Stretch"
-                                   Width="{Binding IsSlim, Source={x:Static svc:UiLayout.Instance}, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w160}"
-                                   SelectedIndex="{Binding VpnDnsMode, Mode=TwoWay}">
+                                   Width="160" AutomationProperties.Name="{l:Tr Main_VpnDnsTitle}"
+                                   SelectedIndex="{Binding DnsSelection, Mode=TwoWay}">
           <ComboBoxItem Content="{l:Tr Main_VpnDnsDefault}" />
           <ComboBoxItem Content="{l:Tr Main_VpnDnsNetwork}" />
-          <ComboBoxItem Content="{l:Tr Main_VpnDnsServer}" IsEnabled="{Binding ServerDnsAvailable}"
+          <ComboBoxItem Content="{l:Tr Main_VpnDnsServer}" IsEnabled="{Binding ServerDnsAvailable}" IsVisible="{Binding !IsXray}"
                         ToolTip.Tip="{Binding ServerDnsTip}" ToolTip.ShowOnDisabled="True" />
           <ComboBoxItem Content="{l:Tr Main_VpnDnsOwn}" />
+          <ComboBoxItem Content="{l:Tr Main_VpnDnsServer}" IsVisible="{Binding IsXray}" />
         </controls:AdaptiveComboBox>
-        <TextBox Grid.Column="1" Classes="field" IsEnabled="{Binding !IsVpnDnsReadOnly}"
+        <TextBox Grid.Column="1" Classes="field" IsEnabled="{Binding !IsVpnDnsReadOnly}" IsVisible="{Binding !ShowXrayDnsAddresses}"
                  MinWidth="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=minW220}"
                  Text="{Binding VpnDnsText}" PlaceholderText="{Binding VpnDnsWatermark}" />
       </Grid>
     </Grid>
+    <StackPanel IsVisible="{Binding ShowXrayDnsAddresses}" IsEnabled="{Binding DnsEditable}" Spacing="6">
+      <TextBlock Text="{l:Tr Config_XrayDnsRemote}" Classes="muted" />
+      <TextBox Classes="field" Text="{Binding TunEditor.RemoteDns, Mode=TwoWay}"
+               AutomationProperties.Name="{l:Tr Config_XrayDnsRemote}" />
+      <TextBlock Text="{l:Tr Config_XrayDnsDirect}" Classes="muted" />
+      <TextBox Classes="field" Text="{Binding TunEditor.DirectDns, Mode=TwoWay}"
+               AutomationProperties.Name="{l:Tr Config_XrayDnsDirect}" />
+    </StackPanel>
+    <StackPanel IsVisible="{Binding IsXray}" IsEnabled="{Binding DnsEditable}" Spacing="8">
+      <StackPanel DataContext="{Binding TunEditor}" x:DataType="vm:XrayTunEditorViewModel" Spacing="8">
+        <Button Classes="linkbtn" Command="{Binding ToggleAdvancedCommand}" HorizontalAlignment="Right">
+          <Panel>
+            <TextBlock Text="{l:Tr Config_XrayAdvanced}" IsVisible="{Binding !ShowAdvanced}" />
+            <TextBlock Text="{l:Tr Main_HideButton}" IsVisible="{Binding ShowAdvanced}" />
+          </Panel>
+        </Button>
+        <StackPanel IsVisible="{Binding ShowAdvanced}" Spacing="8">
+          <TextBlock Text="{l:Tr Config_XrayBootstrapDns}" IsVisible="{Binding UseProfileDns}" />
+          <TextBox Classes="field" Text="{Binding BootstrapDns, Mode=TwoWay}" IsVisible="{Binding UseProfileDns}"
+                   AutomationProperties.Name="{l:Tr Config_XrayBootstrapDns}" />
+          <TextBlock Text="{l:Tr Config_XraySniffing}" />
+          <controls:AdaptiveComboBox Classes="field" Width="160" HorizontalAlignment="Left"
+                                     SelectedIndex="{Binding SniffingMode, Mode=TwoWay}"
+                                     AutomationProperties.Name="{l:Tr Config_XraySniffing}">
+            <ComboBoxItem Content="{l:Tr Main_VpnDnsDefault}" />
+            <ComboBoxItem Content="{l:Tr Config_XrayEnabled}" />
+            <ComboBoxItem Content="{l:Tr Config_XrayDisabled}" />
+          </controls:AdaptiveComboBox>
+          <TextBlock Text="FakeDNS" />
+          <controls:AdaptiveComboBox Classes="field" Width="160" HorizontalAlignment="Left"
+                                     SelectedIndex="{Binding FakeDnsMode, Mode=TwoWay}" AutomationProperties.Name="FakeDNS">
+            <ComboBoxItem Content="{l:Tr Config_XrayDisabled}" />
+            <ComboBoxItem Content="{l:Tr Config_XrayFakeClient}" />
+            <ComboBoxItem Content="{l:Tr Config_XrayFakeServer}" IsEnabled="False" />
+          </controls:AdaptiveComboBox>
+        </StackPanel>
+        <TextBlock Text="{Binding StatusMessage}" Classes="fieldwarn" TextWrapping="Wrap"
+                   IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+      </StackPanel>
+    </StackPanel>
+    </StackPanel>
 
     <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
@@ -196,7 +240,7 @@
     <!-- The router decides destinations while the session runs and costs a second pass through userspace;
          turning it off leaves the route table alone with the rules. -->
     <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_RouterTitle}" Description="{l:Tr Main_RouterHint}"
-                               IsVisible="{Binding RouterAvailable}"
+                               IsVisible="{Binding ShowRouter}"
                                IsChecked="{Binding UseRouter, Mode=TwoWay}" HorizontalAlignment="Stretch" />
 
     <TextBlock Text="{Binding StatusMessage}" Classes="fieldwarn" FontSize="12" TextWrapping="Wrap"

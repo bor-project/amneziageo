@@ -8,7 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed partial class ConfigTransportViewModel
+internal partial class ConfigTransportViewModel
 {
     private TransportProxyChoice? _selectedProxyChoice;
     private ProxyReference? _baseProxyReference;

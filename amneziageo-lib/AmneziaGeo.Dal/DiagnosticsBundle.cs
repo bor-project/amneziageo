@@ -50,8 +50,8 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         new(@"(?i)(\b(?:credentials?|password|passwd|(?:access[_ -]?|refresh[_ -]?)?token|uuid|vless[_ -]?(?:id|user))\s*[=:]\s*)\S+");
     private static readonly Regex Authorization =
         new(@"(?i)(\bauthorization\s*:\s*(?:bearer|basic)\s+|\bbearer\s+|authorization\.bearer\.)[a-z0-9._~+/=\-]+");
-    private static readonly Regex VlessUrlCredential =
-        new(@"(?i)(vless://)[^@/\s]+@");
+    private static readonly Regex VlessUrl =
+        new("""(?i)\bvless://[^\s"'<>]+""");
     private static readonly Regex JsonStringProperty =
         new("""(?<key>"(?:\\.|[^"\\])*")(?<separator>\s*:\s*)(?<value>"(?:\\.|[^"\\])*")""");
     private static readonly HashSet<string> JsonSecretNames = new(StringComparer.OrdinalIgnoreCase)
@@ -178,13 +178,23 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     {
         text = JsonStringProperty.Replace(text, RedactJsonProperty);
         text = KeyMaterial.Replace(text, "$1[REDACTED]");
+        text = VlessUrl.Replace(text, RedactVlessUrl);
         text = UrlCredentials.Replace(text, "$1[REDACTED]@");
-        text = VlessUrlCredential.Replace(text, "$1[REDACTED]@");
         text = WsUrlPathToken.Replace(text, "$1/[REDACTED]");
         text = CredentialFlag.Replace(text, "$1[REDACTED]");
         text = CredentialLabel.Replace(text, "$1[REDACTED]");
         text = Authorization.Replace(text, "$1[REDACTED]");
         return text;
+    }
+
+    private static string RedactVlessUrl(Match match)
+    {
+        if (!Uri.TryCreate(match.Value, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
+        {
+            return "[REDACTED]";
+        }
+
+        return uri.Port > 0 ? $"[REDACTED] ({uri.Host}:{uri.Port})" : $"[REDACTED] ({uri.Host})";
     }
 
     private static string RedactJsonProperty(Match match)
@@ -233,37 +243,27 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
             sb.AppendLine($"  {config}:");
             var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
             var text = library is null ? await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) : library.Text(config);
-            var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
-            var mtu = transport is { Mtu: > 0 } ? transport.Mtu.ToString(CultureInfo.InvariantCulture) : "default";
-            sb.AppendLine($"    mtu:        {mtu}");
-            sb.AppendLine($"    server:     {(offer.Ours ? $"ours {offer.Version}, offers {string.Join(", ", offer.Features.Keys)}" : "not ours or not asked")}");
-            var selection = proxies?.Selections.FirstOrDefault(one => one.Config == config);
-            if (proxies is null)
+            var isXray = XrayClientProfile.IsConfig(text);
+            if (isXray)
             {
-                sb.AppendLine("    transport:  catalog-unreadable");
-            }
-            else if (selection is not null)
-            {
-                sb.AppendLine(selection.Reference is { } reference
-                    ? $"    transport:  proxy {reference.Source}/{reference.Id}"
-                    : "    transport:  none (plain UDP)");
-            }
-            else if (transport?.UseWebSocket == true)
-            {
-                sb.AppendLine(WsEndpoint.Of(text, offer, transport) is { } front
-                    ? $"    websocket:  on -> {front.Display()} ({WsEndpoint.SourceOf(text, offer).ToString().ToLowerInvariant()})"
-                    : "    websocket:  on, the server offers no front");
+                var settings = XrayTunSettings.Resolve(transport);
+                sb.AppendLine("    transport:  Xray TUN");
+                sb.AppendLine($"    mtu:        {settings.Mtu}");
+                sb.AppendLine($"    ipv6:       {(settings.Ipv6 ? "on" : "off")}");
             }
             else
             {
-                sb.AppendLine("    websocket:  off (plain UDP)");
+                await AppendAmneziaTransportAsync(sb, config, text, transport, proxies, ct).ConfigureAwait(false);
+                sb.AppendLine($"    ipv6:       {Ipv6Modes.Text(Ipv6Modes.Of(transport))} -> {(Ipv6Plan.Enabled(transport, text) ? "on" : "off")}");
+                sb.AppendLine($"    router:     {(transport?.UseRouter != false ? "on" : "off")}");
             }
 
-            sb.AppendLine($"    ipv6:       {Ipv6Modes.Text(Ipv6Modes.Of(transport))} -> {(Ipv6Plan.Enabled(transport, text) ? "on" : "off")}");
-            sb.AppendLine($"    router:     {(transport?.UseRouter != false ? "on" : "off")}");
             sb.AppendLine($"    routing:    {(transport?.UseRouting != false ? "on" : "off")}");
-            sb.AppendLine($"    inbound:    {(transport?.AllowInbound != true ? "off" : transport.InboundNetwork ? "tunnel network" : "server only")}");
-            sb.AppendLine($"    signal:     {(transport?.AllowSignal != false ? "on" : "off")}");
+            if (!isXray)
+            {
+                sb.AppendLine($"    inbound:    {(transport?.AllowInbound != true ? "off" : transport.InboundNetwork ? "tunnel network" : "server only")}");
+                sb.AppendLine($"    signal:     {(transport?.AllowSignal != false ? "on" : "off")}");
+            }
             sb.AppendLine($"    hold:       {(transport?.HoldTraffic != false ? "on" : "off")}");
 
             var geo = await store.GetTunnelGeoAsync(config, ct).ConfigureAwait(false);
@@ -325,6 +325,41 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         }
 
         return sb.ToString();
+    }
+
+    private async Task AppendAmneziaTransportAsync(
+        StringBuilder sb,
+        string config,
+        string? text,
+        ConfigTransport? transport,
+        TransportProxyState? proxies,
+        CancellationToken ct)
+    {
+        var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
+        var mtu = transport is { Mtu: > 0 } ? transport.Mtu.ToString(CultureInfo.InvariantCulture) : "default";
+        sb.AppendLine($"    mtu:        {mtu}");
+        sb.AppendLine($"    server:     {(offer.Ours ? $"ours {offer.Version}, offers {string.Join(", ", offer.Features.Keys)}" : "not ours or not asked")}");
+        var selection = proxies?.Selections.FirstOrDefault(one => one.Config == config);
+        if (proxies is null)
+        {
+            sb.AppendLine("    transport:  catalog-unreadable");
+        }
+        else if (selection is not null)
+        {
+            sb.AppendLine(selection.Reference is { } reference
+                ? $"    transport:  proxy {reference.Source}/{reference.Id}"
+                : "    transport:  none (plain UDP)");
+        }
+        else if (transport?.UseWebSocket == true)
+        {
+            sb.AppendLine(WsEndpoint.Of(text, offer, transport) is { } front
+                ? $"    websocket:  on -> {front.Display()} ({WsEndpoint.SourceOf(text, offer).ToString().ToLowerInvariant()})"
+                : "    websocket:  on, the server offers no front");
+        }
+        else
+        {
+            sb.AppendLine("    websocket:  off (plain UDP)");
+        }
     }
 
     // A rule in the form the lists are written in: its role, its kind and its value.

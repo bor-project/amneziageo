@@ -54,7 +54,7 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
         var materialization = await store.GetActiveRoutingListMaterializationAsync(config, ct);
         var app = await settings.LoadAsync(ct);
         var split = list is not null ? !(routing?.UseGlobalProxy ?? false) : geo?.GeoSplit ?? false;
-        var device = applied ? ReadDevice(config) : null;
+        var isXray = XrayClientProfile.IsConfig(configText);
 
         Section(text, "state");
         Row(text, "source", applied ? "applied" : "planned");
@@ -77,6 +77,14 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
         var exclusions = routing?.Exclusions ?? (await store.GetConfigExclusionsAsync(config, ct))?.Exclusions;
         Row(text, "exclusions", Oneline(exclusions));
 
+        if (isXray)
+        {
+            var profile = XrayClientProfile.Read(configText);
+            AppendXray(text, config, profile, transport, applied);
+            return text.ToString();
+        }
+
+        var device = applied ? ReadDevice(config) : null;
         Section(text, "transport");
         Row(text, "carrier", Carrier(configText, transport, await ServerOfferStore.ReadAsync(store, config, configText, ct)));
         Row(text, "mtu", MtuPlan.ResolveForLink(transport, configText).ToString(CultureInfo.InvariantCulture)
@@ -104,6 +112,62 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
         }
 
         return text.ToString();
+    }
+
+    private static void AppendXray(
+        StringBuilder text,
+        string config,
+        XrayClientProfile? profile,
+        ConfigTransport? transport,
+        bool applied)
+    {
+        Section(text, "transport");
+        Row(text, "carrier", "Xray TUN");
+        if (profile is null)
+        {
+            Row(text, "profile", "invalid");
+            return;
+        }
+
+        var (protocol, network, security) = profile.PrimaryOutbound;
+        Row(text, "protocol", Oneline(protocol));
+        Row(text, "transport", Oneline(network));
+        Row(text, "security", Oneline(security));
+        var endpoints = profile.Servers.Select(server => $"{server.Host}:{server.Port}").ToArray();
+        Row(text, "endpoint", endpoints[0]);
+        if (endpoints.Length > 1)
+        {
+            var peers = string.Join(", ", endpoints.Skip(1));
+            Row(text, "other endpoints", peers);
+        }
+
+        var settings = XrayTunSettings.Resolve(transport);
+        var mtu = settings.Mtu.ToString(CultureInfo.InvariantCulture);
+        var options = transport?.XrayTun ?? XrayTunOptions.Default;
+        var dns = options.UseJsonDns ? "custom TUN JSON"
+            : options.UseProfileDns ? "profile resolver"
+            : profile.Json?.HasDns == true ? "imported JSON"
+            : options.UsesCoreDns ? "Xray"
+            : "agent";
+
+        Section(text, "profile settings");
+        Row(text, "mtu", mtu);
+        Row(text, "ipv6", settings.Ipv6 ? "on" : "off");
+        Row(text, "dns source", dns);
+        var fakeDns = options.FakeDns.ToString();
+        Row(text, "fake DNS", fakeDns);
+        var sniffing = options.Sniffing.ToString();
+        Row(text, "sniffing mode", sniffing);
+
+        if (applied)
+        {
+            Section(text, "device");
+            var name = TunnelDevice.NameOf(config);
+            Row(text, "adapter", name);
+            var adapter = NetworkAdapters.All().FirstOrDefault(item => item.Name == name);
+            var status = adapter?.OperationalStatus.ToString() ?? "missing";
+            Row(text, "adapter status", status);
+        }
     }
 
     /// <summary>

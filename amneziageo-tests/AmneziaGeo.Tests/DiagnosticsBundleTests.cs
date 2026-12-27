@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Windows.App;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -70,6 +72,87 @@ public sealed class DiagnosticsBundleTests : IAsyncLifetime
         Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
         Assert.DoesNotContain("secretpath", text, StringComparison.Ordinal);
         Assert.Contains("vpn.example.com", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task XrayRuntimeReportShowsProfileSettingsWithoutCredentials(bool applied, bool imported)
+    {
+        const string id = "cda26884-b9cd-4ce2-9188-34ebb59560ab";
+        const string path = "profile-path-marker";
+        const string name = "test-xray-report";
+        var profile = imported
+            ? $$"""
+                {
+                  "outbounds": [
+                    {
+                      "protocol": "vless",
+                      "settings": { "address": "vpn.example", "port": 443, "id": "{{id}}" },
+                      "streamSettings": { "network": "xhttp", "security": "reality",
+                        "xhttpSettings": { "path": "/{{path}}" } }
+                    }
+                  ]
+                }
+                """
+            : $"vless://{id}@vpn.example:443/?type=xhttp&security=reality&path={path}";
+        await _store.SaveConfigAsync(name, profile).ConfigureAwait(false);
+        var dns = new XrayTunOptions(FakeDns: XrayFakeDnsMode.Client);
+        var transport = new ConfigTransport(name, false) { MtuMode = MtuMode.Custom, Mtu = 1330, Ipv6Mode = Ipv6Mode.Off, XrayTun = dns };
+        await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
+
+        var settings = new SettingsStore(_store);
+        var session = new LiveSession();
+        using (var uapi = new UapiClient(NullLogger<UapiClient>.Instance))
+        using (var firewall = new WindowsFirewall(NullLogger<WindowsFirewall>.Instance))
+        {
+            var inspector = new RuntimeInspector(settings, uapi, session, firewall, NullLogger<RuntimeInspector>.Instance);
+            var report = await inspector.RenderAsync(_store, name, applied, CancellationToken.None).ConfigureAwait(false);
+
+            Assert.Contains("Xray TUN", report, StringComparison.Ordinal);
+            Assert.Contains("vpn.example:443", report, StringComparison.Ordinal);
+            Assert.Contains("xhttp", report, StringComparison.Ordinal);
+            Assert.Contains("reality", report, StringComparison.Ordinal);
+            Assert.Matches(@"mtu\s+1330", report);
+            Assert.Matches(@"ipv6\s+off", report);
+            Assert.Matches(@"fake DNS\s+Client", report);
+            Assert.Equal(applied, report.Contains("adapter status", StringComparison.Ordinal));
+            Assert.DoesNotContain("unreachable", report, StringComparison.Ordinal);
+            Assert.DoesNotContain(id, report, StringComparison.Ordinal);
+            Assert.DoesNotContain(path, report, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task XrayArchiveAndCopyableLogKeepOnlyTheEndpoint()
+    {
+        const string uri = "vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@vpn.example:443/?type=xhttp&path=profile-path-marker";
+        var message = $"connection rejected {uri}";
+        var unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var row = new LogRow(1, unixMs, "ERR", "Xray", message);
+        var rendered = LogFormat.Render(row);
+        Assert.Contains("connection rejected [REDACTED] (vpn.example:443)", rendered, StringComparison.Ordinal);
+        Assert.DoesNotContain("vless://", rendered, StringComparison.Ordinal);
+
+        await _store.SaveConfigAsync("test-xray-archive", uri).ConfigureAwait(false);
+        _logs.AppendAgent(unixMs, 5, "Xray", message);
+        await _logs.FlushAsync().ConfigureAwait(false);
+        var bundle = new DiagnosticsBundle(_store, _logs);
+        var destination = Path.Combine(_root, "out");
+        var archive = await bundle.WriteAsync(destination, "header\n", LogFormat.Render).ConfigureAwait(false);
+
+        using (var zip = ZipFile.OpenRead(archive))
+        using (var summaryReader = new StreamReader(zip.GetEntry("summary.txt")!.Open()))
+        using (var logReader = new StreamReader(zip.GetEntry("ageo.log")!.Open()))
+        {
+            var summary = await summaryReader.ReadToEndAsync().ConfigureAwait(false);
+            var log = await logReader.ReadToEndAsync().ConfigureAwait(false);
+            Assert.Contains("Xray TUN", summary, StringComparison.Ordinal);
+            Assert.DoesNotContain("plain UDP", summary, StringComparison.Ordinal);
+            Assert.Contains("connection rejected [REDACTED] (vpn.example:443)", log, StringComparison.Ordinal);
+            Assert.DoesNotContain("profile-path-marker", log, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

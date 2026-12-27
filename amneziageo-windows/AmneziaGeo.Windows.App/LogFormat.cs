@@ -31,6 +31,7 @@ internal static class LogFormat
         }
 
         sb.Append(' ').Append(row.Message);
-        return sb.ToString();
+        var line = sb.ToString();
+        return DiagnosticsBundle.Redact(line);
     }
 }

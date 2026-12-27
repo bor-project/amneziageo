@@ -8,9 +8,14 @@ using CommunityToolkit.Mvvm.Input;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
-internal sealed record VpnPriorityRow(string Address, TunnelSlotChoice Slot, IReadOnlyList<TunnelSlotChoice> Choices,
-    IAsyncRelayCommand<int> SetSlotCommand)
+internal sealed record VpnPriorityRow(
+    VpnPriorityEntry Node,
+    TunnelSlotChoice Slot,
+    IReadOnlyList<TunnelSlotChoice> Choices,
+    IAsyncRelayCommand<int> SetSlotCommand,
+    bool IsActive)
 {
+    public string Address => Node.DisplayAddress;
     public bool IsPrimary => Slot.Slot == TunnelRoles.Lead;
 }
 
@@ -19,6 +24,7 @@ internal partial class ConfigViewModel
     private bool _multiServer;
     private (string? Name, string? Endpoint, bool Ours, bool Connected) _prioritySource;
     private long _priorityRequest;
+    private string? _activeVpnNodeId;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasVpnPriorities))]
@@ -36,7 +42,15 @@ internal partial class ConfigViewModel
     {
         var name = _multiServer ? null : OpenConfig;
         _transportEntries.TryGetValue(name ?? string.Empty, out var item);
-        var source = (name, item?.Endpoint, item?.ServerOurs == true, item?.Status == ConnectionStatus.Connected);
+        var connected = item?.Status == ConnectionStatus.Connected;
+        var source = (name, item?.Endpoint, item?.ServerOurs == true, connected);
+        var activeNode = connected ? item?.ActiveVpnNode?.Id : null;
+        if (_activeVpnNodeId != activeNode)
+        {
+            _activeVpnNodeId = activeNode;
+            VpnPriorities = VpnPriorities.Select(row => row with { IsActive = row.Node.Id == activeNode }).ToArray();
+        }
+
         if (!force && source == _prioritySource)
         {
             return;
@@ -96,9 +110,7 @@ internal partial class ConfigViewModel
             .Select(slot => new TunnelSlotChoice(slot, FleetConfigItemViewModel.Word(slot))).ToArray();
         VpnPriorities = nodes.Select((node, at) =>
         {
-            var host = node.Host.Contains(':') ? $"[{node.Host.Trim('[', ']')}]" : node.Host;
-            var address = FormattableString.Invariant($"{host}:{node.Port}");
-            return new VpnPriorityRow(address, choices[at], choices, new AsyncRelayCommand<int>(slot =>
+            var setSlot = new AsyncRelayCommand<int>(slot =>
             {
                 var target = slot - TunnelRoles.Lead;
                 if (request != _priorityRequest || VpnPriorityBusy || at == target || target < 0 || target >= nodes.Length)
@@ -107,7 +119,8 @@ internal partial class ConfigViewModel
                 }
 
                 return ReadVpnPrioritiesAsync(name, ++_priorityRequest, node.Id, target);
-            }));
+            });
+            return new VpnPriorityRow(node, choices[at], choices, setSlot, node.Id == _activeVpnNodeId);
         }).ToArray();
     }
 }

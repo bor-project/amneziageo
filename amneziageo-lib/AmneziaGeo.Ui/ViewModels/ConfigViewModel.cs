@@ -590,7 +590,14 @@ internal partial class ConfigViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private void OpenConfigSource() => ManageSection = ConfigSection.Source;
+    private async Task OpenConfigSourceAsync()
+    {
+        ManageSection = ConfigSection.Source;
+        if (ConfigExport is { } export)
+        {
+            await export.LoadAsync();
+        }
+    }
 
     [RelayCommand]
     private void OpenTunEditor()
@@ -645,9 +652,9 @@ internal partial class ConfigViewModel : ViewModelBase
         LeaveImport();
         SelectFirstIfNone();
         ManageSection = target == "export" ? ConfigSection.Export : ConfigSection.Config;
-        if (ManageSection == ConfigSection.Export)
+        if (ManageSection == ConfigSection.Export && ConfigExport is { } export)
         {
-            ConfigExport?.RefreshExport();
+            _ = export.LoadExportAsync();
         }
     }
 

@@ -3228,6 +3228,8 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Proxies_ScopeLegacy" xml:space="preserve"><value>Original interface</value></data>
   <data name="Proxies_Selected" xml:space="preserve"><value>Selected</value></data>
   <data name="Proxies_ActuallyUsed" xml:space="preserve"><value>In use</value></data>
+  <data name="Proxies_NotUsed" xml:space="preserve"><value>Not in use</value></data>
+  <data name="Main_ActiveVpn" xml:space="preserve"><value>Active VPN</value></data>
   <data name="Proxies_ActualUnknown" xml:space="preserve"><value>Transport details unavailable</value></data>
   <data name="Proxies_View" xml:space="preserve"><value>View</value></data>
   <data name="Proxies_Settings" xml:space="preserve"><value>Settings</value></data>

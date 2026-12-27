@@ -39,7 +39,7 @@
                        Width="64" Height="64" Stroke="{Binding CardPowerForeground}"
                        StrokeThickness="4" StrokeDashArray="12,29" StrokeLineCap="Round"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
-              <Border Classes="powerglow" Classes.on="{Binding CardPowerOn}"
+              <Border Classes="powerglow" Classes.on="{Binding CardPowerOn}" Classes.xray="{Binding IsXray}"
                       Width="58" Height="58" CornerRadius="29"
                       Background="{Binding CardPowerBrush}"
                       BorderBrush="{Binding CardPowerBorderBrush}" BorderThickness="2"

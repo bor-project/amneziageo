@@ -6,21 +6,36 @@
              xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
              x:Class="AmneziaGeo.Ui.Controls.TransportProxyCard"
              x:DataType="vm:TransportProxyItemViewModel" x:CompileBindings="True">
+  <UserControl.Resources>
+    <StreamGeometry x:Key="AgRoleCaretGeometry">M7,10L12,15L17,10Z</StreamGeometry>
+  </UserControl.Resources>
   <Button x:Name="FacePart" Classes="serverrow noclick" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
           VerticalAlignment="Stretch">
     <Panel>
       <Grid RowDefinitions="*,Auto">
         <StackPanel Spacing="7" Margin="12,10">
-          <Grid Classes="cardhead" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <TextBlock Text="{Binding Address}" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+          <Grid Classes="cardhead" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <Ellipse Classes="usagelamp" Classes.on="{Binding IsInUse}" VerticalAlignment="Center"
+                     ToolTip.Tip="{Binding UsageStatus}" AutomationProperties.Name="{Binding UsageStatus}" />
+            <TextBlock Grid.Column="1" Text="{Binding Address}" FontSize="13" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                        MinHeight="18" LineHeight="18" MaxLines="2" VerticalAlignment="Center" ToolTip.Tip="{Binding Address}" />
-            <Button x:Name="SelectedPart" Grid.Column="1" Classes="cardpick" ClickMode="Press" VerticalAlignment="Top" Margin="0,1,0,0"
+            <Button x:Name="SelectedPart" Grid.Column="2" Classes="cardpick" ClickMode="Press" VerticalAlignment="Top" Margin="0,1,0,0"
                     Command="{Binding ToggleSelectedCommand}" AutomationProperties.Name="{Binding Address}">
               <Panel Width="42"><Border Classes="cardswitch" Classes.on="{Binding IsSelected}" HorizontalAlignment="Center" VerticalAlignment="Center"><Ellipse /></Border></Panel>
             </Button>
           </Grid>
-          <TextBlock Text="{Binding Fault}" Classes="fieldwarn" TextWrapping="Wrap" FontSize="12"
-                     Height="16" LineHeight="16" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Fault}" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" MinHeight="16">
+            <TextBlock Text="{Binding Fault}" Classes="fieldwarn" TextWrapping="Wrap" FontSize="12"
+                       LineHeight="16" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Fault}"
+                       VerticalAlignment="Center" />
+            <Button Grid.Column="1" Classes="rolebadge" Classes.primary="{Binding IsPrimary}" Click="OnPriority"
+                    IsVisible="{Binding HasPriority}" AutomationProperties.Name="{Binding PriorityText}">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="{Binding PriorityText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </Grid>
         </StackPanel>
         <Border Grid.Row="1" Classes="cardfoot">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">

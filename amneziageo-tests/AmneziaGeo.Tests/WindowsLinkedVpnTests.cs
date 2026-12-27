@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -63,6 +64,27 @@ public sealed class WindowsLinkedVpnTests
             await stop.CancelAsync().ConfigureAwait(false);
             await server.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken).ConfigureAwait(false);
         }
+    }
+
+    [Fact]
+    public void ActiveNodeBelongsOnlyToTheConnectedProfile()
+    {
+        var control = new AgentControl();
+        var primary = new VpnPriorityEntry("original", "home.example", 51820);
+        var reserve = new VpnPriorityEntry(Reserve.Id, Reserve.Host, Reserve.Port);
+
+        control.SetConnected(true, "first", primary);
+        Assert.Equal(primary, control.ActiveVpnNodeFor("first"));
+        Assert.Null(control.ActiveVpnNodeFor("second"));
+
+        control.SetConnected(true, "first", reserve);
+        Assert.Equal(reserve, control.ActiveVpnNodeFor("first"));
+        control.SetConnected(false);
+        Assert.Null(control.ActiveVpnNodeFor("first"));
+
+        control.SetConnected(true, "second", primary);
+        Assert.Null(control.ActiveVpnNodeFor("first"));
+        Assert.Equal(primary, control.ActiveVpnNodeFor("second"));
     }
 
     [Fact]

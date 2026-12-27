@@ -402,6 +402,9 @@
     <Style Selector="Border.powerglow.on">
       <Setter Property="BoxShadow" Value="0 0 10 0 #802A6FDB" />
     </Style>
+    <Style Selector="Border.powerglow.on.xray">
+      <Setter Property="BoxShadow" Value="0 0 10 0 #80087E63" />
+    </Style>
 
     <!-- Применение списка: хром кнопки снят, вид держит тумблер внутри. -->
     <Style Selector="Button.cardpick">
@@ -544,6 +547,17 @@
     </Style>
     <Style Selector="Button.rolebadge.primary">
       <Setter Property="Foreground" Value="{DynamicResource AgAccentBrush}" />
+    </Style>
+
+    <Style Selector="Ellipse.usagelamp">
+      <Setter Property="Width" Value="8" />
+      <Setter Property="Height" Value="8" />
+      <Setter Property="StrokeThickness" Value="1" />
+      <Setter Property="Stroke" Value="{DynamicResource AgMutedBrush}" />
+    </Style>
+    <Style Selector="Ellipse.usagelamp.on">
+      <Setter Property="Fill" Value="{DynamicResource AgAccentBrush}" />
+      <Setter Property="Stroke" Value="{DynamicResource AgAccentBrush}" />
     </Style>
 
     <!-- Home server row: a flat card of one fill, whose frame carries the connection state. -->

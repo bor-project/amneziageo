@@ -76,6 +76,23 @@ internal sealed partial class FleetConnectionViewModel : ConnectionViewModel
         base.Apply(snapshot);
     }
 
+    protected override string ReadActiveVpn(StatusSnapshot snapshot)
+    {
+        if (!snapshot.MultiServer)
+        {
+            return base.ReadActiveVpn(snapshot);
+        }
+
+        if (_shell.ShowHomeFleet || snapshot.Fleet is not { Carrier.Length: > 0 } fleet
+            || !fleet.Servers.Any(server => server.Slot > TunnelRoles.Lead))
+        {
+            return string.Empty;
+        }
+
+        var connected = snapshot.Configs.Any(entry => entry.Name == fleet.Carrier && entry.Status == ConnectionStatus.Connected);
+        return connected ? fleet.Carrier : string.Empty;
+    }
+
     /// <inheritdoc/>
     protected override void PushCardPower()
     {

@@ -496,6 +496,7 @@ internal sealed partial class ConfigRunner(
     {
         while (!ct.IsCancellationRequested)
         {
+            _activeVpnNode = null;
             var candidates = default(IReadOnlyList<ProxyReference>);
             var network = default(NetworkTarget);
             var cacheStore = store;
@@ -799,8 +800,9 @@ internal sealed partial class ConfigRunner(
 
     private async Task SetStateAsync(string status)
     {
-        control.SetConnected(status == ConnectionStatus.Connected);
-        if (status == ConnectionStatus.Connected)
+        var connected = status == ConnectionStatus.Connected;
+        control.SetConnected(connected, _config, _activeVpnNode);
+        if (connected)
         {
             broker.FindAppsLater();
         }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 using Xunit;
@@ -482,6 +483,76 @@ public sealed class TransportProxyCatalogueActionsTests
         Assert.Equal(First, Assert.Single(catalog.Items).Reference);
         Assert.Empty(catalog.CatalogueError);
         Assert.Contains(agent.Commands, one => one.Op == IpcContract.OpLogClient && one.Args[0].Contains("(vpn)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task PriorityMovesTheEnabledProxyAndPreservesTheOtherEntries()
+    {
+        var third = First with { Id = "third" };
+        var disabled = First with { Id = "disabled" };
+        using var agent = new Agent { Summaries = [Summary(First), Summary(Second), Summary(third), Summary(disabled)] };
+        var context = Settings(agent);
+        var plan = new ProxyFailoverPlan(true, true, [First, disabled, Second, third], [disabled], [third]);
+        context.ApplyProxyPlan(plan);
+        var catalogue = Catalogue(agent, context);
+        await CurrentChecks(catalogue).ConfigureAwait(false);
+        var card = Assert.Single(catalogue.Items, item => item.Reference == third);
+
+        Assert.Equal([1, 2, 3], catalogue.PriorityChoices().Select(choice => choice.Slot));
+        await catalogue.SetPriorityAsync(card, TunnelRoles.Lead).ConfigureAwait(false);
+
+        var command = Assert.Single(agent.Commands, item => item.Op == IpcContract.OpProxyFailover);
+        var saved = JsonSerializer.Deserialize<ProxyFailoverPlan>(command.Args[1], IpcJson.Options);
+        Assert.NotNull(saved);
+        Assert.Equal([third, disabled, First, Second], saved.Order);
+        Assert.Equal(plan.Disabled, saved.Disabled);
+        Assert.Equal(plan.Manual, saved.Manual);
+        Assert.True(saved.Enabled);
+        Assert.True(card.IsPrimary);
+        Assert.False(Assert.Single(catalogue.Items, item => item.Reference == disabled).HasPriority);
+
+        var reopenedContext = Settings(agent);
+        reopenedContext.ApplyProxyPlan(saved);
+        catalogue.OpenForConfiguration(reopenedContext);
+        await CurrentChecks(catalogue).ConfigureAwait(false);
+        Assert.Equal(third, Assert.Single(catalogue.Items, item => item.IsPrimary).Reference);
+    }
+
+    [Fact]
+    public async Task ProxyLampFollowsTheRunningTransportOfTheOpenConfiguration()
+    {
+        using var agent = new Agent { Summaries = [Summary(First), Summary(Second)] };
+        var context = Settings(agent);
+        var plan = new ProxyFailoverPlan(true, true, [First, Second], [], []);
+        context.ApplyProxyPlan(plan);
+        var catalogue = Catalogue(agent, context);
+        await CurrentChecks(catalogue).ConfigureAwait(false);
+        var firstProxy = new RunningTransportProxy(First, "vpn.example", 51820);
+        var secondProxy = new RunningTransportProxy(Second, "other.example", 51820);
+        var vpn = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Connected, [],
+            TransportProxy: First, RunningTransport: firstProxy);
+        var other = new ConfigEntry("other", "other.example:51820", false, ConnectionStatus.Connected, [],
+            TransportProxy: Second, RunningTransport: secondProxy);
+        var snapshot = Snapshot(agent.Summaries);
+
+        catalogue.Apply(snapshot with { Configs = [vpn, other] });
+        Assert.Equal(First, Assert.Single(catalogue.Items, item => item.IsInUse).Reference);
+
+        catalogue.Apply(snapshot with { Configs = [vpn with { RunningTransport = secondProxy }, other] });
+        var reserve = Assert.Single(catalogue.Items, item => item.IsInUse);
+        Assert.Equal(Second, reserve.Reference);
+        Assert.False(reserve.IsPrimary);
+
+        catalogue.Apply(snapshot with { Configs = [vpn with { RunningTransport = null }, other] });
+        Assert.DoesNotContain(catalogue.Items, item => item.IsInUse);
+        catalogue.Apply(snapshot with { Configs = [vpn with { Status = ConnectionStatus.Disconnected }, other] });
+        Assert.DoesNotContain(catalogue.Items, item => item.IsInUse);
+
+        var otherContext = Settings(agent, "other", "other.example:51820");
+        otherContext.ApplyProxyPlan(plan);
+        catalogue.OpenForConfiguration(otherContext);
+        await CurrentChecks(catalogue).ConfigureAwait(false);
+        Assert.Equal(Second, Assert.Single(catalogue.Items, item => item.IsInUse).Reference);
     }
 
     private static ConfigTransportViewModel Settings(Agent agent, string name = "vpn", string endpoint = "vpn.example:51820")

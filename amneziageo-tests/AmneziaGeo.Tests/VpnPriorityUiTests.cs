@@ -2,6 +2,7 @@ using System.Text.Json;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Ipc.Fleet;
+using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
 using Xunit;
@@ -87,6 +88,91 @@ public sealed class VpnPriorityUiTests
         Assert.Equal("third.example:51821", settings.VpnPriorities[1].Address);
         settings.Apply([Entries[0] with { RxBitsPerSecond = 123 }]);
         Assert.Equal(2, link.Reads);
+    }
+
+    [Fact]
+    public void LinkedVpnMarkerFollowsTheReportedNodeWithoutChangingPriority()
+    {
+        using var link = new Link { Rows = [First, Second] };
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(link, preferences);
+        var config = host.Config;
+        var entry = Entries[0] with { Status = ConnectionStatus.Connected, ActiveVpnNode = First };
+        var snapshot = new StatusSnapshot("test", entry.Name, [entry], Active: true, BoundStatus: ConnectionStatus.Connected);
+        config.Apply(snapshot);
+        config.OpenConfig = entry.Name;
+        host.Home.Apply(snapshot);
+        Assert.Equal(First, Assert.Single(config.VpnPriorities, row => row.IsActive).Node);
+        Assert.Equal(First.DisplayAddress, host.Home.ActiveVpnText);
+
+        snapshot = snapshot with { Configs = [entry with { ActiveVpnNode = Second }] };
+        config.Apply(snapshot);
+        host.Home.Apply(snapshot);
+        var reserve = Assert.Single(config.VpnPriorities, row => row.IsActive);
+        Assert.Equal(Second, reserve.Node);
+        Assert.False(reserve.IsPrimary);
+        Assert.Equal(Second.DisplayAddress, host.Home.ActiveVpnText);
+        Assert.Equal(1, link.Reads);
+
+        snapshot = snapshot with { Active = false, BoundStatus = ConnectionStatus.Disconnected, Configs = Entries };
+        config.Apply(snapshot);
+        host.Home.Apply(snapshot);
+        Assert.DoesNotContain(config.VpnPriorities, row => row.IsActive);
+        Assert.False(host.Home.ShowActiveVpnText);
+    }
+
+    [Fact]
+    public void FleetMarkerFollowsTheCarrierAndClearsWhenTheChainStops()
+    {
+        using var link = new Link();
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(link, preferences);
+        var config = new FleetConfigViewModel(host, link);
+        var main = Entries[0] with { Status = ConnectionStatus.Connected };
+        var reserve = main with { Name = "reserve" };
+        var fleet = new FleetSnapshot(
+            [new(main.Name, TunnelRoles.Primary, Wanted: true, Slot: TunnelRoles.Lead),
+             new(reserve.Name, TunnelRoles.Reserve, Wanted: true, Slot: TunnelRoles.Lead + 1)],
+            Primary: main.Name,
+            Carrier: main.Name);
+        var snapshot = new StatusSnapshot("test", main.Name, [main, reserve], MultiServer: true, Fleet: fleet);
+
+        config.Apply(snapshot);
+        Assert.Equal(main.Name, Assert.Single(config.Standing, card => card.IsCarrier).Name);
+
+        config.Apply(snapshot with { Fleet = fleet with { Carrier = reserve.Name } });
+        var active = Assert.Single(config.Standing, card => card.IsCarrier);
+        Assert.Equal(reserve.Name, active.Name);
+        Assert.False(active.IsPrimary);
+
+        config.Apply(snapshot with { Fleet = fleet with { Carrier = main.Name } });
+        Assert.Equal(main.Name, Assert.Single(config.Standing, card => card.IsCarrier).Name);
+
+        config.Apply(snapshot with { Fleet = fleet with { Carrier = string.Empty } });
+        Assert.DoesNotContain(config.Standing, card => card.IsCarrier);
+    }
+
+    [Fact]
+    public void FleetHomeNamesTheOnlyRunningReserve()
+    {
+        using var link = new Link();
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(link, preferences);
+        var primary = Entries[0];
+        var reserve = primary with { Name = "reserve", Status = ConnectionStatus.Connected };
+        var fleet = new FleetSnapshot(
+            [new(primary.Name, TunnelRoles.Primary, Slot: TunnelRoles.Lead),
+             new(reserve.Name, TunnelRoles.Reserve, Wanted: true, Slot: TunnelRoles.Lead + 1)],
+            Primary: primary.Name,
+            Carrier: reserve.Name);
+        var snapshot = new StatusSnapshot("test", reserve.Name, [primary, reserve], MultiServer: true, Fleet: fleet);
+
+        host.Apply(snapshot);
+
+        Assert.False(host.ShowHomeFleet);
+        Assert.Equal(reserve.Name, host.Home.ActiveVpnText);
+        host.Apply(snapshot with { Fleet = fleet with { Carrier = string.Empty } });
+        Assert.False(host.Home.ShowActiveVpnText);
     }
 
     private static ConfigViewModel Open(Link link)

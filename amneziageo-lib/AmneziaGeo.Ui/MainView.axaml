@@ -16,6 +16,29 @@
         Foreground="{DynamicResource AgFgBrush}"
         XYFocus.NavigationModes="Enabled">
 
+  <UserControl.Styles>
+    <Style Selector="TextBlock.profilename">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileWgText}" />
+    </Style>
+    <Style Selector="TextBlock.profilename.xray">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
+    </Style>
+    <Style Selector="Button.rolebadge.primary.xray">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
+    </Style>
+    <Style Selector="ToggleSwitch.xray /template/ Border#OuterBorder">
+      <Setter Property="BorderBrush" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.xray /template/ Border#SwitchKnobBounds">
+      <Setter Property="Background" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
+      <Setter Property="BorderBrush" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
+      <Setter Property="BoxShadow" Value="0 0 11 0 #80087E63" />
+    </Style>
+    <Style Selector="ToggleSwitch.xray /template/ Ellipse:not(#SwitchKnobOn)">
+      <Setter Property="Fill" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
+    </Style>
+  </UserControl.Styles>
+
   <UserControl.Resources>
     <!-- Refresh glyph. -->
     <StreamGeometry x:Key="AgRefreshGeometry">M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z</StreamGeometry>
@@ -255,26 +278,29 @@
                           <!-- Отклик, скорость и потери стоят справа от имени столбиком по колонкам.
                                Значение ужимается в своей клетке и остаётся целиком в подсказке. -->
                           <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" Margin="0,6">
-                            <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center"
-                                     Fill="{Binding CardStatusBrush}" />
+                            <Panel Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center">
+                              <Ellipse Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Fill="{Binding CardStatusBrush}" />
+                              <Ellipse IsVisible="{Binding IsCarrier}" Stroke="{Binding Profile.ConnectedBrush}"
+                                       StrokeThickness="1.5" Fill="Transparent"
+                                       ToolTip.Tip="{l:Tr Main_ActiveVpn}" AutomationProperties.Name="{l:Tr Main_ActiveVpn}" />
+                            </Panel>
                             <StackPanel Grid.Column="1" Spacing="2">
-                              <StackPanel.Styles>
-                                <Style Selector="TextBlock.xray">
-                                  <Setter Property="Foreground" Value="#15965D" />
-                                </Style>
-                              </StackPanel.Styles>
-                              <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
-                                         TextTrimming="CharacterEllipsis" />
-                              <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
-                                      HorizontalAlignment="Left" IsEnabled="{Binding RolesFree}"
-                                      Click="OnPickHomeSlot">
-                                <StackPanel Orientation="Horizontal" Spacing="4">
-                                  <TextBlock Text="{Binding SlotText}" FontSize="11" FontWeight="SemiBold"
-                                             VerticalAlignment="Center" />
-                                  <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9"
-                                            VerticalAlignment="Center" />
-                                </StackPanel>
-                              </Button>
+                              <TextBlock Classes="profilename" Classes.xray="{Binding IsXray}" Text="{Binding Name}"
+                                         FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                              <controls:TagStrip Spacing="4" RowSpacing="3">
+                                <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}" Classes.xray="{Binding IsXray}"
+                                        HorizontalAlignment="Left" VerticalAlignment="Center" IsEnabled="{Binding RolesFree}"
+                                        Click="OnPickHomeSlot">
+                                  <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="{Binding SlotText}" FontSize="11" FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9"
+                                              VerticalAlignment="Center" />
+                                  </StackPanel>
+                                </Button>
+                                <controls:CardTags Tags="{Binding ProfileTags}" Stops="False" VerticalAlignment="Center" />
+                              </controls:TagStrip>
                             </StackPanel>
 
                             <StackPanel Grid.Column="2" Spacing="2" MaxWidth="188"
@@ -335,25 +361,28 @@
 
                   <!-- Config picker: the same pick the config catalogue carries. -->
                   <StackPanel Spacing="6">
-                    <TextBlock Text="{l:Tr Main_HomeServerLabel}" Classes="muted" IsVisible="{Binding ShowHomePicker}"
-                               FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding ShowHomePicker}">
+                      <TextBlock Text="{l:Tr Main_HomeServerLabel}" Classes="muted" FontSize="11.5"
+                                 FontWeight="SemiBold" VerticalAlignment="Center" />
+                      <controls:CardTags Grid.Column="1" Tags="{Binding Home.ActiveConfig.ProfileTags, FallbackValue={x:Null}}"
+                                         Stops="False" VerticalAlignment="Center" />
+                    </Grid>
                     <controls:AdaptiveComboBox Classes="field" HorizontalAlignment="Stretch"
                               IsVisible="{Binding ShowHomePicker}"
                               ItemsSource="{Binding Config.HomeConfigOptions}"
                               SelectedItem="{Binding Home.ActiveConfigChoice, Mode=TwoWay}">
                       <controls:AdaptiveComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:ConfigChoice">
-                          <Panel>
-                            <Panel.Styles>
-                              <Style Selector="TextBlock.xray">
-                                <Setter Property="Foreground" Value="#15965D" />
-                              </Style>
-                            </Panel.Styles>
-                            <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" />
-                          </Panel>
+                          <TextBlock Classes.profilename="{Binding IsReal}" Classes.xray="{Binding IsXray}"
+                                     Text="{Binding Name}" />
                         </DataTemplate>
                       </controls:AdaptiveComboBox.ItemTemplate>
                     </controls:AdaptiveComboBox>
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6" IsVisible="{Binding Home.ShowActiveVpnText}">
+                      <TextBlock Text="{l:Tr Main_ActiveVpn}" Classes="muted" FontSize="11.5" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Text="{Binding Home.ActiveVpnText}" FontSize="11.5"
+                                 FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </Grid>
 
                     <!-- No configs: the add-config button offers the way in right here and says it itself. -->
                     <Button Classes="accent" HorizontalAlignment="Center" Padding="20,7"
@@ -372,7 +401,7 @@
                     <TextBlock Text="{l:Tr Main_RoutingSection}" Classes="muted"
                                FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                      <Button Grid.Column="0" Classes="linkbtn" Classes.down="{Binding !Routing.HomeRoutingOn}"
+                      <Button Grid.Column="0" Classes="linkbtn" Foreground="{DynamicResource AgMutedBrush}"
                               HorizontalAlignment="Left" HorizontalContentAlignment="Left"
                               VerticalAlignment="Center" Margin="-7,0,0,0"
                               Command="{Binding Routing.OpenHomeRoutingCommand}"
@@ -384,7 +413,7 @@
                                     VerticalAlignment="Center" />
                         </Grid>
                       </Button>
-                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
+                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Classes.xray="{Binding Home.UseXrayRoutingAccent}"
                                     IsChecked="{Binding Routing.HomeRoutingOn, Mode=TwoWay}"
                                     IsEnabled="{Binding !Routing.HomeRoutingLocked}"
                                     ToolTip.Tip="{Binding Routing.HomeRoutingTip}" ToolTip.ShowOnDisabled="True" />
@@ -395,7 +424,7 @@
                     <TextBlock Text="{l:Tr Proxies_Title}" Classes="muted"
                                FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                      <Button Classes="linkbtn" Classes.down="{Binding !Home.ActiveConfig.ProxyEnabled}"
+                      <Button Classes="linkbtn" Foreground="{DynamicResource AgMutedBrush}"
                               HorizontalAlignment="Left" HorizontalContentAlignment="Left"
                               VerticalAlignment="Center" Margin="-7,0,0,0"
                               Command="{Binding OpenHomeProxyCommand}" ToolTip.Tip="{l:Tr Proxies_Settings}"

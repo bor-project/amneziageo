@@ -29,6 +29,9 @@ internal sealed partial class FleetConfigItemViewModel : ConfigItemViewModel
     [NotifyPropertyChangedFor(nameof(SlotText))]
     private int _slot = TunnelRoles.Aside;
 
+    [ObservableProperty]
+    private bool _isCarrier;
+
     /// <summary>
     /// Просят ли этот сервер держать поднятым.
     /// </summary>

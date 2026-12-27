@@ -3,7 +3,9 @@ using System.ComponentModel;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Localization;
+using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.Controls;
 using AmneziaGeo.Ui.Services;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -284,7 +286,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             var visible = Items.Select(one => one.Summary).ToArray();
             foreach (var row in Items)
             {
-                row.ApplyUsage(_configs, visible);
+                row.ApplyUsage(_configs, visible, _configContext?.ConfigName);
             }
         }
 
@@ -387,7 +389,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
         foreach (var row in Items)
         {
-            row.ApplyUsage(_configs, summaries);
+            row.ApplyUsage(_configs, summaries, _configContext?.ConfigName);
             row.SelectionChanged = SelectProxy;
         }
         RefreshSelection();
@@ -783,12 +785,35 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         RefreshSelection();
     }
 
+    internal IReadOnlyList<TunnelSlotChoice> PriorityChoices()
+    {
+        var count = _configContext?.SelectedProxyReferences.Count ?? 0;
+        var slots = Enumerable.Range(TunnelRoles.Lead, count);
+        return slots.Select(slot => new TunnelSlotChoice(slot, FleetConfigItemViewModel.Word(slot))).ToArray();
+    }
+
+    internal Task SetPriorityAsync(TransportProxyItemViewModel item, int slot)
+    {
+        if (_configContext is not { } context || !Items.Contains(item) || !item.IsSelected)
+        {
+            return Task.CompletedTask;
+        }
+
+        var index = slot - TunnelRoles.Lead;
+        return context.SetProxyPriorityAsync(item.Reference, index);
+    }
+
     private void RefreshSelection()
     {
+        var choices = _configContext?.SelectedProxyReferences ?? [];
+        var positions = choices.Select((reference, index) => (reference, slot: index + TunnelRoles.Lead))
+            .ToDictionary(item => item.reference, item => item.slot);
         foreach (var row in Items)
         {
-            row.ApplySelection(_configContext?.IsProxySelected(row.Reference) == true,
-                _configContext is { } context && IsVerifiedFor(row.Summary, context));
+            var slot = positions.GetValueOrDefault(row.Reference);
+            var selectable = _configContext is { } context && IsVerifiedFor(row.Summary, context);
+            row.ApplySelection(slot >= TunnelRoles.Lead, selectable);
+            row.ApplyPriority(slot);
         }
     }
 

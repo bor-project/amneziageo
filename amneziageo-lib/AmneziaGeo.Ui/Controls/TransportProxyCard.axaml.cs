@@ -3,7 +3,9 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.ViewModels;
+using CommunityToolkit.Mvvm.Input;
 
 namespace AmneziaGeo.Ui.Controls;
 
@@ -58,6 +60,17 @@ internal sealed partial class TransportProxyCard : UserControl
         else if (change.Property == DataContextProperty)
         {
             _reorder.Refresh();
+        }
+    }
+
+    private void OnPriority(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: TransportProxyItemViewModel item } button && Catalogue is { } catalogue)
+        {
+            var choices = catalogue.PriorityChoices();
+            var command = new AsyncRelayCommand<int>(slot => catalogue.SetPriorityAsync(item, slot));
+            TunnelSlotMenu.Present(button, choices, command);
+            e.Handled = true;
         }
     }
 

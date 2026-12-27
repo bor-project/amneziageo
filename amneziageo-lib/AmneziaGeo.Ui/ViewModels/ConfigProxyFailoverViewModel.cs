@@ -19,8 +19,6 @@ internal partial class ConfigTransportViewModel
         ? plan.Order.Where(reference => !plan.Disabled.Contains(reference)).ToArray()
         : SelectedProxyChoice?.Reference is { } reference ? [reference] : [];
 
-    public bool IsProxySelected(ProxyReference reference) => SelectedProxyReferences.Contains(reference);
-
     public void ApplyProxyPlan(ProxyFailoverPlan? plan)
     {
         if (_proxyPlanEdits == 0 && !_draftProxyPlanChanged && !ReferenceEquals(_proxyPlan, plan))
@@ -48,6 +46,20 @@ internal partial class ConfigTransportViewModel
             Disabled = [.. plan.Disabled, .. newReferences],
             Manual = [.. plan.Manual, .. newReferences],
         }, visibleOrder);
+    });
+
+    public Task SetProxyPriorityAsync(ProxyReference reference, int index) => UpdateProxyPlanAsync(plan =>
+    {
+        var order = plan.Order.Except(plan.Disabled).ToList();
+        var current = order.IndexOf(reference);
+        if (current < 0 || current == index || index < 0 || index >= order.Count)
+        {
+            return plan;
+        }
+
+        order.RemoveAt(current);
+        order.Insert(index, reference);
+        return PlanInListOrder(plan, order);
     });
 
     private Task SetProxyUsageAsync(bool enabled) =>
@@ -94,7 +106,13 @@ internal partial class ConfigTransportViewModel
         try
         {
             await pending;
-            var plan = update(CurrentProxyPlan());
+            var current = CurrentProxyPlan();
+            var plan = update(current);
+            if (ReferenceEquals(plan, current))
+            {
+                return;
+            }
+
             var args = usageOnly ? new[] { ConfigName, plan.Enabled ? "on" : "off" }
                 : new[] { ConfigName, JsonSerializer.Serialize(plan, IpcJson.Options), "selection" };
             if (await SendProxyPlanAsync(args) is { } saved)

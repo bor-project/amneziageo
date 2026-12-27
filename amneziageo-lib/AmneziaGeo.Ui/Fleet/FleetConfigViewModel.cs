@@ -176,6 +176,7 @@ internal sealed class FleetConfigViewModel : ConfigViewModel
 
         ChainLength = servers.Values.Count(server => server.Slot > TunnelRoles.Aside);
         Resume = snapshot.Fleet?.Resume ?? [];
+        var carrier = snapshot.Fleet?.Carrier;
         foreach (var entry in snapshot.Configs)
         {
             if (Row(entry.Name) is not { } card)
@@ -190,6 +191,7 @@ internal sealed class FleetConfigViewModel : ConfigViewModel
 
             servers.TryGetValue(entry.Name, out var server);
             card.Slot = server?.Slot ?? TunnelRoles.Aside;
+            card.IsCarrier = ChainLength > 1 && entry.Status == ConnectionStatus.Connected && entry.Name == carrier;
             card.Wanted = server?.Wanted == true;
             card.ApplyRetry(server);
         }

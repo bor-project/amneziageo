@@ -16,6 +16,8 @@ internal sealed class AgentControl
     private readonly Lock _gate = new();
     private volatile bool _running;
     private volatile bool _connected;
+    private volatile ActiveVpnPeer? _activeVpnPeer;
+    private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
     private volatile bool _restartRequired;
     private volatile string? _target;
     private volatile string? _runningTarget;
@@ -77,11 +79,19 @@ internal sealed class AgentControl
     /// </summary>
     public bool Connected => _connected;
 
+    internal VpnPriorityEntry? ActiveVpnNodeFor(string? config)
+    {
+        var peer = _activeVpnPeer;
+        return _connected && peer?.Config == config ? peer?.Node : null;
+    }
+
     /// <summary>
     /// Records whether the tunnel stands.
     /// </summary>
-    public void SetConnected(bool value)
+    public void SetConnected(bool value, string? config = null, VpnPriorityEntry? activeVpnNode = null)
     {
+        _activeVpnPeer = value && config is not null && activeVpnNode is not null
+            ? new ActiveVpnPeer(config, activeVpnNode) : null;
         _connected = value;
         if (!value)
         {

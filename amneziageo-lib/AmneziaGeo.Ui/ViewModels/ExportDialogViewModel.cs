@@ -32,6 +32,8 @@ internal enum ConfigViewMode
 internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
 {
     private readonly IAgentConnection _connection;
+    private int _configLoad;
+    private int _exportLoad;
     private string _baseConfText = string.Empty;
     private ProfilePresentation _profile = ProfilePresentation.Select(false);
 
@@ -170,28 +172,21 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     /// </summary>
     public async Task LoadAsync()
     {
-        var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpGetConfig, [ConfigName]));
+        var load = ++_configLoad;
+        var command = new IpcCommand(IpcContract.OpGetConfig, [ConfigName]);
+        var ack = await _connection.SendCommandAsync(command);
+        if (load != _configLoad || (IsReady && IsDirty))
+        {
+            return;
+        }
+
         if (!ack.Ok)
         {
             StatusMessage = ack.Message;
             return;
         }
 
-        if (IsReady && IsDirty)
-        {
-            return;
-        }
-
         Seed(ack.Message);
-        await LoadSubscriptionAsync();
-    }
-
-    // The address of the subscription this config came from: it carries the whole set to another device at once.
-    private async Task LoadSubscriptionAsync()
-    {
-        var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpConfigSubscription, [ConfigName]));
-        SubscriptionUrl = ack.Ok ? ack.Message.Trim() : string.Empty;
-        Refresh();
     }
 
     /// <summary>
@@ -245,17 +240,26 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     }
 
     /// <summary>
-    /// Re-encodes the QR for the current mode after the baseline changed elsewhere.
+    /// Loads the export data for the current profile.
     /// </summary>
-    public void RefreshExport()
+    public async Task LoadExportAsync()
     {
-        if (CanExportConf)
+        var load = ++_exportLoad;
+        if (!CanExportConf)
         {
-            Refresh();
+            ShowQrLink();
+        }
+
+        await LoadAsync();
+        var command = new IpcCommand(IpcContract.OpConfigSubscription, [ConfigName]);
+        var ack = await _connection.SendCommandAsync(command);
+        if (load != _exportLoad)
+        {
             return;
         }
 
-        _ = LoadSubscriptionAsync();
+        SubscriptionUrl = ack.Ok ? ack.Message.Trim() : string.Empty;
+        Refresh();
     }
 
     // Discards a stale QR build.

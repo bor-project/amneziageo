@@ -14,6 +14,7 @@ internal sealed partial class ConfigRunner
     private CancellationTokenSource? _lossRun;
     private LinkedVpnNode? _dialNode;
     private RuntimeSnapshotPipe.VpnPeer? _linkedPeer;
+    private VpnPriorityEntry? _activeVpnNode;
     private string? _failedNode;
     private WindowsFirewall? _handoff;
 
@@ -65,6 +66,7 @@ internal sealed partial class ConfigRunner
                     : await TryLinkedAsync(name, node, cacheStore, generation, token).ConfigureAwait(false);
                 if (outcome.Ok)
                 {
+                    _activeVpnNode = new VpnPriorityEntry(node.Id, node.Host, node.Port);
                     return DialOutcome.Raised;
                 }
 

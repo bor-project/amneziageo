@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AmneziaGeo.Ipc;
 
 /// <summary>
@@ -5,6 +7,16 @@ namespace AmneziaGeo.Ipc;
 /// </summary>
 public sealed record VpnPriorityEntry(string Id, string Host, int Port)
 {
+    [JsonIgnore]
+    public string DisplayAddress
+    {
+        get
+        {
+            var host = Host.Contains(':') ? $"[{Host.Trim('[', ']')}]" : Host;
+            return FormattableString.Invariant($"{host}:{Port}");
+        }
+    }
+
     public static bool Usable(VpnPriorityEntry? node) =>
         node is { Id.Length: > 0 and <= 52, Host.Length: > 0 and <= 253, Port: > 0 and <= 65535 }
         && Uri.CheckHostName(node.Host) != UriHostNameType.Unknown

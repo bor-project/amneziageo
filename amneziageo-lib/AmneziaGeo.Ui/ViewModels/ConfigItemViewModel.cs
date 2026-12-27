@@ -21,6 +21,9 @@ internal partial class ConfigItemViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CardActionText))]
     [NotifyPropertyChangedFor(nameof(ProbeText))]
     [NotifyPropertyChangedFor(nameof(ProbeBrush))]
+    [NotifyPropertyChangedFor(nameof(CardPowerBrush))]
+    [NotifyPropertyChangedFor(nameof(CardStatusBrush))]
+    [NotifyPropertyChangedFor(nameof(ProfileTags))]
     private bool _isXray;
 
     [ObservableProperty]
@@ -29,6 +32,8 @@ internal partial class ConfigItemViewModel : ViewModelBase
     private bool _supportsXray;
 
     public ProfilePresentation Profile => ProfilePresentation.Select(IsXray, SupportsXray);
+
+    public IReadOnlyList<CardTag> ProfileTags => [BuildProfileTag()];
 
     private readonly ObservableCollection<CardTag> _tags = [];
 
@@ -306,9 +311,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
     private List<CardTag> Built()
     {
-        var type = IsXray ? ProfileTag.Xray : ProfileTag.AmneziaWg;
-        var caption = IsXray ? "Xray" : "AmneziaWG";
-        var profile = new CardTag(caption, true, plain: true) { Profile = type };
+        var profile = BuildProfileTag();
         var built = new List<CardTag>(3) { profile };
         if (!Profile.SupportsTransportProxy)
         {
@@ -324,6 +327,13 @@ internal partial class ConfigItemViewModel : ViewModelBase
         }
 
         return built;
+    }
+
+    private CardTag BuildProfileTag()
+    {
+        var type = IsXray ? ProfileTag.Xray : ProfileTag.AmneziaWg;
+        var caption = IsXray ? "Xray" : "AmneziaWG";
+        return new CardTag(caption, true, plain: true) { Profile = type };
     }
 
     // Переворачивает режим и отправляет строку; отказ агента возвращает плашку на место.
@@ -374,9 +384,9 @@ internal partial class ConfigItemViewModel : ViewModelBase
     public bool CardPowerOn => PowerState == 2 && !PowerSilent;
 
     /// <summary>
-    /// Заливка круга подключения: синяя у работающего туннеля, белая у остальных.
+    /// Цвет кнопки работающего туннеля.
     /// </summary>
-    public IBrush CardPowerBrush => PowerState == 2 && !PowerSilent ? _powerBlue : Brushes.White;
+    public IBrush CardPowerBrush => CardPowerOn ? Profile.ConnectedBrush : Brushes.White;
 
     /// <summary>
     /// Обводка круга: цвет переключения на переходе и у замолчавшего сервера, серая у выключенного.
@@ -403,7 +413,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// </summary>
     public virtual IBrush CardStatusBrush => Status switch
     {
-        ConnectionStatus.Connected => PowerSilent ? PowerAmber : _powerBlue,
+        ConnectionStatus.Connected => PowerSilent ? PowerAmber : Profile.ConnectedBrush,
         ConnectionStatus.Connecting or ConnectionStatus.Disconnecting => PowerAmber,
         ConnectionStatus.Failed => _dead,
         _ => _idle,
@@ -603,7 +613,6 @@ internal partial class ConfigItemViewModel : ViewModelBase
     private bool Transitioning => Status is ConnectionStatus.Connecting or ConnectionStatus.Disconnecting;
 
     // Цвета круга подключения: те же, что у кнопки в шапке.
-    private static readonly IBrush _powerBlue = new SolidColorBrush(Color.FromRgb(0x2A, 0x6F, 0xDB));
     private static readonly IBrush _powerAmber = new SolidColorBrush(Color.FromRgb(0xE0, 0x90, 0x2F));
 
     /// <summary>

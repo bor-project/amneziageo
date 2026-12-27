@@ -71,6 +71,58 @@ public sealed class XrayPresentationTests
     }
 
     [Fact]
+    public void OpeningSourceReadsTheLatestConfigWithoutReadingTheSubscription()
+    {
+        const string profile = "example";
+        const string subscription = "https://sub.example/test";
+        using var agent = new Stub { ConfigText = Link, SubscriptionUrl = subscription };
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(agent, preferences);
+        var config = host.Config;
+        var entry = new ConfigEntry(profile, "node.example:443", false, ConnectionStatus.Disconnected, [],
+            Subscription: "source", IsXray: true);
+        config.Apply([entry]);
+        config.OpenConfig = profile;
+
+        Assert.Equal(0, agent.SubscriptionReads);
+        var current = Link.Replace("node.example", "new.example", StringComparison.Ordinal);
+        agent.ConfigText = current;
+        config.OpenConfigSourceCommand.Execute(null);
+
+        Assert.True(config.IsSectionSource);
+        var export = Assert.IsType<ExportDialogViewModel>(config.ConfigExport);
+        Assert.Equal(current, export.ConfText);
+        Assert.Equal(0, agent.SubscriptionReads);
+    }
+
+    [Fact]
+    public void ReopeningXrayExportShowsTheProfileBeforeTheSubscription()
+    {
+        const string profile = "example";
+        const string subscription = "https://sub.example/test";
+        using var agent = new Stub { ConfigText = Link, SubscriptionUrl = subscription };
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(agent, preferences);
+        var config = host.Config;
+        var entry = new ConfigEntry(profile, "node.example:443", false, ConnectionStatus.Disconnected, [],
+            Subscription: "source", IsXray: true);
+        config.Apply([entry]);
+        config.OpenConfig = profile;
+
+        config.SelectConfigSectionCommand.Execute("export");
+        var export = Assert.IsType<ExportDialogViewModel>(config.ConfigExport);
+        Assert.Equal(subscription, export.SubscriptionUrl);
+        export.ModeIndex = 2;
+        Assert.Equal(subscription, export.Payload);
+
+        Assert.True(config.TryNavigateBack());
+        config.SelectConfigSectionCommand.Execute("export");
+
+        Assert.True(export.IsQrLink);
+        Assert.Equal(Link, export.Payload);
+    }
+
+    [Fact]
     public void OnlyTheSupportedEngineCanConnect()
     {
         var row = new ConfigItemViewModel { IsXray = true };
@@ -138,6 +190,12 @@ public sealed class XrayPresentationTests
 
         public IpcAck AddSubscriptionReply { get; init; } = new(true, string.Empty);
 
+        public string ConfigText { get; set; } = string.Empty;
+
+        public string SubscriptionUrl { get; init; } = string.Empty;
+
+        public int SubscriptionReads { get; private set; }
+
         public event Action? Connected
         {
             add { }
@@ -166,7 +224,15 @@ public sealed class XrayPresentationTests
                 return Task.FromResult(AddSubscriptionReply);
             }
 
-            var reply = new IpcAck(true, string.Empty);
+            if (command.Op == IpcContract.OpConfigSubscription)
+            {
+                SubscriptionReads++;
+                var subscription = new IpcAck(true, SubscriptionUrl);
+                return Task.FromResult(subscription);
+            }
+
+            var text = command.Op == IpcContract.OpGetConfig ? ConfigText : string.Empty;
+            var reply = new IpcAck(true, text);
             return Task.FromResult(reply);
         }
 

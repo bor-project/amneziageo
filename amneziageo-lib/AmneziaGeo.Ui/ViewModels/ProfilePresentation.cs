@@ -1,6 +1,7 @@
 using System.Web;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Localization;
+using Avalonia.Media;
 
 namespace AmneziaGeo.Ui.ViewModels;
 
@@ -10,6 +11,10 @@ internal abstract class ProfilePresentation
     private static readonly ProfilePresentation Xray = new XrayProfile(false);
     private static readonly ProfilePresentation XrayAvailable = new XrayProfile(true);
 
+    public static IBrush XrayConnectedBrush => Xray.ConnectedBrush;
+
+    public abstract IBrush ConnectedBrush { get; }
+    public abstract IBrush ConnectedStatusBrush { get; }
     public abstract bool SupportsTransportProxy { get; }
     public abstract bool CanConnect { get; }
     public string? ConnectRestriction => CanConnect ? null : Loc.Instance.Get("Config_XrayUnavailable");
@@ -28,6 +33,8 @@ internal abstract class ProfilePresentation
 
     private sealed class WireGuardProfile : ProfilePresentation
     {
+        public override IBrush ConnectedBrush { get; } = new SolidColorBrush(Color.FromRgb(0x2A, 0x6F, 0xDB));
+        public override IBrush ConnectedStatusBrush { get; } = new SolidColorBrush(Color.FromRgb(0x1A, 0x50, 0xB0));
         public override bool SupportsTransportProxy => true;
         public override bool CanConnect => true;
         public override bool CanExportConf => true;
@@ -36,6 +43,11 @@ internal abstract class ProfilePresentation
 
     private sealed class XrayProfile : ProfilePresentation
     {
+        private static readonly IBrush XrayConnected = new SolidColorBrush(Color.FromRgb(0x08, 0x7E, 0x63));
+        private static readonly IBrush XrayStatus = new SolidColorBrush(Color.FromRgb(0x15, 0x96, 0x5D));
+
+        public override IBrush ConnectedBrush => XrayConnected;
+        public override IBrush ConnectedStatusBrush => XrayStatus;
         public override bool SupportsTransportProxy => false;
         /// <summary>
         /// ctor

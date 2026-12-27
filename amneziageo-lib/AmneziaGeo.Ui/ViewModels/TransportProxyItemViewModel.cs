@@ -1,7 +1,9 @@
 using CommunityToolkit.Mvvm.Input;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Localization;
+using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.Controls;
 
@@ -19,6 +21,29 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
     private bool _isSelected;
     private bool _updatingSelection;
     private bool _selectable;
+    private int _prioritySlot;
+    private string? _usageConfig;
+
+    public bool HasPriority => _prioritySlot >= TunnelRoles.Lead;
+    public bool IsPrimary => _prioritySlot == TunnelRoles.Lead;
+    public string PriorityText => FleetConfigItemViewModel.Word(_prioritySlot);
+    public bool IsInUse => _configs.Any(IsRunningHere);
+    public string UsageStatus => Loc.Instance.Get(IsInUse ? "Proxies_ActuallyUsed" : "Proxies_NotUsed");
+
+    public void ApplyPriority(int slot)
+    {
+        if (SetProperty(ref _prioritySlot, slot, nameof(PriorityText)))
+        {
+            OnPropertyChanged(nameof(HasPriority));
+            OnPropertyChanged(nameof(IsPrimary));
+        }
+    }
+
+    private bool IsRunningHere(ConfigEntry config) =>
+        (_usageConfig is null || config.Name == _usageConfig) && config.Status == ConnectionStatus.Connected
+        && config.RunningTransport is { } actual
+        && TransportProxyPresentation.FindRunning(_catalog, actual.Reference)?.Reference == Reference;
+
     public Action<TransportProxyItemViewModel, bool>? SelectionChanged { get; set; }
     public bool IsSelected
     {
@@ -56,10 +81,14 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
     public string UsedBy => Names(true) is { Length: > 0 } names ? Loc.Instance.Get("Proxies_UsedBy", names) : string.Empty;
     public bool HasChosen => ChosenBy.Length > 0;
     public bool HasUsed => UsedBy.Length > 0;
-    public void ApplyUsage(IReadOnlyList<ConfigEntry> configs, IReadOnlyList<TransportProxySummary>? catalog = null)
+    public void ApplyUsage(
+        IReadOnlyList<ConfigEntry> configs,
+        IReadOnlyList<TransportProxySummary>? catalog = null,
+        string? usageConfig = null)
     {
         _configs = configs;
         _catalog = catalog ?? [Summary];
+        _usageConfig = usageConfig;
         Refresh();
     }
 
@@ -111,6 +140,9 @@ internal sealed class TransportProxyItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(UsedBy));
         OnPropertyChanged(nameof(HasChosen));
         OnPropertyChanged(nameof(HasUsed));
+        OnPropertyChanged(nameof(PriorityText));
+        OnPropertyChanged(nameof(IsInUse));
+        OnPropertyChanged(nameof(UsageStatus));
     }
 }
 

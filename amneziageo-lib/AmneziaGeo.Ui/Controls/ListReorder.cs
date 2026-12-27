@@ -23,8 +23,7 @@ internal sealed class ListReorder<TRow>
     private readonly Control _item;
     private readonly Button _face;
     private readonly Button _entry;
-    private readonly Control _normalActions;
-    private readonly Control _footerDetails;
+    private readonly CardFooter _footer;
     private readonly Control _frame;
     private readonly ReorderBar _bar;
     private readonly Func<string> _title;
@@ -46,15 +45,21 @@ internal sealed class ListReorder<TRow>
     /// <summary>
     /// ctor
     /// </summary>
-    public ListReorder(Control item, Button face, Button entry, Control normalActions, Control footerDetails,
-        Control frame, ReorderBar bar,
-        Func<string> title, Func<ActionSheetViewModel?> sheet, params Control[] actions)
+    public ListReorder(
+        Control item,
+        Button face,
+        Button entry,
+        CardFooter footer,
+        Control frame,
+        ReorderBar bar,
+        Func<string> title,
+        Func<ActionSheetViewModel?> sheet,
+        params Control[] actions)
     {
         _item = item;
         _face = face;
         _entry = entry;
-        _normalActions = normalActions;
-        _footerDetails = footerDetails;
+        _footer = footer;
         _frame = frame;
         _bar = bar;
         _title = title;
@@ -136,10 +141,7 @@ internal sealed class ListReorder<TRow>
     public void Refresh()
     {
         var ordering = Ordering;
-        _normalActions.IsVisible = !ordering;
-        _footerDetails.Opacity = ordering ? 0 : 1;
-        _footerDetails.IsEnabled = !ordering;
-        _footerDetails.IsHitTestVisible = !ordering;
+        _footer.SetReordering(ordering);
         _frame.IsVisible = ordering;
         _face.Focusable = ordering || _faceFocusable;
         foreach (var action in _actions)
@@ -148,11 +150,6 @@ internal sealed class ListReorder<TRow>
         }
 
         var columns = Columns;
-        if (_bar.GetVisualParent() is Panel actionArea)
-        {
-            actionArea.MinWidth = ReorderBar.WidthFor(columns);
-        }
-
         _bar.Update(ordering, columns, delta => ordering && Session.CanMove(delta, columns));
     }
 

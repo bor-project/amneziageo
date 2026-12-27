@@ -126,7 +126,8 @@ internal sealed partial class ConfigRunner
     {
         var requireGuard = _handoff is not null;
         var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, requireGuard, logger, ct).ConfigureAwait(false);
-        if (peer is null || !Matches(peer, _dialNode) || requireGuard && !peer.Guarded ||
+        var duties = roster.For(name);
+        if (peer is null || !Matches(peer, _dialNode) || requireGuard && !ProtectionReady(peer, duties.CarriesDefault) ||
             process.HasExited || service.Read()?.RunningPid != pid)
         {
             return false;
@@ -135,6 +136,9 @@ internal sealed partial class ConfigRunner
         _linkedPeer = _dialNode is null ? null : peer;
         return true;
     }
+
+    internal static bool ProtectionReady(RuntimeSnapshotPipe.VpnPeer peer, bool carriesDefault) =>
+        peer.Guarded || !carriesDefault && peer.RoutesReady;
 
     internal static bool Matches(RuntimeSnapshotPipe.VpnPeer peer, LinkedVpnNode? node) =>
         node is null ? peer.Id == string.Empty

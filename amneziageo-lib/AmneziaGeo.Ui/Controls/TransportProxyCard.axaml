@@ -38,25 +38,25 @@
           </Grid>
         </StackPanel>
         <Border Grid.Row="1" Classes="cardfoot">
-          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-            <controls:TagStrip x:Name="DetailsPart" Spacing="6" RowSpacing="6" VerticalAlignment="Center" ClipToBounds="True">
-              <Border Classes="cardchip cardtag" ToolTip.Tip="{Binding Source}">
-                <TextBlock Text="{Binding Source}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-              </Border>
-              <Border Classes="cardchip cardtag">
-                <Grid ColumnDefinitions="Auto,*">
-                  <Image Source="avares://AmneziaGeo.Ui/Assets/amneziageo.png" Width="13" Height="13" Margin="0,0,4,0"
-                         VerticalAlignment="Center" IsVisible="{Binding IsHttpGet}" />
-                  <TextBlock Grid.Column="1" Text="{Binding Transport}" FontSize="11.5" FontWeight="SemiBold"
-                             TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                </Grid>
-              </Border>
-              <Border Classes="cardchip cardtag" IsVisible="{Binding Cdn}">
-                <TextBlock Text="CDN" FontSize="11.5" FontWeight="SemiBold" />
-              </Border>
-            </controls:TagStrip>
-            <Panel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
+          <Panel>
+            <controls:CardFooter x:Name="FooterPart">
+              <controls:TagStrip Spacing="6" RowSpacing="6" VerticalAlignment="Center" ClipToBounds="True">
+                <Border Classes="cardchip cardtag" ToolTip.Tip="{Binding Source}">
+                  <TextBlock Text="{Binding Source}" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                </Border>
+                <Border Classes="cardchip cardtag">
+                  <Grid ColumnDefinitions="Auto,*">
+                    <Image Source="avares://AmneziaGeo.Ui/Assets/amneziageo.png" Width="13" Height="13" Margin="0,0,4,0"
+                           VerticalAlignment="Center" IsVisible="{Binding IsHttpGet}" />
+                    <TextBlock Grid.Column="1" Text="{Binding Transport}" FontSize="11.5" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+                <Border Classes="cardchip cardtag" IsVisible="{Binding Cdn}">
+                  <TextBlock Text="CDN" FontSize="11.5" FontWeight="SemiBold" />
+                </Border>
+              </controls:TagStrip>
+              <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
                 <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"
                         ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
                   <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
@@ -67,9 +67,9 @@
                   <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
                 </Button>
               </Grid>
-              <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" IsVisible="False" />
-            </Panel>
-          </Grid>
+            </controls:CardFooter>
+            <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" VerticalAlignment="Center" IsVisible="False" />
+          </Panel>
         </Border>
       </Grid>
       <Border x:Name="MoveFramePart" BorderThickness="2" CornerRadius="12" IsHitTestVisible="False"

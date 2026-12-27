@@ -79,6 +79,7 @@ internal sealed partial class ConfigRunner(
 
     // Whether the tunnel is taken down by the user alone, and whether it stands held while it carries nothing.
     private readonly LeakHold _hold = new();
+    private readonly ProxyRecovery _proxyRecovery = new();
 
     // Launches that failed in a row. A busy machine misses the window once or twice; one that keeps missing it
     // has something wrong with the tunnel process itself, and the user hears that instead of dialling forever.
@@ -276,6 +277,7 @@ internal sealed partial class ConfigRunner(
         broker.RefreshConnectedOffer(config, ct);
         _linkedPeer = null;
         _failedNode = null;
+        _proxyRecovery.Connected(null);
         var dialled = await ConnectWithRetryAsync(config, ct).ConfigureAwait(false);
         if (!dialled.Ok)
         {
@@ -342,18 +344,21 @@ internal sealed partial class ConfigRunner(
                     await ShowHeldAsync();
                 }
 
-                var gone = repair != RecoveryStep.Restart && await FrontGoneAsync(config, ct).ConfigureAwait(false);
-                var switchNode = (repair == RecoveryStep.Restart || gone || _recovery.Stuck)
+                var switchProxy = await HasReserveProxyAsync(config, ct).ConfigureAwait(false);
+                var gone = !switchProxy && repair != RecoveryStep.Restart && await FrontGoneAsync(config, ct).ConfigureAwait(false);
+                var switchNode = !switchProxy && (repair == RecoveryStep.Restart || gone || _recovery.Stuck)
                     && await HasAlternativeAsync(config, ct).ConfigureAwait(false);
-                if (repair != RecoveryStep.Restart && !gone && !switchNode)
+                if (repair != RecoveryStep.Restart && !gone && !switchNode && !switchProxy)
                 {
                     await RepairAsync(config, repair, ct).ConfigureAwait(false);
                     continue;
                 }
 
-                if (switchNode && _hold.Active)
+                if ((switchNode || switchProxy) && _hold.Active)
                 {
-                    _handoff = WindowsFirewall.HoldAcrossDial(guardLogger);
+                    _handoff = switchProxy
+                        ? await HoldProxySwitchAsync(config, ct).ConfigureAwait(false)
+                        : WindowsFirewall.HoldAcrossDial(guardLogger);
                     if (_handoff is null && !_serviceLost)
                     {
                         await RepairAsync(config, repair, ct).ConfigureAwait(false);
@@ -361,11 +366,16 @@ internal sealed partial class ConfigRunner(
                     }
                 }
 
-                _failedNode = _linkedPeer?.Id ?? LinkedVpn.Original;
+                _failedNode = switchProxy ? null : _linkedPeer?.Id ?? LinkedVpn.Original;
+                _proxyRecovery.Redial(switchProxy);
                 StopLossProbe();
                 _linkedPeer = null;
 
-                if (gone)
+                if (switchProxy)
+                {
+                    logger.LogInformation("{Config}: the transport stopped carrying traffic, trying the remaining proxies", config);
+                }
+                else if (gone)
                 {
                     logger.LogWarning("{Config}: {Reason}, and its server offers no websocket front any more; reconnecting now, without the websocket",
                         config, _recovery.Reason);
@@ -965,7 +975,8 @@ internal sealed partial class ConfigRunner(
     {
         var key = TunnelPaths.ProxyAttemptKey(member);
         var catalog = TransportProxyCatalog.For(store);
-        var outcome = await ProxyFailover.RunAsync(candidates, async (reference, token) =>
+        var ordered = _proxyRecovery.Order(candidates);
+        var outcome = await ProxyFailover.RunAsync(ordered, async (reference, token) =>
         {
             var cacheStore = store;
             var generation = ServerOfferStore.CacheGeneration(cacheStore, member);
@@ -978,6 +989,11 @@ internal sealed partial class ConfigRunner(
             {
                 var result = await TryAddressesAsync(member, new NetworkTarget(host, addresses, true), cacheStore, generation, token, rotate: true).ConfigureAwait(false);
                 raised = result.Ok;
+                if (raised)
+                {
+                    _proxyRecovery.Connected(reference);
+                }
+
                 return raised ? DialOutcome.Raised : DialOutcome.Failed(result.Reason, result.Detail);
             }
             finally

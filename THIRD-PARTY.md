@@ -6,7 +6,7 @@ AmneziaGeo is distributed under GPL-3.0 or later. It is built from the component
 
 - amneziawg-go (Amnezia VPN, WireGuard LLC): MIT.
 - amneziawg-windows (Amnezia VPN, WireGuard LLC): MIT.
-- Xray-core (XTLS, Windows builds): Mozilla Public License 2.0.
+- Xray-core (XTLS): Mozilla Public License 2.0.
 - Wintun 0.14.1 (WireGuard LLC): the Wintun prebuilt binaries license.
 - sing-tun and sing (nekohasekai, SagerNet): GPL-3.0 or later.
 - gVisor (Google): Apache-2.0.

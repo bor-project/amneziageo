@@ -28,7 +28,8 @@
   <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}" IsEnabled="{Binding RolesFree}"
           HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnPickSlot">
     <StackPanel Orientation="Horizontal" Spacing="4">
-      <Ellipse Classes="usagelamp on" IsVisible="{Binding IsCarrier}" VerticalAlignment="Center"
+      <Ellipse Classes="usagelamp" IsVisible="{Binding IsCarrier}" VerticalAlignment="Center"
+               Fill="{Binding Profile.ConnectedBrush}" Stroke="{Binding Profile.ConnectedBrush}"
                ToolTip.Tip="{l:Tr Main_ActiveVpn}" AutomationProperties.Name="{l:Tr Main_ActiveVpn}" />
       <TextBlock Text="{Binding SlotText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
       <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />

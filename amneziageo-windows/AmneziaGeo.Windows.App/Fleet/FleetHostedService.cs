@@ -103,25 +103,7 @@ internal sealed class FleetHostedService(
                     return false;
                 }
 
-                var config = await store.GetActiveTunnelGeoAsync(name, ct).ConfigureAwait(false);
-                if (config is null || config.Domains.Count == 0)
-                {
-                    continue;
-                }
-
-                var owner = FleetLentOwner.From(config);
-                var known = await RuntimeSnapshotPipe.ReadKnownNamesAsync(name, logger, ct).ConfigureAwait(false);
-                if (known is not null)
-                {
-                    CollectDestinations(addresses, owner.Rules, known.Answers);
-                }
-
-                var id = await store.GetActiveRoutingListIdAsync(name, ct).ConfigureAwait(false);
-                if (id is not null)
-                {
-                    var saved = await store.ListRoutingAnswersAsync(name, id.Value, ct).ConfigureAwait(false);
-                    CollectDestinations(addresses, owner.Rules, saved);
-                }
+                await FleetHandoff.CollectKnownAsync(store, name, addresses, logger, ct).ConfigureAwait(false);
             }
 
             if (addresses.Count > _held.Count)

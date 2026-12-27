@@ -113,16 +113,16 @@
         <StackPanel Grid.Row="1" Spacing="5" Margin="12,0,12,10">
         </StackPanel>
         <Border Grid.Row="2" Classes="cardfoot">
-          <Grid ColumnDefinitions="*,Auto">
-            <Grid x:Name="DetailsPart" ColumnDefinitions="Auto,*">
-              <!-- Место режима: у машины с одним туннелем пусто и места не занимает. -->
-              <ContentControl x:Name="ExtrasPart" Grid.Column="0" Margin="0,0,8,0" VerticalAlignment="Center"
-                              Content="{Binding $parent[controls:CatalogCard].Extras}"
-                              IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
-              <controls:CardTags x:Name="TagsPart" Grid.Column="1" Margin="0,0,8,0" Tags="{Binding Tags}" VerticalAlignment="Center" />
-            </Grid>
-            <Panel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Grid x:Name="ActionsPart" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
+          <Panel>
+            <controls:CardFooter x:Name="FooterPart">
+              <WrapPanel LineSpacing="4" VerticalAlignment="Center">
+                <!-- Место режима: у машины с одним туннелем пусто и места не занимает. -->
+                <ContentControl x:Name="ExtrasPart" Margin="0,0,8,0" VerticalAlignment="Center"
+                                Content="{Binding $parent[controls:CatalogCard].Extras}"
+                                IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                <controls:CardTags x:Name="TagsPart" Tags="{Binding Tags}" VerticalAlignment="Center" />
+              </WrapPanel>
+              <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
                 <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"
                         ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
                   <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
@@ -133,9 +133,9 @@
                   <PathIcon Data="{DynamicResource AgGearGeometry}" Width="15" Height="15" />
                 </Button>
               </Grid>
-              <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" IsVisible="False" />
-            </Panel>
-          </Grid>
+            </controls:CardFooter>
+            <controls:ReorderBar x:Name="ReorderPart" HorizontalAlignment="Right" VerticalAlignment="Center" IsVisible="False" />
+          </Panel>
         </Border>
       </Grid>
 

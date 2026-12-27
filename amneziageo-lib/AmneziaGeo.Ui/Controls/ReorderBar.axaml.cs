@@ -34,12 +34,6 @@ internal sealed partial class ReorderBar : UserControl
 
     public event Action? Canceled;
 
-    public static double WidthFor(int columns)
-    {
-        var count = columns > 1 ? 6 : 4;
-        return count * ButtonWidth + (count - 1) * ButtonSpacing;
-    }
-
     public void Update(bool active, int columns, Func<int, bool> canMove)
     {
         IsVisible = active;

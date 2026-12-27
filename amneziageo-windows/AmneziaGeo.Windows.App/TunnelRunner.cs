@@ -965,7 +965,13 @@ internal sealed partial class TunnelRunner(
         async Task<string> ReportVpnPeerAsync(bool requireGuard, CancellationToken ct)
         {
             var ready = !requireGuard || await guardSettled.Task.WaitAsync(ct).ConfigureAwait(false);
-            var report = runningPeer with { Guarded = ready && killSwitch && firewall.Enabled };
+            var armed = ready && firewall.Enabled;
+            var report = runningPeer with
+            {
+                Guarded = armed && killSwitch,
+                Split = geoSplit || !killSwitch,
+                RoutesReady = requireGuard && armed,
+            };
             return System.Text.Json.JsonSerializer.Serialize(report);
         }
 

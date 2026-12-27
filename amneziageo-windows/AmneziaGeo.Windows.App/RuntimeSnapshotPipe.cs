@@ -24,7 +24,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
     internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
-        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded);
+        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded, bool Split = false, bool RoutesReady = false);
 
     private const int ConnectTimeoutMs = 1500;
     // More than one instance, so a caller never meets the gap between one connection closing and the next opening.

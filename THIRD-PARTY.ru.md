@@ -6,7 +6,7 @@ AmneziaGeo распространяется по лицензии GPL-3.0 или
 
 - amneziawg-go (Amnezia VPN, WireGuard LLC): MIT.
 - amneziawg-windows (Amnezia VPN, WireGuard LLC): MIT.
-- Xray-core (XTLS, сборки Windows): Mozilla Public License 2.0.
+- Xray-core (XTLS): Mozilla Public License 2.0.
 - Wintun 0.14.1 (WireGuard LLC): лицензия готовых сборок Wintun.
 - sing-tun и sing (nekohasekai, SagerNet): GPL-3.0 или более поздняя.
 - gVisor (Google): Apache-2.0.

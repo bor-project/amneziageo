@@ -29,6 +29,7 @@ internal sealed partial class ConfigView : UserControl
     public ConfigView()
     {
         InitializeComponent();
+        CatalogueScroll.Preserve(CatalogueHeader, () => IsEffectivelyVisible ? this.FindAncestorOfType<ScrollViewer>() : null);
         SizeChanged += (_, e) => PushPaneWidth(e.NewSize.Width);
         DataContextChanged += (_, _) => PushPaneWidth(Bounds.Width);
     }

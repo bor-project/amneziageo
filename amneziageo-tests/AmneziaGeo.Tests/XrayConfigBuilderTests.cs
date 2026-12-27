@@ -80,6 +80,74 @@ public sealed class XrayConfigBuilderTests
     }
 
     [Fact]
+    public void BlockedTrafficCombinesNetworkPortAndTargetBeforeDirectRoutes()
+    {
+        var input = new XrayTunInput("ageo-test", "Test", 1500, ["198.19.0.1/32"]);
+        var main = new JsonObject { ["protocol"] = "freedom", ["tag"] = "up" };
+        var options = XrayTunOptions.Default;
+        var json = XrayConfigBuilder.Build(input, main, options);
+        var direct = new XrayRoutingBucket(["192.0.2.0/24"], [], ["dir=/opt/browser"]);
+        var empty = new XrayRoutingBucket([], []);
+        var filters = TrafficFilter.ReadBlocked(
+        [
+            new(GeoRuleKind.App, "flow=tcp;443-445;cidr:192.0.2.0/24", RouteRole.Block),
+            new(GeoRuleKind.App, "flow=udp;53;app:pkg=org.example.browser", RouteRole.Block),
+            new(GeoRuleKind.App, "flow=udp;53;any", RouteRole.Proxy),
+        ]);
+        var routing = new XrayRoutingInput(empty, direct, empty, true, false)
+        {
+            BlockedTraffic = filters,
+        };
+
+        var result = XrayRoutingBuilder.Build(json, routing);
+        var config = JsonNode.Parse(result);
+        var rules = config!["routing"]!["rules"]!.AsArray();
+
+        Assert.Equal(4, rules.Count);
+        Assert.Equal("ageo-block", (string?)rules[0]!["outboundTag"]);
+        Assert.Equal("tcp", (string?)rules[0]!["network"]);
+        Assert.Equal("443-445", (string?)rules[0]!["port"]);
+        Assert.Equal("192.0.2.0/24", (string?)rules[0]!["ip"]![0]);
+        Assert.Equal("ageo-block", (string?)rules[1]!["outboundTag"]);
+        Assert.Equal("udp", (string?)rules[1]!["network"]);
+        Assert.Equal("53", (string?)rules[1]!["port"]);
+        Assert.Equal("org.example.browser", (string?)rules[1]!["process"]![0]);
+        Assert.Equal("ageo-direct", (string?)rules[2]!["outboundTag"]);
+        Assert.Equal("/opt/browser/", (string?)rules[3]!["process"]![0]);
+    }
+
+    [Fact]
+    public void TunDnsIsScopedToItsAddressAndPrecedesAgentRules()
+    {
+        var input = new XrayTunInput("ageo-test", "Test", 1500, ["198.19.0.1/30"]);
+        var main = new JsonObject { ["protocol"] = "freedom", ["tag"] = "up" };
+        var options = XrayTunOptions.Default;
+        var dns = new XrayDnsInput(53, "1.1.1.1", TunAddress: "198.19.0.2");
+        var builder = XrayConfigBuilder.Build(input, main, options, dns);
+
+        var allow = new XrayRoutingBucket([], [], ["vpn-app"]);
+        var direct = new XrayRoutingBucket(["192.0.2.0/24"], []);
+        var block = new XrayRoutingBucket([], [new GeoDomain(GeoDomainKind.Domain, "example.org")]);
+        var profile = new XrayRoutingInput(allow, direct, block, false, false);
+        var config = XrayRoutingBuilder.Build(builder, profile);
+        var parsed = JsonNode.Parse(config);
+        Assert.NotNull(parsed);
+        Assert.Single(parsed["inbounds"]!.AsArray());
+        var rules = parsed["routing"]!["rules"]!.AsArray();
+
+        Assert.Equal("tun", (string?)rules[0]!["inboundTag"]![0]);
+        Assert.Equal("198.19.0.2", (string?)rules[0]!["ip"]![0]);
+        Assert.Equal("53", (string?)rules[0]!["port"]);
+        Assert.Equal("ageo-dns-out", (string?)rules[0]!["outboundTag"]);
+        Assert.Equal("domain:example.org", (string?)rules[1]!["domain"]![0]);
+        Assert.Equal("ageo-block", (string?)rules[1]!["outboundTag"]);
+        Assert.Equal("192.0.2.0/24", (string?)rules[2]!["ip"]![0]);
+        Assert.Equal("vpn-app", (string?)rules[3]!["process"]![0]);
+        Assert.Equal("up", (string?)rules[3]!["outboundTag"]);
+        Assert.Equal("ageo-direct", (string?)rules[4]!["outboundTag"]);
+    }
+
+    [Fact]
     public void TunOptionsRoundTripAndRequireTheSelectedDnsSource()
     {
         var settings = new XrayTunOptions(

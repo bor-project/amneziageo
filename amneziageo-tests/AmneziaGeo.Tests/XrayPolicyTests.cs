@@ -70,6 +70,50 @@ public sealed class XrayPolicyTests
     }
 
     [Fact]
+    public async Task ProfileCommandsReadConfigurationOutsideSettingsStore()
+    {
+        var folder = Directory.CreateTempSubdirectory("xray-external-");
+        var path = Path.Combine(folder.FullName, "state.db");
+        var store = new SqliteStateStore(path);
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            await store.InitializeAsync(ct).ConfigureAwait(false);
+            var choices = new[] { "a", "1320", "off", "true", "true", "", "own", "1.1.1.1" };
+            var result = await ProfileChoiceCommands.SetAsync(store, choices, ReadTextAsync, ct).ConfigureAwait(false);
+            Assert.True(result.Ok);
+            var options = new XrayTunOptions(FakeDns: XrayFakeDnsMode.Client, Sniffing: XraySniffingMode.On);
+            var settings = options.Write();
+            var tun = new[] { "a", settings };
+            var saved = await ProfileChoiceCommands.SetXrayTunAsync(store, tun, ReadTextAsync, ct).ConfigureAwait(false);
+            Assert.True(saved.Ok);
+            var transport = await store.GetConfigTransportAsync("a", ct).ConfigureAwait(false);
+            var dns = await store.GetConfigDnsAsync("a", ct).ConfigureAwait(false);
+            Assert.Equal(1320, transport!.Mtu);
+            Assert.Equal(Ipv6Mode.Off, transport.Ipv6Mode);
+            Assert.Equal(options, transport.XrayTun);
+            Assert.Equal("1.1.1.1", dns!.VpnServers);
+            var text = await store.GetConfigTextAsync("a", ct).ConfigureAwait(false);
+            Assert.Null(text);
+            var missing = new[] { "b", settings };
+            var refused = await ProfileChoiceCommands.SetXrayTunAsync(store, missing, ReadTextAsync, ct).ConfigureAwait(false);
+            Assert.False(refused.Ok);
+        }
+        finally
+        {
+            store.ClearPool();
+            folder.Delete(true);
+        }
+
+        static Task<string?> ReadTextAsync(string name, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var text = name == "a" ? Link : null;
+            return Task.FromResult(text);
+        }
+    }
+
+    [Fact]
     public void OpenProfileTracksServerChangesWithoutSavingThem()
     {
         var connection = new NullAgentConnection();

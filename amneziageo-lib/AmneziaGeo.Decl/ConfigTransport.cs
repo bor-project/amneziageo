@@ -26,6 +26,38 @@ public sealed record ConfigTransport(
     public XrayTunOptions? XrayTun { get; init; }
 
     /// <summary>
+    /// Обновляет параметры транспорта из команды set-websocket.
+    /// </summary>
+    public ConfigTransport WithTransportSettings(
+        bool useWebSocket,
+        int mtu,
+        bool useIpv6,
+        Ipv6Mode ipv6Mode,
+        MtuMode mtuMode,
+        bool useRouter,
+        bool allowInbound,
+        bool inboundNetwork,
+        bool useRouting,
+        string host,
+        int port)
+    {
+        return this with
+        {
+            UseWebSocket = useWebSocket,
+            Mtu = mtu,
+            UseIpv6 = useIpv6,
+            Ipv6Mode = ipv6Mode,
+            MtuMode = mtuMode,
+            UseRouter = useRouter,
+            AllowInbound = allowInbound,
+            InboundNetwork = inboundNetwork,
+            UseRouting = useRouting,
+            WebSocketHost = host,
+            WebSocketPort = port,
+        };
+    }
+
+    /// <summary>
     /// Returns the port a text names: zero for an empty text, minus one for a text that is not a port.
     /// </summary>
     public static int PortOf(string? text)

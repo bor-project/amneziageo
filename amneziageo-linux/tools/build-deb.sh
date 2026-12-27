@@ -143,6 +143,7 @@ stage_core() {
   done
 
   build_engine "$arch" "$libdir/amneziawg-go"
+  bash "$HERE/get-xray.sh" "$arch" "$libdir"
   bash "$HERE/stage-msquic.sh" "$arch" "$libdir"
   omit_release_dump_tool "$libdir"
   ln -sf ../lib/amneziageo/amneziageo "$tree/usr/bin/amneziageo"
@@ -196,7 +197,7 @@ normalize() {
   find "$tree" -type f -exec chmod 0644 {} +
 
   for executable in usr/lib/amneziageo/AmneziaGeo.Linux.App usr/lib/amneziageo/amneziageo \
-                    usr/lib/amneziageo/amneziawg-go usr/lib/amneziageo/createdump \
+                    usr/lib/amneziageo/amneziawg-go usr/lib/amneziageo/xray usr/lib/amneziageo/createdump \
                     usr/lib/amneziageo-gui/AmneziaGeo.Linux.Ui usr/lib/amneziageo-gui/createdump; do
     if [ -f "$tree/$executable" ]; then
       chmod 0755 "$tree/$executable"

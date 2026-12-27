@@ -23,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 $toolsDir  = $PSScriptRoot
 $android   = Split-Path $toolsDir -Parent
 $module    = Join-Path $android 'libamneziawg-go'
+$xrayModule = Join-Path $android 'libxray'
 $submodule = Join-Path $android 'amneziawg-go'
 $outRoot   = Join-Path $android 'AmneziaGeo.Android.Engine\native'
 
@@ -107,6 +108,10 @@ try {
     Write-Host ''
     Write-Host "== toolchain: $(& $goExe version) =="
     Write-Host "   NDK $ndk (API $ApiLevel)"
+    $repository = Split-Path $android -Parent
+    $assets = Join-Path $outRoot 'xray'
+    $getXray = Join-Path $repository 'amneziageo-windows\tools\get-xray.ps1'
+    & $getXray -Arch x64 -Destination $assets
 
     Push-Location $module
     try {
@@ -127,6 +132,15 @@ try {
             Write-Host "== building $a\libamneziawg-go.so =="
             & $goExe build -buildmode c-shared -buildvcs=false -ldflags "-w -s -X runtime.godebugDefault=$godebug" -trimpath -o $out
             if ($LASTEXITCODE -ne 0) { throw "go build failed for $a ($LASTEXITCODE)" }
+            Push-Location $xrayModule
+            try {
+                $xray = Join-Path $outDir 'libamneziageo-xray.so'
+                Write-Host "== building $a/libamneziageo-xray.so =="
+                & $goExe build -buildmode c-shared -buildvcs=false -ldflags '-w -s -checklinkname=0' -trimpath -o $xray
+                if ($LASTEXITCODE -ne 0) { throw "Xray build failed for $a ($LASTEXITCODE)" }
+                Remove-Item -LiteralPath (Join-Path $outDir 'libamneziageo-xray.h')
+            } finally { Pop-Location }
+
             Set-Content -Encoding ascii -LiteralPath (Join-Path $outDir 'native-source.sha256') -Value $fingerprint
 
             $header = Join-Path $outDir 'libamneziawg-go.h'

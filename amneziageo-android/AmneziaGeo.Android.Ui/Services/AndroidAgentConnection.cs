@@ -512,7 +512,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                     return Fail();
                 }
 
-                if (command.Op == IpcContract.OpImportConfig && XrayLinkCodec.IsImportBlocked(args[1]))
+                if (!AndroidXrayEngine.Available && XrayLinkCodec.IsImportBlocked(args[1]))
                 {
                     return ProfileImport.XrayImportRefusal();
                 }
@@ -685,12 +685,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             case IpcContract.OpSetWebSocket:
                 return await SetWebSocketAsync(args);
 
+            case IpcContract.OpSetXrayTun:
             case IpcContract.OpSetProfileChoices:
-                await EnsureInitAsync().ConfigureAwait(false);
-                var choicesAck = await ProfileChoiceCommands.SetAsync(_store, args).ConfigureAwait(false);
-                await RefreshTransportsAsync().ConfigureAwait(false);
-                PushSnapshot();
-                return choicesAck;
+                return await SaveProfileOptionsAsync(command.Op, args).ConfigureAwait(false);
 
             case IpcContract.OpSetServicesPort:
                 await EnsureInitAsync().ConfigureAwait(false);
@@ -911,6 +908,12 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return new IpcAck(false, $"configuration '{configName}' not found");
         }
 
+        var isXray = XrayClientProfile.IsConfig(configText);
+        if (isXray && !AndroidXrayEngine.Available)
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
         var granted = await EnsureVpnPermissionAsync().WaitAsync(ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (!granted)
@@ -953,9 +956,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         ct.ThrowIfCancellationRequested();
         await RefreshOffersAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        var candidates = await ProxyCandidatesAsync(configName, ct).ConfigureAwait(false);
-        var selectedProxy = candidates is null ? await SelectedProxyAsync(configName).ConfigureAwait(false)
-            : (Proxy: candidates.FirstOrDefault(), Fault: candidates.Count == 0 ? "proxy-missing" : "");
+        var candidates = isXray ? null : await ProxyCandidatesAsync(configName, ct).ConfigureAwait(false);
+        var selectedProxy = isXray ? (Proxy: (ResolvedTransportProxy?)null, Fault: "") :
+            candidates is null ? await SelectedProxyAsync(configName).ConfigureAwait(false)
+                : (Proxy: candidates.FirstOrDefault(), Fault: candidates.Count == 0 ? "proxy-missing" : "");
         ct.ThrowIfCancellationRequested();
         if (selectedProxy.Fault.Length > 0)
         {
@@ -984,7 +988,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         ct.ThrowIfCancellationRequested();
         await RefreshGeoSourcesAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (standing is not null && candidates is null
+        if (!isXray && standing is not null && candidates is null
             && SwitchGuard.Keeps(await AskedAsync(configName, configText, selectedProxy.Proxy, ct).ConfigureAwait(false)))
         {
             return Kept(configName, standing, restart);
@@ -994,7 +998,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         // Правила разворачиваются в пуле: агент живёт в процессе UI, и план большого списка держит поток.
         var planStarted = System.Environment.TickCount64;
-        var session = await Task.Run(() => RaiseSessionPlanAsync(useRouter), ct).ConfigureAwait(false);
+        var session = await Task.Run(() => RaiseSessionPlanAsync(useRouter, isXray), ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
         _log.Info("agent", $"connect requested: config '{configName}', app rules {AppRulesLine(session.Mode, session.Packages.Length, AttributedNow())}"
@@ -1002,7 +1006,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var words = await NoticeWordsAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         _downNotice = DownKey(configName, words);
-        var linked = selectedProxy.Proxy is null && candidates is null
+        var linked = !isXray && selectedProxy.Proxy is null && candidates is null
             ? await LinkedVpn.ExportAsync(_store, configName, configText, ct).ConfigureAwait(false)
             : null;
         var front = selectedProxy.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy.Proxy) : (WsEndpoint?)null;
@@ -1190,17 +1194,20 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             intent.PutExtra(GeoVpnService.ExtraWsOffered, carried.Offered);
         }
 
+        var isXray = XrayClientProfile.IsConfig(config);
+        var xraySettings = isXray ? XrayTunSettings.Resolve(transport) : null;
         var requested = new VpnRequest(config ?? string.Empty, name ?? "AmneziaGeo",
             appMode is not null && appPkgs is { Length: > 0 } ? appMode : null,
             appMode is not null && appPkgs is { Length: > 0 } ? appPkgs : null,
-            transport?.Mtu ?? 0, Ipv6Plan.Enabled(transport, config ?? string.Empty), front?.Address(), front?.Port ?? 0,
+            xraySettings?.Mtu ?? transport?.Mtu ?? 0,
+            xraySettings?.Ipv6 ?? Ipv6Plan.Enabled(transport, config ?? string.Empty), front?.Address(), front?.Port ?? 0,
             engineLog, transport is null ? 0 : (int)transport.MtuMode, directTcp, excludeRoutes,
             bypassPkgs is { Length: > 0 } ? bypassPkgs : null, localInTunnel, front?.Offered ?? false,
             notice, signal?.Port ?? 0, signal is null ? null : [.. signal.Sources],
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
             vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, TransportProxyFault: proxyFault, ProxyCandidates: proxyCandidates,
             AllowSignalDisconnect: signal?.AllowDisconnect ?? true, Linked: linked, LinkedDns: preference,
-            LinkedIpv6: Ipv6Modes.Of(transport));
+            LinkedIpv6: Ipv6Modes.Of(transport), XrayOptions: transport?.XrayTun);
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -1972,6 +1979,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var selected = _selectedTarget ?? string.Empty;
         var offer = _offered.GetValueOrDefault(selected) ?? ServerOffer.None;
         var probe = ProbeOffer.From(selected, offer);
+        var activeConfig = _boundTarget is { } bound ? _configs.GetValueOrDefault(bound) : null;
+        var nameTransport = _boundStatus == ConnectionStatus.Connected && XrayClientProfile.IsConfig(activeConfig)
+            ? "Xray"
+            : string.Empty;
 
         Latest = new StatusSnapshot(
             AgentVersion: AppVersion,
@@ -1980,6 +1991,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             RoutingLists: _routingSummaries,
             Active: _active,
             BoundStatus: _boundStatus,
+            NameTransport: nameTransport,
             RestartRequired: _restartRequired,
             SelectedTarget: selected,
             SelectedRoutingList: _selectedRoutingList,
@@ -2044,6 +2056,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             TransportProxies: _transportProxies)
         {
             SupportsLogFollow = true,
+            SupportsXray = AndroidXrayEngine.Available,
             ProbeOffer = probe,
             UpdateCheckCompleted = updateCheckCompleted
         };
@@ -2217,11 +2230,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         transport = settings.Transport;
         dns = settings.Dns;
         var vpnDns = VpnDns.Showing(dns, offer?.Dns(), WgConfigEditor.GetDns(config), Beside());
+        var isXray = XrayClientProfile.IsConfig(config);
+        var xraySettings = isXray ? XrayTunSettings.Resolve(transport) : null;
         var offered = member is null ? null : offer?.Subscription();
         return new ConfigEntry(name, ProfileImport.Address(config), false, StatusFor(name), [],
             WebSocket: transport?.UseWebSocket ?? false,
             Mtu: transport?.Mtu ?? 0,
-            UseIpv6: Ipv6Plan.Enabled(transport, config),
+            UseIpv6: xraySettings?.Ipv6 ?? Ipv6Plan.Enabled(transport, config),
             UseRouter: transport?.UseRouter ?? true,
             AllowInbound: transport?.AllowInbound ?? false,
             InboundNetwork: transport?.InboundNetwork ?? false,
@@ -2245,7 +2260,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             SubscriptionOfferedRevision: staleRevision,
             ConfigMtu: WgConfigEditor.GetMtu(config),
             MtuMode: transport?.MtuMode ?? MtuMode.Auto,
-            ResolvedMtu: MtuPlan.ResolveForLearnedLink(transport, config),
+            ResolvedMtu: xraySettings?.Mtu ?? MtuPlan.ResolveForLearnedLink(transport, config),
             AllowSignal: transport?.AllowSignal ?? true,
             SignalOffered: offer?.SignalAllowed == true,
             HoldTraffic: transport?.HoldTraffic ?? true,
@@ -2265,7 +2280,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             RunningTransport: bound ? VpnBridge.ReadRunningTransport(name) : null,
             TransportProxyEnabled: proxySelection?.Enabled ?? true,
             TransportProxyAutomatic: proxySelection?.Automatic ?? false,
-            IsXray: XrayLinkCodec.IsLink(config), LockedSettings: settings.Locked,
+            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }
@@ -3640,7 +3655,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         await proxies.EnsureSelectionAsync(args[0]).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(_store,
             _active && _boundTarget == args[0] ? [args[0]] : []).ConfigureAwait(false);
-        var updated = new ConfigTransport(args[0], IsOn(args[1]), mtu, useIpv6, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port, previous?.AllowSignal ?? true, previous?.HoldTraffic ?? true) { ServicesPort = previous?.ServicesPort ?? 0, Ipv6Mode = ipv6Mode };
+        var baseTransport = previous ?? new ConfigTransport(args[0], false);
+        var webSocketEnabled = IsOn(args[1]);
+        var updated = baseTransport.WithTransportSettings(
+            webSocketEnabled, mtu, useIpv6, ipv6Mode.Value, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
         await _store.SetConfigTransportAsync(updated).ConfigureAwait(false);
         await proxies.LegacySettingsAsync(args[0], previous, updated, args.Count > 11 && args[11] == "legacy").ConfigureAwait(false);
         if (_active && string.Equals(_boundTarget, args[0], StringComparison.Ordinal)
@@ -3742,6 +3760,40 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         && parsed >= min && parsed <= max
             ? parsed
             : null;
+
+    private async Task<IpcAck> SaveProfileOptionsAsync(
+        string operation,
+        IReadOnlyList<string> args)
+    {
+        await EnsureInitAsync().ConfigureAwait(false);
+        var name = args.Count > 0 ? args[0] : string.Empty;
+        var transport = _transports.GetValueOrDefault(name);
+        var dns = _dns.GetValueOrDefault(name);
+        var result = operation == IpcContract.OpSetXrayTun
+            ? await ProfileChoiceCommands.SetXrayTunAsync(_store, args, ReadProfileTextAsync).ConfigureAwait(false)
+            : await ProfileChoiceCommands.SetAsync(_store, args, ReadProfileTextAsync).ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            return result;
+        }
+
+        await RefreshTransportsAsync().ConfigureAwait(false);
+        if (_active && _boundTarget == name &&
+            (transport != _transports.GetValueOrDefault(name) || dns != _dns.GetValueOrDefault(name)))
+        {
+            RequireRestart();
+        }
+
+        PushSnapshot();
+        return result;
+    }
+
+    private Task<string?> ReadProfileTextAsync(string name, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var text = _configs.GetValueOrDefault(name);
+        return Task.FromResult(text);
+    }
 
     private async Task RefreshTransportsAsync()
     {
@@ -4262,13 +4314,22 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     // The plan the session routes by stays on disk while the list, its settings and the session around it hold:
     // unfolding a large list costs seconds, and a switch back to a list already seen would pay them again.
-    private async Task<(string Mode, string[] Packages, string[] Bypass, bool Rebuilt)> RaiseSessionPlanAsync(bool useRouter)
+    private async Task<(string Mode, string[] Packages, string[] Bypass, bool Rebuilt)> RaiseSessionPlanAsync(bool useRouter, bool isXray)
     {
         await EnsureInitAsync().ConfigureAwait(false);
         var stamp = AppFinds.ExpandStamp(await ReadListStampAsync().ConfigureAwait(false), _appFinds);
         var settings = await ReadListSettingsAsync().ConfigureAwait(false);
-        var split = AppSplit(stamp, settings, useRouter);
+        var filters = isXray && useRouter && stamp is not null ? TrafficFilter.ReadBlocked(stamp.Rules) : [];
+        var matchAppsInXray = PerAppSupported && filters.Count > 0;
+        var split = matchAppsInXray
+            ? (Mode: "off", Packages: Array.Empty<string>(), Bypass: Array.Empty<string>())
+            : AppSplit(stamp, settings, useRouter);
         var mark = RoutingPlanStamp.Of(stamp, settings, InboundRanges(), useRouter, PerAppSupported, _routeTtl, _splitLimit);
+        if (isXray)
+        {
+            mark = "xray:" + mark;
+        }
+
         if (VpnBridge.PlanExists() && string.Equals(VpnBridge.ReadPlanStamp(), mark, StringComparison.Ordinal))
         {
             _planAttributed ??= VpnBridge.ReadPlan().TunnelApps.Count > 0;
@@ -4276,7 +4337,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         VpnBridge.WritePlanStamp(string.Empty);
-        var plan = await BuildPlanAsync(useRouter).ConfigureAwait(false);
+        var plan = await BuildPlanAsync(useRouter, filters, matchAppsInXray).ConfigureAwait(false);
         _planAttributed = plan.TunnelApps.Count > 0;
         if (VpnBridge.WritePlan(plan))
         {
@@ -4324,7 +4385,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     // The rules the session routes by. Addresses stay ranges and names stay names: a name resolved to a fresh
     // address keeps its verdict, which a set of host routes fixed at connect never could.
-    private async Task<GeoRoutingPlan> BuildPlanAsync(bool useRouter)
+    private async Task<GeoRoutingPlan> BuildPlanAsync(
+        bool useRouter,
+        IReadOnlyList<TrafficFilter> filters,
+        bool matchAppsInXray)
     {
         if (RoutedList is not { } listId)
         {
@@ -4391,12 +4455,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var apps = AppPackages(list.Apps);
         var perApp = settings is not { UseGlobalProxy: true } && useRouter && apps.Length > 0;
         var own = proxyRoutes.Count + list.Domains.Count + list.BlockRoutes.Count + list.BlockDomains.Count > 0;
-        var attributed = PerAppSupported && (own || share.AnyLive || settings is { AllUdp: true, UseGlobalProxy: false });
+        var attributed = PerAppSupported && (own || matchAppsInXray || share.AnyLive || settings is { AllUdp: true, UseGlobalProxy: false });
         if (perApp && own && !PerAppSupported)
         {
             _log.Warn("geo", $"routing '{list.Name}': this Android names no owner of a connection, so the rules of the "
                 + "list ride with its applications alone");
         }
+        var directApps = matchAppsInXray ? AppPackages(list.DirectApps) : [];
         var plan = new GeoRoutingPlan(
             proxyRoutes,
             directRoutes,
@@ -4409,6 +4474,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             _routeTtl)
         {
             TunnelApps = perApp && attributed ? apps : [],
+            DirectApps = directApps,
+            BlockedTraffic = filters,
             UseRouter = useRouter,
             SplitLimit = _splitLimit,
             Live = share.AnyLive,
@@ -4419,7 +4486,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         };
 
         // A list that decides nothing would leave every destination off the tunnel; the whole tunnel is the safer read.
-        if (!plan.HasRules && !perApp)
+        if (!plan.HasRules && !perApp && filters.Count == 0)
         {
             _log.Warn("geo", $"routing '{list.Name}': the list decides nothing, running the full tunnel instead");
             return GeoRoutingPlan.Full;
@@ -5953,7 +6020,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     private SubscriptionService Subscriptions()
     {
-        return new SubscriptionService(_geoHttp, _store, new MapLibrary(this));
+        var library = new MapLibrary(this);
+        return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = AndroidXrayEngine.Available };
     }
 
     // The configuration library as a subscription sees it: this head keeps its configurations in one map.
@@ -6438,7 +6506,18 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         report.Append("active       : ").Append(_active ? "yes" : "no").Append('\n');
         if (configName is not null && _configs.TryGetValue(configName, out var configText))
         {
-            report.Append("endpoint     : ").Append(WgConfigEditor.GetEndpoint(configText) ?? "(none)").Append('\n');
+            var endpoint = ProfileImport.Address(configText);
+            var address = endpoint.Length == 0 ? "(none)" : endpoint;
+            report.Append("endpoint     : ").Append(address).Append('\n');
+            if (XrayClientProfile.IsConfig(configText))
+            {
+                var transport = _transports.GetValueOrDefault(configName);
+                var settings = XrayTunSettings.Resolve(transport);
+                var ipv6 = settings.Ipv6 ? "on" : "off";
+                report.Append("carrier      : Xray TUN\n");
+                report.Append("mtu          : ").Append(settings.Mtu).Append('\n');
+                report.Append("ipv6         : ").Append(ipv6).Append('\n');
+            }
         }
 
         var (appMode, appPkgs, bypassPkgs) = await ResolveAppSplitFromRoutingAsync(RouterEnabled());

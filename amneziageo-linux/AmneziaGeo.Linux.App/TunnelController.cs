@@ -24,7 +24,7 @@ internal readonly record struct TunnelFailure(ConnectFailureReason Reason, strin
 /// Brings the amneziawg-go interface up and down over UAPI and iproute2, and applies the routing rules the
 /// connection runs under.
 /// </summary>
-internal sealed class TunnelController : IDisposable
+internal sealed partial class TunnelController : IDisposable
 {
     private const string TunDevice = "/dev/net/tun";
     private const string Loopback = "127.0.0.1";
@@ -123,7 +123,7 @@ internal sealed class TunnelController : IDisposable
     /// <summary>
     /// Whether the tunnel interface is up.
     /// </summary>
-    public bool Running => _daemon is { Running: true };
+    public bool Running => _daemon is { Running: true } || XrayReady;
 
     /// <summary>
     /// Transport of the running session.
@@ -183,6 +183,11 @@ internal sealed class TunnelController : IDisposable
     /// </summary>
     public async Task<TunnelFailure?> UpAsync(string configText, TunnelRouting routing, TunnelOptions options, CancellationToken ct)
     {
+        if (XrayClientProfile.Read(configText) is { } xray)
+        {
+            return await UpXrayAsync(xray, routing, options, ct).ConfigureAwait(false);
+        }
+
         var front = options.ProxyChosen
             ? options.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(options.Proxy) : (WsEndpoint?)null
             : options.Transport?.UseWebSocket == true ? WsEndpoint.Of(configText, options.Offer, options.Transport) : null;
@@ -476,7 +481,18 @@ internal sealed class TunnelController : IDisposable
     /// <summary>
     /// The transport the resolvers behind the tunnel are reached over, and why that one; empty while no router runs.
     /// </summary>
-    public string NameTransport => _dns is { Listening: true } router ? router.NameTransport : string.Empty;
+    public string NameTransport
+    {
+        get
+        {
+            if (XrayReady)
+            {
+                return "Xray";
+            }
+
+            return _dns is { Listening: true } router ? router.NameTransport : string.Empty;
+        }
+    }
 
     public DnsListenerFailure? DnsFailure => _dns?.Failure;
     public Func<CancellationToken, Task>? DnsChanged { get; init; }
@@ -1006,6 +1022,13 @@ internal sealed class TunnelController : IDisposable
             _daemon = null;
             daemon.Dispose();
             _log.Info("tunnel", $"{_iface} down");
+        }
+
+        if (_xray is { } xray)
+        {
+            _xray = null;
+            await xray.DisposeAsync().ConfigureAwait(false);
+            _log.Info("tunnel", $"Xray disconnected on {_iface}");
         }
 
         Mode = "(down)";

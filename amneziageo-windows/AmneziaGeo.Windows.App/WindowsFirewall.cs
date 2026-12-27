@@ -623,7 +623,9 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     internal static WindowsFirewall HoldDestinations(
         ILogger<WindowsFirewall> log,
-        IReadOnlyCollection<IPAddress> addresses)
+        IReadOnlyCollection<IPAddress> addresses,
+        IPNetwork probeNetwork,
+        Func<IPAddress, ushort?> probePort)
     {
         var guard = new WindowsFirewall(log);
         var key = guard.SublayerKey;
@@ -645,7 +647,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
             guard.CreateSublayer(engine);
             foreach (var address in addresses)
             {
-                guard.HoldDestination(engine, address);
+                var port = probePort(address);
+                guard.HoldDestination(engine, address, probeNetwork, port);
             }
 
             var commit = FwpmTransactionCommit0(engine);
@@ -668,7 +671,9 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     private void HoldDestination(
         IntPtr engine,
-        IPAddress address)
+        IPAddress address,
+        IPNetwork probeNetwork,
+        ushort? probePort)
     {
         var six = address.AddressFamily == AddressFamily.InterNetworkV6;
         var length = six ? 17 : 8;
@@ -693,11 +698,62 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
             var pointer = (ulong)mask;
             var remote = Condition(CondIpRemoteAddress, MatchEqual, type, pointer);
             FWPM_FILTER_CONDITION0[] conditions = [remote];
-            Add(engine, layer, WeightBlockList, ActionBlock, 0, conditions, "Hold destination during VPN handoff");
+            if (!six && probePort is { } port)
+            {
+                PermitTunnelProbe(engine, remote, probeNetwork, port);
+            }
+
+            Add(engine, layer, WeightBlock, ActionBlock, 0, conditions, "Hold destination during VPN handoff");
         }
         finally
         {
             Marshal.FreeHGlobal(mask);
+        }
+    }
+
+    private void PermitTunnelProbe(
+        IntPtr engine,
+        FWPM_FILTER_CONDITION0 remote,
+        IPNetwork network,
+        ushort port)
+    {
+        var path = Environment.ProcessPath ?? throw new InvalidOperationException("Missing tunnel executable path");
+        var result = FwpmGetAppIdFromFileName0(path, out var appId);
+        if (result != 0 || appId == IntPtr.Zero)
+        {
+            throw new InvalidOperationException($"Failed to identify the tunnel executable: 0x{result:X8}");
+        }
+
+        try
+        {
+            var local = Marshal.AllocHGlobal(8);
+            try
+            {
+                var bytes = network.BaseAddress.GetAddressBytes();
+                var address = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes);
+                var mask = -1 << (32 - network.PrefixLength);
+                Marshal.WriteInt32(local, 0, address);
+                Marshal.WriteInt32(local, 4, mask);
+                var application = (ulong)appId;
+                var source = (ulong)local;
+                FWPM_FILTER_CONDITION0[] conditions =
+                [
+                    remote,
+                    Condition(CondIpLocalAddress, MatchEqual, FwpV4AddrMask, source),
+                    Condition(CondAleAppId, MatchEqual, FwpByteBlobType, application),
+                    Condition(CondIpProtocol, MatchEqual, FwpUint8, ProtocolTcp),
+                    Condition(CondIpRemotePort, MatchEqual, FwpUint16, port)
+                ];
+                Add(engine, LayerAleAuthConnectV4, WeightTun, ActionPermit, 0, conditions, "Permit tunnel connection check");
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(local);
+            }
+        }
+        finally
+        {
+            FwpmFreeMemory0(ref appId);
         }
     }
 
@@ -1599,6 +1655,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
     private static readonly Guid LayerOutboundMacFrameNative = new(0x94c44912, 0x9d6f, 0x4ebf, 0xb9, 0x95, 0x05, 0xab, 0x8a, 0x08, 0x8d, 0x1b);
     private static readonly Guid LayerInboundMacFrameNative = new(0xd4220bd3, 0x62ce, 0x4f08, 0xae, 0x88, 0xb5, 0x6e, 0x85, 0x26, 0xdf, 0x50);
 
+    private static readonly Guid CondIpLocalAddress = new(0xd9ee00de, 0xc1ef, 0x4617, 0xbf, 0xe3, 0xff, 0xd8, 0xf5, 0xa0, 0x89, 0x57);
     private static readonly Guid CondIpRemoteAddress = new(0xb235ae9a, 0x1d64, 0x49b8, 0xa4, 0x4c, 0x5f, 0xf3, 0xd9, 0x09, 0x50, 0x45);
     private static readonly Guid CondIpLocalInterface = new(0x4cd62a49, 0x59c3, 0x4969, 0xb7, 0xf3, 0xbd, 0xa5, 0xd3, 0x28, 0x90, 0xa4);
     private static readonly Guid CondFlags = new(0x632ce23b, 0x5167, 0x435c, 0x86, 0xd7, 0xe9, 0x03, 0x68, 0x4a, 0xa8, 0x0c);

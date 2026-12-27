@@ -53,6 +53,36 @@ public sealed class TunnelServicesTests
     }
 
     [Fact]
+    public void StandbyAcquiresAndReleasesResolverRoutesWithItsFirstAndLastDomain()
+    {
+        var idle = TunnelServices.Plan("", ServerOffer.None, null, [], [], false, false, false, false, true);
+        var active = TunnelServices.Plan("", ServerOffer.None, null, [], [], false, false, true, false, true);
+        var dns = DohResolver.DefaultAddress;
+        var prefix = $"{dns}/32";
+        var installed = new HashSet<string>();
+        var engine = XrayAllowedDestinations.Instance;
+        Assert.Empty(idle.Routes);
+        var added = Change(idle, active);
+        Assert.True(added);
+        Assert.Contains(prefix, installed);
+        var removed = Change(active, idle);
+        Assert.True(removed);
+        Assert.Empty(installed);
+
+        bool Change(TunnelServices before, TunnelServices after)
+        {
+            return TunnelServices.Apply(
+                before.Routes,
+                after.Routes,
+                _ => false,
+                routes => engine.AddAllowedIps("spare", "tun", routes),
+                installed.Add,
+                route => installed.Remove(route),
+                routes => engine.RemoveAllowedIps("spare", "tun", routes));
+        }
+    }
+
+    [Fact]
     public void FreshOfferChangesDnsAndSignalForOnlyOneTunnel()
     {
         var fresh = Fresh();

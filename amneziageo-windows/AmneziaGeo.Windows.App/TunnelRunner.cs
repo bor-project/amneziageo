@@ -203,7 +203,18 @@ internal sealed partial class TunnelRunner(
         {
             // Every tunnel with a service installed is one the agent keeps up - it reaps the strays before it
             // connects - so their records are not leftovers and are left where they are.
-            var cleanup = Task.Run(() => reconciler.Reconcile(keep: InstallerMaintenance.TransientTunnels()));
+            var configurations = await store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+            var cleanup = Task.Run(() =>
+            {
+                var services = InstallerMaintenance.TransientTunnels();
+                if (services.Count == 0)
+                {
+                    return;
+                }
+
+                var owners = TunnelDevice.ActiveOwners(services, configurations);
+                reconciler.Reconcile(keep: owners);
+            }, ct);
             if (await Task.WhenAny(cleanup, Task.Delay(_reconcileBudget)).ConfigureAwait(false) != cleanup)
             {
                 logger.LogWarning("cleaning up after an earlier session has taken more than {Sec}s, so the tunnel comes up without waiting for it; leftover routes or DNS settings are reverted on a later pass",
@@ -368,14 +379,15 @@ internal sealed partial class TunnelRunner(
         var encrypted = DnsTransports.Of(appSettings.DnsTransport) != DnsTransports.Plain;
         var ipv6 = !stripV6;
         var allowSignal = transport?.AllowSignal ?? true;
-        TunnelServices PlanServices(ServerOffer server)
+        TunnelServices PlanServices(ServerOffer server, bool resolveNames)
         {
             var local = routes.LocalSubnets();
-            var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, handlesNames, useCarrier, encrypted, geoSplit);
+            var hostRoutes = geoSplit || !duties.CarriesDefault;
+            var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, resolveNames, useCarrier, encrypted, hostRoutes);
             return _xray?.FakeDnsRange is { } range ? services with { Routes = [.. services.Routes, range] } : services;
         }
 
-        var services = PlanServices(offer);
+        var services = PlanServices(offer, handlesNames);
         var configDns = services.Servers;
         var tunnelResolver = services.Resolvers;
         var routedResolvers = services.Routed;
@@ -620,7 +632,9 @@ internal sealed partial class TunnelRunner(
         }
 
         var underlayProbe = wsServerIp ?? directAddress;
-        var routingProbe = underlayProbe?.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.Parse("192.0.2.1") : underlayProbe;
+        var separateProbe = underlayProbe is not null
+            && (underlayProbe.AddressFamily == AddressFamily.InterNetworkV6 || IPAddress.IsLoopback(underlayProbe));
+        var routingProbe = separateProbe ? IPAddress.Parse("192.0.2.1") : underlayProbe;
 
         // Bypass floor = the connected subnets, always: a full tunnel with the kill-switch must never
         // blackhole the local LAN, and a split tunnel honours the same manual list. Stored exclusions add to
@@ -778,9 +792,33 @@ internal sealed partial class TunnelRunner(
         var runningPeer = DescribePeer(node, original, config);
         var signalOpened = false;
         var firewallReady = Task.CompletedTask;
-        var guardSettled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var guardSettled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var changes = new SemaphoreSlim(1, 1);
         var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
+        bool UpdateResolverRoutes(bool carriesDomains)
+        {
+            var required = duties.HoldsResolver || carriesDomains;
+            if (required == handlesNames)
+            {
+                return true;
+            }
+
+            if (destinationKey is null || _standingBasis is not { } basis)
+            {
+                return false;
+            }
+
+            var next = PlanServices(offer, required);
+            if (!RefreshRoutes(name, destinationKey, routing, basis, fixedRoutes, services, next))
+            {
+                return false;
+            }
+
+            services = next;
+            handlesNames = required;
+            return true;
+        }
+
         async Task<string> ChangeAsync(string op, CancellationToken ct)
         {
             await changes.WaitAsync(ct).ConfigureAwait(false);
@@ -789,7 +827,7 @@ internal sealed partial class TunnelRunner(
                 if (op is RuntimeSnapshotPipe.OpRules or RuntimeSnapshotPipe.OpPrepareRules)
                 {
                     var prepareOnly = op == RuntimeSnapshotPipe.OpPrepareRules;
-                    var changed = await ChangeRulesAsync(routing, name, prepareOnly, ct).ConfigureAwait(false);
+                    var changed = await ChangeRulesAsync(routing, name, prepareOnly, UpdateResolverRoutes, ct).ConfigureAwait(false);
                     return changed ? "ok" : "-";
                 }
 
@@ -804,7 +842,7 @@ internal sealed partial class TunnelRunner(
                     return "-";
                 }
 
-                var next = PlanServices(fresh);
+                var next = PlanServices(fresh, handlesNames);
                 var newSignal = !TunnelSignal.Same(services.Signal, next.Signal);
                 if (newSignal)
                 {
@@ -836,6 +874,7 @@ internal sealed partial class TunnelRunner(
                     dns.FlushCache();
                 }
 
+                offer = fresh;
                 services = next;
                 return "ok";
             }
@@ -875,12 +914,20 @@ internal sealed partial class TunnelRunner(
                 return Task.FromResult(reply);
             }
 
-            if (op == RuntimeSnapshotPipe.OpKnownNames)
+            if (op is RuntimeSnapshotPipe.OpKnownNames or RuntimeSnapshotPipe.OpHandoff)
             {
                 var source = session.Tracker;
                 if (source is not null && !source.WarmStartCompleted.IsCompleted)
                 {
                     return Task.FromResult("null");
+                }
+
+                if (op == RuntimeSnapshotPipe.OpHandoff)
+                {
+                    var held = routing.Snapshot();
+                    var destinations = FleetHandoff.Destinations(source, held);
+                    var reply = System.Text.Json.JsonSerializer.Serialize(destinations);
+                    return Task.FromResult(reply);
                 }
 
                 var known = source?.SnapshotNames() ?? new KnownNames(0, []);
@@ -917,12 +964,8 @@ internal sealed partial class TunnelRunner(
 
         async Task<string> ReportVpnPeerAsync(bool requireGuard, CancellationToken ct)
         {
-            if (requireGuard)
-            {
-                await guardSettled.Task.WaitAsync(ct).ConfigureAwait(false);
-            }
-
-            var report = runningPeer with { Guarded = killSwitch && firewall.Enabled };
+            var ready = !requireGuard || await guardSettled.Task.WaitAsync(ct).ConfigureAwait(false);
+            var report = runningPeer with { Guarded = ready && killSwitch && firewall.Enabled };
             return System.Text.Json.JsonSerializer.Serialize(report);
         }
 
@@ -2296,8 +2339,8 @@ internal sealed partial class TunnelRunner(
 
         if (op == RuntimeSnapshotPipe.OpPeers)
         {
-            await AdoptPeersAsync(tunnelName, ct);
-            return "ok";
+            var adopted = await AdoptPeersAsync(tunnelName, ct).ConfigureAwait(false);
+            return adopted ? "ok" : "-";
         }
 
         if (op.StartsWith(RuntimeSnapshotPipe.OpCarry, StringComparison.Ordinal))
@@ -2369,17 +2412,20 @@ internal sealed partial class TunnelRunner(
     // lookups answers: every name arrives there, and it is where they are handed over.
     // Squares the leak protection with the tunnels standing alongside: one that came up after it was armed is let
     // through, one that left is taken back out. Only the tunnel carrying the machine holds a block of its own.
-    private async Task AdoptPeersAsync(string name, CancellationToken ct)
+    private async Task<bool> AdoptPeersAsync(string name, CancellationToken ct)
     {
         if (!_duties.CarriesDefault)
         {
-            return;
+            return true;
         }
 
         try
         {
             var alongside = new List<uint>();
-            foreach (var peer in TunnelPaths.Peers(await store.GetSettingAsync(TunnelPaths.PeersKey(name), ct)))
+            var key = TunnelPaths.AdapterPeersKey(name);
+            var adapters = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
+            var peers = TunnelPaths.Peers(adapters);
+            foreach (var peer in peers)
             {
                 if (!string.Equals(peer, name, StringComparison.Ordinal) && routes.FindTunnelIndex(peer) is { } sibling)
                 {
@@ -2392,10 +2438,13 @@ internal sealed partial class TunnelRunner(
             {
                 logger.LogInformation("{Name}: the set changed, so {Added} tunnel(s) of it are now let through its leak protection and {Removed} no longer are", name, added, removed);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Name}: the leak protection could not be squared with the tunnels standing alongside, so what a rule sends to one of them stays blocked until the next connect", name);
+            return false;
         }
     }
 
@@ -2563,18 +2612,19 @@ internal sealed partial class TunnelRunner(
         var previousPins = routing.PinnedRoutes;
         var combined = protection.Union(previousPins).ToList();
         routing.Pin(combined);
-        uapi.FlushWithdrawals();
+        var destinations = EngineDestinations;
+        destinations.FlushWithdrawals();
 
         void Withdraw(IReadOnlyList<string> retired)
         {
-            if (!uapi.RemoveAllowedIps(name, peer, retired))
+            if (!destinations.RemoveAllowedIps(name, peer, retired))
             {
                 logger.LogWarning("{Name}: the engine could not withdraw {Count} obsolete service prefixes", name, retired.Count);
             }
         }
 
         var applied = TunnelServices.Apply(previous.Routes, next.Routes, Retained,
-            added => uapi.AddAllowedIps(name, peer, added),
+            added => destinations.AddAllowedIps(name, peer, added),
             route => routes.AddTunnelCidr(route, index.Value),
             route => routes.RemoveTunnelCidr(route, index.Value),
             Withdraw);
@@ -2597,7 +2647,7 @@ internal sealed partial class TunnelRunner(
         var retired = previous.Routes.Where(route => !Retained(route));
         var updated = session.ConfigRoutes.Except(retired).Union(next.Routes).ToList();
         session.SetPlan(session.Mode, session.ListName, updated);
-        logger.LogInformation("{Name}: applied the service routes from hello without reconnecting", name);
+        logger.LogInformation("{Name}: applied the service routes without reconnecting", name);
         return true;
     }
 
@@ -2703,7 +2753,7 @@ internal sealed partial class TunnelRunner(
         bool blockInbound,
         SignalPlace? signal,
         OtherVpnKeeper? otherVpns,
-        TaskCompletionSource guardSettled,
+        TaskCompletionSource<bool> guardSettled,
         CancellationToken ct)
     {
         try
@@ -2747,7 +2797,6 @@ internal sealed partial class TunnelRunner(
                 FirewallArmRetryDelay,
                 attempt => logger.LogWarning("the leak protection did not take on attempt {Attempt}, usually because a previous session is still letting go of it; retrying in {Delay}s", attempt, FirewallArmRetryDelay.TotalSeconds),
                 ct).ConfigureAwait(false);
-            guardSettled.TrySetResult();
             if (armed)
             {
                 // Arming rebuilds the filter set, so host permits from the previous generation are gone with it.
@@ -2761,6 +2810,8 @@ internal sealed partial class TunnelRunner(
                 {
                     logger.LogWarning("{Name}: the firewall does not report what it blocks on this system, so an address reached without a name lookup - an app with a hard-coded address - stays blocked instead of being routed", name);
                 }
+
+                guardSettled.TrySetResult(true);
             }
             else
             {
@@ -2776,7 +2827,7 @@ internal sealed partial class TunnelRunner(
         }
         finally
         {
-            guardSettled.TrySetResult();
+            guardSettled.TrySetResult(false);
         }
     }
 

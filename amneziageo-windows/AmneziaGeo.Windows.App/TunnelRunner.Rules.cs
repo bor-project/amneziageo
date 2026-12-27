@@ -146,6 +146,7 @@ internal sealed partial class TunnelRunner
         RoutingCache routing,
         string tunnelName,
         bool prepareOnly,
+        Func<bool, bool> updateResolverRoutes,
         CancellationToken ct)
     {
         try
@@ -171,6 +172,11 @@ internal sealed partial class TunnelRunner
                     return false;
                 }
 
+                if (current.Domains.Count > 0 && !updateResolverRoutes(true))
+                {
+                    return false;
+                }
+
                 if (prepareOnly)
                 {
                     _prepared = pending;
@@ -192,7 +198,7 @@ internal sealed partial class TunnelRunner
 
             ApplyRules(routing, tunnelName, pending);
             _knownPeers = pending.Peers;
-            return true;
+            return current.Domains.Count > 0 || updateResolverRoutes(false);
         }
         catch (Exception ex)
         {

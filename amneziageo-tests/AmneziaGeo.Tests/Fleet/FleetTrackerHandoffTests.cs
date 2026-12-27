@@ -287,6 +287,41 @@ public sealed class FleetTrackerHandoffTests : IAsyncLifetime
     }
 
     [Fact]
+    public void HandoffIncludesInstalledNamesAndRoutedHostsAcrossProjections()
+    {
+        var adapter = new Adapter();
+        var tracker = Tracker("first", adapter, stripV6: false);
+        var now = DateTimeOffset.UtcNow;
+        var answer = new DomainResolution(Host, [Ip, V6], now);
+        var prepared = tracker.PrepareNames(_listId, [answer], [], []);
+        Assert.True(prepared);
+        var extra = IPAddress.Parse("192.0.2.42");
+        var bypass = IPAddress.Parse("192.0.2.43");
+        var pending = IPAddress.Parse("192.0.2.44");
+        var tunnel = new RoutingCache.Held(extra, RouteVerdict.Proxy, RoutePlan.Tunnel, true, false, false, false, 0, 60);
+        var direct = new RoutingCache.Held(bypass, RouteVerdict.Direct, RoutePlan.Bypass, true, false, true, false, 0, 60);
+        var missing = tunnel with { Address = pending, Routed = false };
+        var snapshot = FleetHandoff.Destinations(tracker, [tunnel, direct, missing, tunnel]);
+        Assert.Equal(3, snapshot.Count);
+        Assert.Contains(Ip, snapshot);
+        Assert.Contains(V6, snapshot);
+        Assert.Contains("192.0.2.42", snapshot);
+    }
+
+    [Fact]
+    public void HandoffCapturesAnAppAddressWithoutDomainRules()
+    {
+        var adapter = new Adapter();
+        adapter.Allowed.Add(Prefix);
+        var tracker = Tracker("app", adapter, stripV6: false);
+        var added = tracker.UpdateAppIps([Ip]);
+        Assert.True(added);
+        var snapshot = FleetHandoff.Destinations(tracker, []);
+        Assert.Single(snapshot);
+        Assert.Contains(Ip, snapshot);
+    }
+
+    [Fact]
     public async Task TrafficKeepsOnlyTheActiveFamilyWithoutOverridingNewerDns()
     {
         const string replacement = "192.0.2.58";

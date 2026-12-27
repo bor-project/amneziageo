@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using AmneziaGeo.Decl;
@@ -6,6 +7,8 @@ namespace AmneziaGeo.Windows.App;
 
 internal sealed class XrayTunConfiguration
 {
+    internal static IPNetwork AdapterNetwork { get; } = IPNetwork.Parse("198.18.0.0/17");
+
     private readonly string _adapter;
     private readonly XrayTunSettings _settings;
 

@@ -31,7 +31,7 @@
         var root = Path.GetFullPath(AndroidRoot);
         var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var files = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        foreach (var directory in new[] { "libamneziawg-go", "amneziawg-go" })
+        foreach (var directory in new[] { "libamneziawg-go", "amneziawg-go", "libxray" })
         {
             foreach (var file in Directory.EnumerateFiles(Path.Combine(root, directory), "*", SearchOption.AllDirectories))
             {
@@ -58,7 +58,7 @@
             files[name] = Path.Combine(root, name);
         }
 
-        var text = new StringBuilder("amneziageo.android-native.v3\n");
+        var text = new StringBuilder("amneziageo.android-native.v4\n");
         using (var hash = SHA256.Create())
         {
             foreach (var file in files)

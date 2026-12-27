@@ -23,6 +23,10 @@ public sealed record GeoRoutingPlan(
     /// </summary>
     public IReadOnlyList<string> TunnelApps { get; init; } = [];
 
+    public IReadOnlyList<string> DirectApps { get; init; } = [];
+
+    public IReadOnlyList<TrafficFilter> BlockedTraffic { get; init; } = [];
+
     /// <summary>
     /// Whether every connection gets its own verdict; off leaves every destination to the route table.
     /// </summary>

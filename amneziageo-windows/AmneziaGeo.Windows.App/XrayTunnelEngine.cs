@@ -11,7 +11,9 @@ namespace AmneziaGeo.Windows.App;
 internal sealed class XrayTunnelEngine : IDisposable
 {
     private static readonly TimeSpan _probeTimeout = TimeSpan.FromSeconds(4);
-    private static readonly IPEndPoint _probeEndpoint = new(IPAddress.Parse("1.0.0.1"), 443);
+    private static readonly IPAddress _primaryProbe = IPAddress.Parse("1.0.0.1");
+    private static readonly IPAddress _fallbackProbe = IPAddress.Parse("1.1.1.1");
+    private static readonly IPEndPoint[] _probeEndpoints = [new(_primaryProbe, 443), new(_fallbackProbe, 443)];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly XrayTunConfiguration _builder;
     private readonly XrayClientProfile _profile;
@@ -41,6 +43,19 @@ internal sealed class XrayTunnelEngine : IDisposable
     public Uri Endpoint => _profile.Endpoint;
     public IReadOnlyList<Uri> Servers => _profile.Servers;
     public XrayTunSettings Settings { get; }
+
+    internal static ushort? ProbePort(IPAddress address)
+    {
+        foreach (var endpoint in _probeEndpoints)
+        {
+            if (endpoint.Address.Equals(address))
+            {
+                return (ushort)endpoint.Port;
+            }
+        }
+
+        return null;
+    }
     public IReadOnlyList<string> Addresses => _builder.Addresses;
     public IReadOnlyList<string> DefaultRoutes => _builder.DefaultRoutes;
     public bool Ready => _ready.Task.IsCompletedSuccessfully;
@@ -125,32 +140,56 @@ internal sealed class XrayTunnelEngine : IDisposable
         await waitForAddresses(ct).ConfigureAwait(false);
         var source = Addresses[0].Split('/')[0];
         var local = IPAddress.Parse(source);
-        var prefix = $"{_probeEndpoint.Address}/32";
-        var probeRoute = routes.AddTunnelCidr(prefix, index.Value);
-        if (!probeRoute)
-        {
-            throw new ConnectFailureException(ConnectFailureReason.TunnelSetupFailed, "The Xray adapter has no route for its connection check.");
-        }
+        var adapter = index.Value;
+        await ConfirmRoutesAsync(
+            address => routes.AcquireProbeRoute(address, adapter),
+            endpoint => ProbeAsync(local, adapter, endpoint, logger, ct),
+            ct).ConfigureAwait(false);
+    }
 
-        try
+    internal static async Task ConfirmRoutesAsync(
+        Func<IPAddress, (bool Available, Action? Release)> acquire,
+        Func<IPEndPoint, Task<bool>> probe,
+        CancellationToken ct)
+    {
+        var attempted = false;
+        foreach (var endpoint in _probeEndpoints)
         {
-            for (var attempt = 0; attempt < 2; attempt++)
+            ct.ThrowIfCancellationRequested();
+            var route = acquire(endpoint.Address);
+            if (!route.Available)
             {
-                if (await ProbeAsync(local, index.Value, logger, ct).ConfigureAwait(false))
+                continue;
+            }
+
+            try
+            {
+                attempted = true;
+                if (await probe(endpoint).ConfigureAwait(false))
                 {
                     return;
                 }
             }
+            finally
+            {
+                route.Release?.Invoke();
+            }
+        }
 
-            throw new ConnectFailureException(ConnectFailureReason.NoHandshake, "The Xray tunnel did not pass its connection check.");
-        }
-        finally
+        if (!attempted)
         {
-            routes.RemoveTunnelCidr(prefix, index.Value);
+            throw new ConnectFailureException(ConnectFailureReason.TunnelSetupFailed, "The Xray adapter has no route for its connection check.");
         }
+
+        throw new ConnectFailureException(ConnectFailureReason.NoHandshake, "The Xray tunnel did not pass its connection check.");
     }
 
-    private static async Task<bool> ProbeAsync(IPAddress local, uint index, ILogger logger, CancellationToken ct)
+    private static async Task<bool> ProbeAsync(
+        IPAddress local,
+        uint index,
+        IPEndPoint endpoint,
+        ILogger logger,
+        CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_probeTimeout);
@@ -161,7 +200,7 @@ internal sealed class XrayTunnelEngine : IDisposable
             UnicastInterface.Pin(socket, index);
             var source = new IPEndPoint(local, 0);
             socket.Bind(source);
-            await socket.ConnectAsync(_probeEndpoint, token).ConfigureAwait(false);
+            await socket.ConnectAsync(endpoint, token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket);
             using var tls = new SslStream(stream);
             var options = new SslClientAuthenticationOptions { TargetHost = "cloudflare-dns.com" };
@@ -170,7 +209,7 @@ internal sealed class XrayTunnelEngine : IDisposable
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogDebug(ex, "Xray connection check failed");
+            logger.LogDebug(ex, "Xray connection check failed on {Endpoint} through adapter {Index}", endpoint, index);
             return false;
         }
     }

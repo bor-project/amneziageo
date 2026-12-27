@@ -47,7 +47,8 @@ public sealed record VpnRequest(
     bool AllowSignalDisconnect = true,
     LinkedVpnPlan? Linked = null,
     ConfigDns? LinkedDns = null,
-    Ipv6Mode LinkedIpv6 = Ipv6Mode.Auto);
+    Ipv6Mode LinkedIpv6 = Ipv6Mode.Auto,
+    XrayTunOptions? XrayOptions = null);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that

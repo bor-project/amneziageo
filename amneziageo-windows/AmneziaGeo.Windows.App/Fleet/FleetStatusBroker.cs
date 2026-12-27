@@ -128,7 +128,8 @@ internal sealed class FleetStatusBroker(
         // holds in the set, and it rides the card rather than the arrangement.
         var names = snapshot.Configs.Select(entry => entry.Name).ToList();
         var current = fleet.Describe(names);
-        var described = DescribeRetries(current, live);
+        var connected = DescribeCarrier(current, live);
+        var described = DescribeRetries(connected, live);
         var configs = snapshot.Configs.Select(entry => Card(entry, states)).ToList();
         var selected = SelectedServer(snapshot.SelectedTarget, names, described);
 
@@ -162,6 +163,20 @@ internal sealed class FleetStatusBroker(
             RetryPathIssue = retry?.RetryPathIssue ?? DialPathIssue.None,
             RetryPathTarget = retry is { RetryAttempt: > 0 } ? retry.Name : null,
             Fleet = described with { Balance = settings.Balance() },
+        };
+    }
+
+    internal static FleetSnapshot DescribeCarrier(FleetSnapshot snapshot, FleetLive live)
+    {
+        if (snapshot.Carrier.Length == 0 || live.Carrier(snapshot.Carrier) is not null)
+        {
+            return snapshot;
+        }
+
+        return snapshot with
+        {
+            Carrier = string.Empty,
+            Servers = [.. snapshot.Servers.Select(entry => entry with { CarriesDefault = false, HoldsResolver = false })],
         };
     }
 
@@ -729,19 +744,26 @@ internal sealed class FleetStatusBroker(
             return ConnectionStatus.Disconnected;
         }
 
-        var lead = fleet.Carrier ?? fleet.Order.FirstOrDefault(wanted.Contains) ?? wanted[0];
+        var carrier = fleet.Carrier;
+        if (carrier is not null && live.Carrier(carrier) is null && live.Of(carrier)?.Connected == true)
+        {
+            return ConnectionStatus.Connecting;
+        }
+
+        var lead = carrier ?? fleet.Order.FirstOrDefault(wanted.Contains) ?? wanted[0];
         return Status(lead, states) ?? ConnectionStatus.Connecting;
     }
 
     // What a tunnel of the set last wrote down, or null while it is not up.
     private string? Status(string name, IReadOnlyList<TunnelState> states)
     {
-        if (name.Length == 0 || live.Of(name) is null)
+        if (name.Length == 0 || live.Of(name) is not { } member)
         {
             return null;
         }
 
-        return states.FirstOrDefault(state => string.Equals(state.Name, name, StringComparison.Ordinal))?.Status;
+        var status = states.FirstOrDefault(state => string.Equals(state.Name, name, StringComparison.Ordinal))?.Status;
+        return status == ConnectionStatus.Connected && !member.Connected ? ConnectionStatus.Connecting : status;
     }
 
     private static string Named(IReadOnlyList<string> args)

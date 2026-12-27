@@ -14,6 +14,27 @@ public sealed class TunnelDeviceTests
     private static readonly Regex _engineTakes = new("^[a-zA-Z0-9_=+.-]{1,32}$");
 
     [Theory]
+    [InlineData("server-name-with-more-than-thirty-two-characters")]
+    [InlineData("primary (2)")]
+    [InlineData("основной")]
+    [InlineData("vpn")]
+    public void ReconcileProtectsNetworkRecordsOfInstalledServicesOnly(string name)
+    {
+        var device = TunnelDevice.NameOf(name);
+        var service = device.ToUpperInvariant();
+        var owners = TunnelDevice.ActiveOwners([service, "orphan"], [name, "stopped"]);
+        var dns = TunnelPaths.Owned(owners, TunnelPaths.DnsStateFile);
+        var routes = TunnelPaths.Owned(owners, TunnelPaths.HostRouteDirectory);
+        var current = TunnelPaths.DnsStateFile(name);
+        var currentRoutes = TunnelPaths.HostRouteDirectory(name);
+        var stale = TunnelPaths.DnsStateFile("stopped");
+        Assert.Contains(current, dns);
+        Assert.Contains(currentRoutes, routes);
+        Assert.DoesNotContain(stale, dns);
+        Assert.Contains("orphan", owners);
+    }
+
+    [Theory]
     [InlineData("fi")]
     [InlineData("wintab_ADMINS")]
     [InlineData("home-adndroid-tv1-bor-sytes")]

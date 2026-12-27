@@ -13,12 +13,13 @@ public static class XrayLinkCodec
 
     public static bool IsLink(string? text)
     {
-        return text?.StartsWith("vless://", StringComparison.OrdinalIgnoreCase) == true;
+        return text?.TrimStart('\uFEFF').StartsWith("vless://", StringComparison.OrdinalIgnoreCase) == true;
     }
 
     public static bool TryRead(string? text, out Uri endpoint)
     {
         endpoint = null!;
+        text = text?.TrimStart('\uFEFF');
         if (!IsLink(text) || text is null || text.Any(char.IsWhiteSpace)
             || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
             || uri.Port <= 0 || uri.Host.Length == 0 || uri.AbsolutePath != "/"
@@ -45,6 +46,7 @@ public static class XrayLinkCodec
             return null;
         }
 
-        return new VpnLinkCodec.Imported(text, name);
+        var source = text.TrimStart('\uFEFF');
+        return new VpnLinkCodec.Imported(source, name);
     }
 }

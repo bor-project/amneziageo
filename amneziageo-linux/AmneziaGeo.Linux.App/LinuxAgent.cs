@@ -866,6 +866,7 @@ internal sealed class LinuxAgent : IDisposable
             ProbeOffer: probe)
         {
             UpdateCheckCompleted = updateCompleted,
+            SupportsXray = LinuxXrayProcess.Available,
         };
     }
 
@@ -1381,6 +1382,9 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpPrioritizeVpnNode:
                 return await VpnPriorityCommands.ExecuteAsync(_store, command, ct).ConfigureAwait(false);
 
+            case IpcContract.OpSetXrayTun:
+                return await ProfileChoiceCommands.SetXrayTunAsync(_store, args, ct).ConfigureAwait(false);
+
             case IpcContract.OpSetProfileChoices:
                 return await ProfileChoiceCommands.SetAsync(_store, args, ct).ConfigureAwait(false);
 
@@ -1704,14 +1708,16 @@ internal sealed class LinuxAgent : IDisposable
         _recovery.Held = _hold.Active;
         _heldUnanswered = false;
         var catalog = TransportProxyCatalog.For(_store);
-        var candidates = await catalog.FailoverAsync(configName, ct).ConfigureAwait(false);
+        var isXray = XrayClientProfile.IsConfig(config);
+        var candidates = isXray ? null : await catalog.FailoverAsync(configName, ct).ConfigureAwait(false);
         var options = TunnelOptions.Read(configDns?.Servers, _routeTtlSeconds, configTransport, _dnsTransport) with
         {
             Offer = offer, Dns = configDns, ProxyChosen = true,
         };
         _tunnel.SetRouteMemory(new StoredRouteMemory(_store, configName, routing.TunnelApps, routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains));
         _tunnel.FrontAsker = Asker(configName, config);
-        var nodes = await LinkedVpn.DialNodesAsync(_store, configName, config, ct).ConfigureAwait(false);
+        var nodes = isXray ? Array.Empty<LinkedVpnNode>()
+            : await LinkedVpn.DialNodesAsync(_store, configName, config, ct).ConfigureAwait(false);
         var handshaken = candidates is not null;
         var activeText = config;
         var previous = _failedVpn;
@@ -1809,8 +1815,11 @@ internal sealed class LinuxAgent : IDisposable
             return new IpcAck(false, refusal.Detail);
         }
 
-        StartLossProbe(activeText);
-        if (handshaken || await FirstHandshakeAsync(ct).ConfigureAwait(false))
+        if (!isXray)
+        {
+            StartLossProbe(activeText);
+        }
+        if (_tunnel.XrayReady || handshaken || await FirstHandshakeAsync(ct).ConfigureAwait(false))
         {
             _boundStatus = ConnectionStatus.Connected;
             await _handoff.EndAsync().ConfigureAwait(false);
@@ -1839,6 +1848,11 @@ internal sealed class LinuxAgent : IDisposable
     private async Task<TunnelFailure?> StartOriginalAsync(string configName, string config, TunnelRouting routing,
         TunnelOptions options, IReadOnlyList<ProxyReference>? candidates, TransportProxyCatalog catalog, CancellationToken ct)
     {
+        if (XrayClientProfile.IsConfig(config))
+        {
+            return await _tunnel.UpAsync(config, routing, options, ct).ConfigureAwait(false);
+        }
+
         var failure = default(TunnelFailure?);
         if (candidates is null)
         {
@@ -2255,7 +2269,8 @@ internal sealed class LinuxAgent : IDisposable
 
     private SubscriptionService Subscriptions()
     {
-        return new SubscriptionService(_geoHttp, _store, new StoreLibrary(this));
+        var library = new StoreLibrary(this);
+        return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = LinuxXrayProcess.Available };
     }
 
     // The configuration library as a subscription sees it: this agent keeps its configurations in the state store.
@@ -2319,12 +2334,12 @@ internal sealed class LinuxAgent : IDisposable
             return Fail();
         }
 
-        if (XrayLinkCodec.IsImportBlocked(args[1]))
+        if (!LinuxXrayProcess.Available && XrayLinkCodec.IsImportBlocked(args[1]))
         {
             return ProfileImport.XrayImportRefusal();
         }
 
-        if (!VpnLinkCodec.LooksLikeConf(args[1]) && !XrayLinkCodec.TryRead(args[1], out _))
+        if (!VpnLinkCodec.LooksLikeConf(args[1]) && !XrayClientProfile.TryEndpoint(args[1], out _))
         {
             return new IpcAck(false, "the text is not a WireGuard configuration");
         }
@@ -2664,7 +2679,10 @@ internal sealed class LinuxAgent : IDisposable
             return new IpcAck(false, IpcMessage.Key("Transport_InvalidHost"));
         }
 
-        var transport = new ConfigTransport(args[0], IsOn(args[1]), mtu, ipv6, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port, stored?.AllowSignal ?? true, stored?.HoldTraffic ?? true) { ServicesPort = stored?.ServicesPort ?? 0, Ipv6Mode = ipv6Mode };
+        var baseTransport = stored ?? new ConfigTransport(args[0], false);
+        var webSocketEnabled = IsOn(args[1]);
+        var transport = baseTransport.WithTransportSettings(
+            webSocketEnabled, mtu, ipv6, ipv6Mode.Value, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
         var proxies = TransportProxyCatalog.For(_store);
         await proxies.EnsureSelectionAsync(args[0], ct).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(_store,
@@ -3488,10 +3506,29 @@ internal sealed class LinuxAgent : IDisposable
         report.Append("active       : ").Append(_tunnel.Running ? "yes" : "no").Append('\n');
         if (configName is not null && await _store.GetConfigTextAsync(configName, ct).ConfigureAwait(false) is { } text)
         {
-            report.Append("endpoint     : ").Append(WgConfigEditor.GetEndpoint(text) ?? "(none)").Append('\n');
-            report.Append("addresses    : ").Append(string.Join(", ", WgConfigEditor.GetAddresses(text))).Append('\n');
-            report.Append("allowed ips  : ").Append(string.Join(", ", WgConfigEditor.GetAllowedIps(text))).Append('\n');
-            report.Append("mtu          : ").Append(WgConfigEditor.GetMtu(text)).Append('\n');
+            var endpoint = ProfileImport.Address(text);
+            var shownEndpoint = endpoint.Length == 0 ? "(none)" : endpoint;
+            report.Append("endpoint     : ").Append(shownEndpoint).Append('\n');
+            if (XrayClientProfile.IsConfig(text))
+            {
+                var transport = await _store.GetConfigTransportAsync(configName, ct).ConfigureAwait(false);
+                var settings = XrayTunSettings.Resolve(transport);
+                var ipv6 = settings.Ipv6 ? "on" : "off";
+                report.Append("carrier      : Xray TUN\n");
+                report.Append("mtu          : ").Append(settings.Mtu).Append('\n');
+                report.Append("ipv6         : ").Append(ipv6).Append('\n');
+            }
+            else
+            {
+                var addresses = WgConfigEditor.GetAddresses(text);
+                var allowed = WgConfigEditor.GetAllowedIps(text);
+                var mtu = WgConfigEditor.GetMtu(text);
+                var addressesText = string.Join(", ", addresses);
+                var allowedText = string.Join(", ", allowed);
+                report.Append("addresses    : ").Append(addressesText).Append('\n');
+                report.Append("allowed ips  : ").Append(allowedText).Append('\n');
+                report.Append("mtu          : ").Append(mtu).Append('\n');
+            }
         }
 
         var selectedList = await ConfigRouting.AllowedAsync(_store, configName ?? string.Empty, ct).ConfigureAwait(false)
@@ -4437,6 +4474,8 @@ internal sealed class LinuxAgent : IDisposable
         var shown = bound ? (_loss?.Now ?? LinkNow.Unknown) : LinkNow.Unknown;
         var proxy = proxyState.Selections.SingleOrDefault(one => one.Config == name)
             ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
+        var isXray = XrayClientProfile.IsConfig(text);
+        var xray = isXray ? XrayTunSettings.Resolve(transport) : null;
         var entry = new ConfigEntry(
             name,
             ProfileImport.Address(text),
@@ -4447,7 +4486,7 @@ internal sealed class LinuxAgent : IDisposable
             dns?.Servers ?? string.Empty,
             exclusions?.Exclusions ?? string.Empty,
             transport?.Mtu ?? 0,
-            Ipv6Plan.Enabled(transport, text),
+            xray?.Ipv6 ?? Ipv6Plan.Enabled(transport, text),
             handshake,
             reading.RxBitsPerSecond,
             reading.TxBitsPerSecond,
@@ -4458,7 +4497,7 @@ internal sealed class LinuxAgent : IDisposable
             member is { Present: false },
             WgConfigEditor.GetMtu(text),
             transport?.MtuMode ?? MtuMode.Auto,
-            MtuPlan.ResolveForLearnedLink(transport, text),
+            xray?.Mtu ?? MtuPlan.ResolveForLearnedLink(transport, text),
             transport?.UseRouter ?? true,
             transport?.AllowInbound ?? false,
             transport?.InboundNetwork ?? false,
@@ -4489,7 +4528,7 @@ internal sealed class LinuxAgent : IDisposable
             proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
-            IsXray: XrayLinkCodec.IsLink(text), LockedSettings: settings.Locked,
+            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun,
             TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             SubscriptionOfferedRevision: staleRevision,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));

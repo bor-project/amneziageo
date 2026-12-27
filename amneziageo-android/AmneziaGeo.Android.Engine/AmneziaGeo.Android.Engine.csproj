@@ -30,6 +30,11 @@
     <AndroidNativeLibrary Include="native\x86_64\libamneziawg-go.so">
       <Abi>x86_64</Abi>
     </AndroidNativeLibrary>
+    <AndroidNativeLibrary Include="native\arm64-v8a\libamneziageo-xray.so" Abi="arm64-v8a" />
+    <AndroidNativeLibrary Include="native\armeabi-v7a\libamneziageo-xray.so" Abi="armeabi-v7a" />
+    <AndroidNativeLibrary Include="native\x86_64\libamneziageo-xray.so" Abi="x86_64" />
+    <AndroidNativeLibrary Include="native\x86\libamneziageo-xray.so" Abi="x86"
+                          Condition="Exists('native\x86\libamneziawg-go.so')" />
     <!-- 32-bit engine for the Android TV emulator images. -->
     <AndroidNativeLibrary Include="native\x86\libamneziawg-go.so"
                           Condition="Exists('native\x86\libamneziawg-go.so')">
@@ -42,6 +47,11 @@
     <Error Condition="!Exists('%(AndroidNativeLibrary.Identity)')"
            Text="Native engine '%(AndroidNativeLibrary.Identity)' is missing (gitignored artifact). Build it first:%0A  git submodule update --init --recursive%0A  powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\tools\build-engine-android.ps1&quot;%0Aon Linux and macOS:%0A  bash amneziageo-android/tools/build-engine-android.sh" />
   </Target>
+
+  <ItemGroup>
+    <AndroidAsset Include="native\xray\geoip.dat" Link="xray/geoip.dat" />
+    <AndroidAsset Include="native\xray\geosite.dat" Link="xray/geosite.dat" />
+  </ItemGroup>
 
   <Import Project="..\tools\NativeEngine.targets" />
 

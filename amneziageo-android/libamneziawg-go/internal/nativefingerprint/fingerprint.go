@@ -18,7 +18,7 @@ func sourceFingerprint() (string, error) {
 		return "", err
 	}
 	files := make(map[string]string)
-	for _, directory := range []string{"libamneziawg-go", "amneziawg-go"} {
+	for _, directory := range []string{"libamneziawg-go", "amneziawg-go", "libxray"} {
 		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -53,7 +53,7 @@ func sourceFingerprint() (string, error) {
 	}
 	sort.Strings(names)
 	hash := sha256.New()
-	hash.Write([]byte("amneziageo.android-native.v3\n"))
+	hash.Write([]byte("amneziageo.android-native.v4\n"))
 	for _, name := range names {
 		data, err := os.ReadFile(files[name])
 		if err != nil {

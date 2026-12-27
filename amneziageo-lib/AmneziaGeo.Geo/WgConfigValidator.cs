@@ -13,14 +13,16 @@ public sealed class WgConfigFormatException : Exception
     /// ctor
     /// </summary>
     public WgConfigFormatException(string why, string offender, bool unknownKey = false)
-        : base($"{why}: \"{offender}\"")
+        : base(why)
     {
-        Offender = offender;
-        UnknownKey = unknownKey;
+        UnknownKey = unknownKey && offender.Length is > 0 and <= 32
+            && char.IsAsciiLetter(offender[0])
+            && offender.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+        Offender = UnknownKey ? offender : string.Empty;
     }
 
     /// <summary>
-    /// Ключ или строка, на которой разбор остановился.
+    /// Имя неизвестного параметра.
     /// </summary>
     public string Offender { get; }
 
@@ -60,7 +62,8 @@ public static class WgConfigValidator
         var currentPeerHasPublicKey = false;
         var inPeer = false;
 
-        foreach (var rawLine in text.Split('\n'))
+        var source = text.TrimStart('\uFEFF');
+        foreach (var rawLine in source.Split('\n'))
         {
             var line = rawLine;
             var pound = line.IndexOf('#');

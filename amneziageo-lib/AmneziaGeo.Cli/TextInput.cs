@@ -67,13 +67,13 @@ public static class TextInput
 
         if (flags.Value("link") is { Length: > 0 } link)
         {
-            text = link;
+            text = link.TrimStart('\uFEFF');
             return true;
         }
 
         if (flags.Value("text") is { } literal)
         {
-            text = literal;
+            text = literal.TrimStart('\uFEFF');
             return true;
         }
 
@@ -83,7 +83,7 @@ public static class TextInput
             return false;
         }
 
-        text = StandardInput.ReadToEnd();
+        text = StandardInput.ReadToEnd().TrimStart('\uFEFF');
         if (text.Length == 0)
         {
             error = "standard input was empty";

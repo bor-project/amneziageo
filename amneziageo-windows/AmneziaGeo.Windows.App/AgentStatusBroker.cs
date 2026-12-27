@@ -1583,7 +1583,9 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, "invalid websocket host");
         }
 
-        var updated = new ConfigTransport(args[0], on, mtu, useIpv6, mtuMode, useRouter, allowInbound, inboundNetwork, useRouting, host, port, previous?.AllowSignal ?? true, previous?.HoldTraffic ?? true) { ServicesPort = previous?.ServicesPort ?? 0, Ipv6Mode = ipv6Mode };
+        var baseTransport = previous ?? new ConfigTransport(args[0], false);
+        var updated = baseTransport.WithTransportSettings(
+            on, mtu, useIpv6, ipv6Mode.Value, mtuMode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
         var proxies = TransportProxyCatalog.For(store);
         await proxies.EnsureSelectionAsync(args[0], ct).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(store, IsRunningMember(args[0]) ? [args[0]] : [], ct).ConfigureAwait(false);

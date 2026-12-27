@@ -33,6 +33,27 @@ internal static class TunnelDevice
     }
 
     /// <summary>
+    /// Matches installed services to their configuration names.
+    /// </summary>
+    internal static IReadOnlySet<string> ActiveOwners(
+        IEnumerable<string> services,
+        IEnumerable<string> configurations)
+    {
+        var devices = new HashSet<string>(services, StringComparer.OrdinalIgnoreCase);
+        var owners = new HashSet<string>(devices, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in configurations)
+        {
+            var device = NameOf(name);
+            if (devices.Contains(device))
+            {
+                owners.Add(name);
+            }
+        }
+
+        return owners;
+    }
+
+    /// <summary>
     /// The adapter, service and pipe name of a configuration.
     /// </summary>
     public static string NameOf(string configName)

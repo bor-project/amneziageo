@@ -45,6 +45,7 @@ internal sealed class FleetHostedService(
         _handoff?.Dispose();
         _handoff = null;
         _held.Clear();
+        live.SetHandoff(false);
     }
 
     internal static void CollectDestinations(
@@ -70,14 +71,38 @@ internal sealed class FleetHostedService(
         }
     }
 
-    private async Task<bool> ProtectHandoffAsync(CancellationToken ct)
+    private async Task<bool> ProtectHandoffAsync(
+        IReadOnlyCollection<string> changing,
+        CancellationToken ct)
     {
         try
         {
             var addresses = new HashSet<IPAddress>(_held);
-            foreach (var member in _members.Values)
+            var changingCarrier = false;
+            foreach (var name in changing)
             {
-                var name = member.Name;
+                if (!_members.TryGetValue(name, out var member))
+                {
+                    continue;
+                }
+
+                changingCarrier |= member.Duties.CarriesDefault;
+                var connected = member.Control.Connected;
+                var destinations = await RuntimeSnapshotPipe.ReadHandoffAsync(name, logger, ct).ConfigureAwait(false);
+                if (destinations is not null)
+                {
+                    foreach (var destination in destinations)
+                    {
+                        var address = IPAddress.Parse(destination);
+                        addresses.Add(address);
+                    }
+                }
+                else if (connected || member.Control.Connected)
+                {
+                    logger.LogWarning("{Name}: waiting for the tunnel to report its routes before handoff", name);
+                    return false;
+                }
+
                 var config = await store.GetActiveTunnelGeoAsync(name, ct).ConfigureAwait(false);
                 if (config is null || config.Domains.Count == 0)
                 {
@@ -90,23 +115,29 @@ internal sealed class FleetHostedService(
                 {
                     CollectDestinations(addresses, owner.Rules, known.Answers);
                 }
-                if (known is null || known.Answers.Count == 0)
+
+                var id = await store.GetActiveRoutingListIdAsync(name, ct).ConfigureAwait(false);
+                if (id is not null)
                 {
-                    var id = await store.GetActiveRoutingListIdAsync(name, ct).ConfigureAwait(false);
-                    if (id is not null)
-                    {
-                        var saved = await store.ListRoutingAnswersAsync(name, id.Value, ct).ConfigureAwait(false);
-                        CollectDestinations(addresses, owner.Rules, saved);
-                    }
+                    var saved = await store.ListRoutingAnswersAsync(name, id.Value, ct).ConfigureAwait(false);
+                    CollectDestinations(addresses, owner.Rules, saved);
                 }
             }
 
             if (addresses.Count > _held.Count)
             {
-                var next = WindowsFirewall.HoldDestinations(firewallLog, addresses);
+                var network = XrayTunConfiguration.AdapterNetwork;
+                var next = WindowsFirewall.HoldDestinations(firewallLog, addresses, network, XrayTunnelEngine.ProbePort);
                 _handoff?.Dispose();
                 _handoff = next;
                 _held.UnionWith(addresses);
+                logger.LogDebug("Holding {Count} destinations during VPN handoff", _held.Count);
+            }
+
+            if (changingCarrier && _handoff is not null)
+            {
+                live.SetHandoff(true);
+                selected.SignalStatus();
             }
 
             return true;
@@ -327,7 +358,7 @@ internal sealed class FleetHostedService(
         {
             if (leaving.Count > 0)
             {
-                var ready = await ProtectHandoffAsync(ct).ConfigureAwait(false);
+                var ready = await ProtectHandoffAsync(leaving, ct).ConfigureAwait(false);
                 if (!ready)
                 {
                     _retryRules = true;
@@ -348,18 +379,36 @@ internal sealed class FleetHostedService(
             }
         }
 
-        // Raised by place in the chain, one at a time: the carrier arms its leak protection and takes the name
-        // lookups before the reserve joins, instead of racing it for both.
-        foreach (var name in Ordered(wanted))
+        if (change.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var ordered = Ordered(wanted);
+        var (stopping, starting) = PlanChange(ordered, RunningDuties, fleet.For);
+        if (stopping.Count > 0)
+        {
+            var ready = await ProtectHandoffAsync(stopping, ct).ConfigureAwait(false);
+            if (!ready)
+            {
+                _retryRules = true;
+                return;
+            }
+
+            foreach (var name in stopping)
+            {
+                logger.LogInformation("{Name}: reconnecting to change route and DNS duties", name);
+                await StopAsync(name).ConfigureAwait(false);
+            }
+
+            moved = true;
+        }
+
+        foreach (var name in starting)
         {
             if (change.IsCancellationRequested)
             {
                 break;
-            }
-
-            if (_members.ContainsKey(name))
-            {
-                continue;
             }
 
             await StartAsync(name, ct).ConfigureAwait(false);
@@ -369,51 +418,18 @@ internal sealed class FleetHostedService(
 
         if (moved)
         {
-            await SquarePeersAsync(ct);
+            await SquarePeersAsync(ct).ConfigureAwait(false);
         }
 
-        // Leaves a set that moved meanwhile to the pass that follows.
         if (change.IsCancellationRequested)
         {
             return;
         }
 
-        // A tunnel reads its duties at bring-up, so one that has gained or lost the default route - the tunnel
-        // ahead of it left the set - is dialled again; readdressed rules it takes up while it runs.
-        // Every such tunnel is down before any comes back, so the one taking the lookups over finds them let go.
-        var redialled = Ordered([.. _members.Values.Where(member => fleet.For(member.Name) != member.Duties).Select(member => member.Name)]);
-        if (redialled.Count > 0)
-        {
-            var ready = await ProtectHandoffAsync(ct).ConfigureAwait(false);
-            if (!ready)
-            {
-                _retryRules = true;
-                return;
-            }
-        }
-
-        var stopping = Enumerable.Reverse(redialled);
-        foreach (var name in stopping)
-        {
-            logger.LogInformation("{Name}: what it carries changed, so it is connected again to take it up", name);
-            await StopAsync(name);
-        }
-
-        foreach (var name in redialled)
-        {
-            if (change.IsCancellationRequested)
-            {
-                return;
-            }
-
-            await StartAsync(name, ct).ConfigureAwait(false);
-            await SettleAsync(name, change).ConfigureAwait(false);
-        }
-
         _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
         var receivers = Receivers(wanted);
         var recipients = receivers.Select(member => member.Name);
-        var readdressed = _retryRules || moved || redialled.Count > 0
+        var readdressed = _retryRules || moved
             || !_appliedMembers.SetEquals(recipients)
             || receivers.Any(member => fleet.StampOf(member.Name) != member.Stamp);
         if (readdressed)
@@ -425,9 +441,26 @@ internal sealed class FleetHostedService(
             }
         }
 
-        if (wanted.Count == 0 || (receivers.Length > 0 && !change.IsCancellationRequested))
+        if (_handoff is not null && !change.IsCancellationRequested)
         {
-            ReleaseHandoff();
+            var carrier = fleet.Carrier;
+            if (wanted.Count == 0 || (carrier is null && receivers.Length > 0))
+            {
+                ReleaseHandoff();
+            }
+            else if (carrier is not null && live.ConnectedCarrier(carrier) is not null)
+            {
+                var guarded = await GuardedAsync(carrier, ct).ConfigureAwait(false);
+                if (!change.IsCancellationRequested && guarded && live.ConnectedCarrier(carrier) is not null)
+                {
+                    ReleaseHandoff();
+                    selected.SignalStatus();
+                }
+                else
+                {
+                    _retryRules = true;
+                }
+            }
         }
 
         // The tunnel that holds the lookups of the machine reads again which names the others carry.
@@ -435,6 +468,47 @@ internal sealed class FleetHostedService(
         {
             _ = Task.Run(() => RuntimeSnapshotPipe.Send(name, RuntimeSnapshotPipe.OpLent, logger), CancellationToken.None);
         }
+    }
+
+    private async Task<bool> GuardedAsync(string name, CancellationToken ct)
+    {
+        var serviceName = TunnelPaths.ServiceName(name);
+        using var service = new ServiceStatusWatch(serviceName);
+        var pid = service.Read()?.RunningPid ?? 0;
+        if (pid == 0)
+        {
+            return false;
+        }
+
+        var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, true, logger, ct).ConfigureAwait(false);
+        return peer is { Guarded: true } && service.Read()?.RunningPid == pid;
+    }
+
+    private TunnelDuties? RunningDuties(string name) => _members.GetValueOrDefault(name)?.Duties;
+
+    internal static (IReadOnlyList<string> Stop, IReadOnlyList<string> Start) PlanChange(
+        IReadOnlyList<string> ordered,
+        Func<string, TunnelDuties?> running,
+        Func<string, TunnelDuties> requested)
+    {
+        var stopping = new List<string>();
+        var starting = new List<string>();
+        foreach (var name in ordered)
+        {
+            var duties = running(name);
+            if (duties is null)
+            {
+                starting.Add(name);
+            }
+            else if (duties != requested(name))
+            {
+                stopping.Add(name);
+                starting.Add(name);
+            }
+        }
+
+        stopping.Reverse();
+        return (stopping, starting);
     }
 
     /// <summary>
@@ -477,12 +551,27 @@ internal sealed class FleetHostedService(
         }
     }
 
-    private async Task WritePeersAsync(IReadOnlyList<string> standing, CancellationToken ct)
+    private Task WritePeersAsync(IReadOnlyList<string> standing, CancellationToken ct)
+    {
+        return PublishPeersAsync(store, standing, includeAdapters: true, ct);
+    }
+
+    internal static async Task PublishPeersAsync(
+        IStateStore store,
+        IReadOnlyList<string> standing,
+        bool includeAdapters,
+        CancellationToken ct)
     {
         foreach (var name in standing)
         {
             var others = standing.Where(peer => !string.Equals(peer, name, StringComparison.Ordinal));
             var peers = string.Join('\n', others);
+            if (includeAdapters)
+            {
+                var adapterKey = TunnelPaths.AdapterPeersKey(name);
+                await store.SetSettingAsync(adapterKey, peers, ct).ConfigureAwait(false);
+            }
+
             var key = TunnelPaths.PeersKey(name);
             await store.SetSettingAsync(key, peers, ct).ConfigureAwait(false);
         }
@@ -514,7 +603,16 @@ internal sealed class FleetHostedService(
                 }
             }
 
-            await WritePeersAsync(names, ct).ConfigureAwait(false);
+            if (_changedApps.Overlaps(names))
+            {
+                var protectedApps = await ProtectHandoffAsync(_changedApps, ct).ConfigureAwait(false);
+                if (!protectedApps)
+                {
+                    return false;
+                }
+            }
+
+            await PublishPeersAsync(store, names, includeAdapters: false, ct).ConfigureAwait(false);
             using var batch = CancellationTokenSource.CreateLinkedTokenSource(change, active);
             var ready = await HandoffAsync(names, SendAsync, batch.Token).ConfigureAwait(false);
             if (!ready)
@@ -616,7 +714,7 @@ internal sealed class FleetHostedService(
         var duties = fleet.For(name);
         var member = factory.Start(name, duties, fleet.StampOf(name), ct);
         _members[name] = member;
-        live.Publish(name, member.Control);
+        live.Publish(name, member.Control, member.Duties);
         _ = WatchAsync(member, member.Stop.Token);
         logger.LogInformation("{Name}: connecting as one of {Count} tunnel(s); it {Carries} what no rule sends elsewhere",
             name, _members.Count, duties.CarriesDefault ? "carries" : "does not carry");

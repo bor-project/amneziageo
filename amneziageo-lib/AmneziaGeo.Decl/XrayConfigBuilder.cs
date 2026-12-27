@@ -10,7 +10,12 @@ public sealed record XrayTunInput(
     IReadOnlyList<string>? SystemRoutes = null,
     string? OutboundInterface = null);
 
-public sealed record XrayDnsInput(int Port, string DefaultResolver, string? FakePool = null, JsonObject? Hosts = null);
+public sealed record XrayDnsInput(
+    int Port,
+    string DefaultResolver,
+    string? FakePool = null,
+    JsonObject? Hosts = null,
+    string? TunAddress = null);
 
 public static class XrayConfigBuilder
 {
@@ -160,14 +165,17 @@ public static class XrayConfigBuilder
         }
 
         config["dns"] = resolver;
-        inbounds.Add(new JsonObject
+        if (input.TunAddress is null)
         {
-            ["listen"] = "127.0.0.1",
-            ["port"] = input.Port,
-            ["tag"] = "ageo-dns-in",
-            ["protocol"] = "tunnel",
-            ["settings"] = new JsonObject { ["address"] = "127.0.0.1", ["port"] = 53, ["network"] = "tcp" },
-        });
+            inbounds.Add(new JsonObject
+            {
+                ["listen"] = "127.0.0.1",
+                ["port"] = input.Port,
+                ["tag"] = "ageo-dns-in",
+                ["protocol"] = "tunnel",
+                ["settings"] = new JsonObject { ["address"] = "127.0.0.1", ["port"] = 53, ["network"] = "tcp" },
+            });
+        }
         outbounds.Add(new JsonObject
         {
             ["tag"] = "ageo-dns-out",
@@ -180,6 +188,13 @@ public static class XrayConfigBuilder
             ["inboundTag"] = new JsonArray("ageo-dns-in"),
             ["outboundTag"] = "ageo-dns-out",
         };
+        if (input.TunAddress is { } tunAddress)
+        {
+            route["inboundTag"] = new JsonArray("tun");
+            route["ip"] = new JsonArray(tunAddress);
+            route["port"] = "53";
+        }
+
         var routing = config["routing"] as JsonObject ?? new JsonObject();
         var rules = routing["rules"] as JsonArray ?? new JsonArray();
         rules.Insert(0, route);

@@ -74,6 +74,8 @@ internal static class TunnelPaths
         return $"tunnel-peers:{name}";
     }
 
+    public static string AdapterPeersKey(string name) => $"tunnel-adapter-peers:{name}";
+
     /// <summary>
     /// Reads the tunnels standing alongside one.
     /// </summary>

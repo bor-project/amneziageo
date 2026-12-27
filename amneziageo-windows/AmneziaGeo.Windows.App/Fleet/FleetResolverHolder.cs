@@ -18,7 +18,7 @@ internal sealed class FleetResolverHolder(AgentControl control, AgentMode mode, 
             }
 
             var carrier = fleet.Carrier;
-            return carrier is not null && live.Of(carrier) is { Running: true } holder ? holder : null;
+            return carrier is null ? null : live.Carrier(carrier);
         }
     }
 }

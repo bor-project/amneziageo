@@ -7,9 +7,18 @@ public static class ProfileChoiceCommands
     /// <summary>
     /// Сохраняет параметры TUN профиля Xray.
     /// </summary>
+    public static Task<IpcAck> SetXrayTunAsync(
+        IStateStore store,
+        IReadOnlyList<string> args,
+        CancellationToken ct = default)
+    {
+        return SetXrayTunAsync(store, args, store.GetConfigTextAsync, ct);
+    }
+
     public static async Task<IpcAck> SetXrayTunAsync(
         IStateStore store,
         IReadOnlyList<string> args,
+        Func<string, CancellationToken, Task<string?>> readText,
         CancellationToken ct = default)
     {
         if (args.Count != 2 || !XrayTunOptions.TryRead(args[1], out var options))
@@ -19,7 +28,7 @@ public static class ProfileChoiceCommands
         }
 
         var name = args[0];
-        var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        var text = await readText(name, ct).ConfigureAwait(false);
         if (!XrayClientProfile.IsConfig(text))
         {
             return new(false, "unknown-config");
@@ -40,9 +49,18 @@ public static class ProfileChoiceCommands
     /// <summary>
     /// Сохраняет изменённые пользователем параметры профиля.
     /// </summary>
+    public static Task<IpcAck> SetAsync(
+        IStateStore store,
+        IReadOnlyList<string> args,
+        CancellationToken ct = default)
+    {
+        return SetAsync(store, args, store.GetConfigTextAsync, ct);
+    }
+
     public static async Task<IpcAck> SetAsync(
         IStateStore store,
         IReadOnlyList<string> args,
+        Func<string, CancellationToken, Task<string?>> readText,
         CancellationToken ct = default)
     {
         if (args.Count != 8)
@@ -51,7 +69,7 @@ public static class ProfileChoiceCommands
         }
 
         var name = args[0];
-        var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        var text = await readText(name, ct).ConfigureAwait(false);
         if (!XrayClientProfile.TryEndpoint(text, out _))
         {
             return new(false, "unknown-config");

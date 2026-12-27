@@ -317,6 +317,44 @@ public sealed class ConfigCommandsTests : IDisposable
         Assert.Equal("off", Cells(lines[2])[8]);
     }
 
+    [Theory]
+    [InlineData("vless://89025c9d-283b-4b79-9c5f-954a9c16e802@node.example:443?security=none")]
+    [InlineData("""{"outbounds":[{"protocol":"vless","settings":{"address":"node.example","port":443,"id":"89025c9d-283b-4b79-9c5f-954a9c16e802","encryption":"none"}}]}""")]
+    public async Task ConfigImport_PassesXrayProfilesToTheAgent(string profile)
+    {
+        var link = new Link([]);
+        var args = new[] { "import", "test-xray", "--text", profile };
+        var result = await ConfigCommands.RunAsync(link, args);
+
+        Assert.Equal(Exit.Ok, result);
+        Assert.Equal([IpcContract.OpImportConfig], link.Sent);
+        Assert.Equal(["test-xray", profile], link.Args[0]);
+    }
+
+    [Theory]
+    [InlineData("edit")]
+    [InlineData("import")]
+    public async Task ConfigStreamStripsByteOrderMark(string operation)
+    {
+        const string profile = "vless://89025c9d-283b-4b79-9c5f-954a9c16e802@node.example:443?security=none";
+        var link = new Link([]);
+        var args = new[] { operation, "sample", "--stdin" };
+        var original = TextInput.StandardInput;
+        var source = "\uFEFF" + profile;
+        using var input = new StringReader(source);
+        try
+        {
+            TextInput.StandardInput = input;
+            var result = await ConfigCommands.RunAsync(link, args).ConfigureAwait(false);
+            Assert.Equal(Exit.Ok, result);
+            Assert.Equal(["sample", profile], link.Args[0]);
+        }
+        finally
+        {
+            TextInput.StandardInput = original;
+        }
+    }
+
     // Splits one printed row into its cells, which stand at least two spaces apart.
     private static string[] Cells(string line) =>
         line.Split("  ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

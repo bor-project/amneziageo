@@ -6,6 +6,32 @@ namespace AmneziaGeo.Tests;
 public sealed class ConfigTransportChangesTests
 {
     [Fact]
+    public void TransportUpdateRetainsProfileChoicesAndXraySettings()
+    {
+        var tun = new XrayTunOptions(FakeDns: XrayFakeDnsMode.Client, Sniffing: XraySniffingMode.On);
+        var original = new ConfigTransport("vpn", false, 1360, AllowSignal: false, HoldTraffic: false)
+        {
+            Choices = ProfileChoice.Ipv6 | ProfileChoice.Mtu | ProfileChoice.Routing,
+            XrayTun = tun,
+            ServicesPort = 9443,
+            Ipv6Mode = Ipv6Mode.On,
+            UseIpv6 = true,
+        };
+        var updated = original.WithTransportSettings(
+            false, 1380, false, Ipv6Mode.Off, MtuMode.Custom, true, false, false, false, "", 0);
+        var expected = original with
+        {
+            Mtu = 1380,
+            MtuMode = MtuMode.Custom,
+            UseIpv6 = false,
+            Ipv6Mode = Ipv6Mode.Off,
+            UseRouting = false,
+        };
+
+        Assert.Equal(expected, updated);
+    }
+
+    [Fact]
     public void DefaultsAndUnusedLegacyFieldsDoNotRequireReconnect()
     {
         var transport = new ConfigTransport("vpn", false, 0);

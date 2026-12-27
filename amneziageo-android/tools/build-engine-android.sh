@@ -9,6 +9,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANDROID_DIR="$(cd "$HERE/.." && pwd)"
 MODULE="$ANDROID_DIR/libamneziawg-go"
+XRAY_MODULE="$ANDROID_DIR/libxray"
 SUBMODULE="$ANDROID_DIR/amneziawg-go"
 OUT_ROOT="$ANDROID_DIR/AmneziaGeo.Android.Engine/native"
 
@@ -137,6 +138,7 @@ fi
 echo
 echo "== toolchain: $("$go_bin" version) =="
 echo "   NDK $NDK (API $API)"
+bash "$ANDROID_DIR/../amneziageo-linux/tools/get-xray.sh" amd64 "$OUT_ROOT/xray"
 
 cd "$MODULE"
 export PATH="$(dirname "$go_bin"):$PATH"
@@ -170,6 +172,17 @@ for abi in $ABIS; do
   CXX="$NDK_BIN/$triple$API-clang++" \
     "$go_bin" build -buildmode c-shared -buildvcs=false -ldflags "-w -s -X runtime.godebugDefault=$godebug" -trimpath \
       -o "$out_dir/libamneziawg-go.so"
+  echo "== building $abi/libamneziageo-xray.so =="
+  (
+    cd "$XRAY_MODULE"
+    GOARCH="$(goarch_of "$abi")" \
+    GOARM="$([ "$abi" = "armeabi-v7a" ] && echo 7 || echo '')" \
+    CC="$NDK_BIN/$triple$API-clang" \
+    CXX="$NDK_BIN/$triple$API-clang++" \
+      "$go_bin" build -buildmode c-shared -buildvcs=false -ldflags "-w -s -checklinkname=0" -trimpath \
+        -o "$out_dir/libamneziageo-xray.so"
+  )
+  rm -f "$out_dir/libamneziageo-xray.h"
   printf '%s\n' "$native_fingerprint" > "$out_dir/native-source.sha256"
 
   rm -f "$out_dir/libamneziawg-go.h"

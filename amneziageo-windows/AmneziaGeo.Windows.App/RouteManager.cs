@@ -105,14 +105,25 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
         var (hop, interfaceIndex) = EndpointHop(endpoint);
         var six = endpoint.AddressFamily == AddressFamily.InterNetworkV6;
         var prefix = (byte)(six ? 128 : 32);
-        if (interfaceIndex == 0 || !six && hop is null)
+        var (reachable, gateway) = PlanEndpointRoute(endpoint, interfaceIndex, hop);
+        if (!reachable)
         {
-            RouteLog.Write("endpoint-excl", $"{endpoint}/{prefix}", "physical gw", ok: false, "no gateway found");
+            RouteLog.Write("endpoint-excl", $"{endpoint}/{prefix}", "physical gw", ok: false, "no route found");
             return false;
         }
 
-        var gateway = hop ?? IPAddress.IPv6Any;
-        var row = six ? NewRowV6(endpoint, prefix, interfaceIndex, ToHop(gateway)) : NewRow(endpoint, prefix, interfaceIndex, gateway);
+        if (gateway is null)
+        {
+            return true;
+        }
+
+        var row = six ? CreateV6() : NewRow(endpoint, prefix, interfaceIndex, gateway);
+        MIB_IPFORWARD_ROW2 CreateV6()
+        {
+            var nextHop = ToHop(gateway);
+            return NewRowV6(endpoint, prefix, interfaceIndex, nextHop);
+        }
+
         var result = CreateIpForwardEntry2(ref row);
         var ok = result is NoError or ErrorObjectAlreadyExists;
         var record = RouteStateFile.Through(endpoint.ToString(), interfaceIndex, gateway.ToString());
@@ -126,11 +137,35 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
         return ok;
     }
 
+    internal static (bool Reachable, IPAddress? Gateway) PlanEndpointRoute(
+        IPAddress endpoint,
+        uint interfaceIndex,
+        IPAddress? hop)
+    {
+        if (interfaceIndex == 0 || hop is not null && hop.AddressFamily != endpoint.AddressFamily)
+        {
+            return (false, null);
+        }
+
+        if (IPAddress.IsLoopback(endpoint))
+        {
+            return (true, null);
+        }
+
+        var direct = endpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
+        return (true, hop ?? direct);
+    }
+
     /// <summary>
     /// Removes the endpoint host route.
     /// </summary>
     public void RemoveEndpointExclusion(string name, IPAddress endpoint)
     {
+        if (IPAddress.IsLoopback(endpoint))
+        {
+            return;
+        }
+
         using var turn = TakeRoutesTurn();
         var path = TunnelPaths.RouteStateFile(name);
         var held = RouteStateFile.HeldElsewhere(path, TunnelPaths.RouteStateFiles());
@@ -1230,6 +1265,60 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
         byte actualPrefix)
     {
         return adapter == actualAdapter && prefix == actualPrefix;
+    }
+
+    internal (bool Available, Action? Release) AcquireProbeRoute(IPAddress address, uint index)
+    {
+        if (address.AddressFamily != AddressFamily.InterNetwork || index == 0
+            || ConvertInterfaceIndexToLuid(index, out var luid) != NoError)
+        {
+            return default;
+        }
+
+        var row = NewRow(address, 32, index, null);
+        row.InterfaceLuid = luid;
+        var owner = new HostRoute(row.DestinationPrefix.Prefix.sin_addr, 0, index, luid, row.Metric, Environment.TickCount64);
+        var key = KeyOf(address, 32, index);
+        var result = CreateIpForwardEntry2(ref row);
+        return ProbeRouteResult(result, Exists, Release);
+
+        bool Exists()
+        {
+            return GetIpForwardEntry2(ref row) == NoError
+                && row.InterfaceLuid == luid && row.InterfaceIndex == index
+                && row.DestinationPrefix.PrefixLength == 32
+                && row.DestinationPrefix.Prefix.sin_addr == owner.Address && row.NextHop.sin_addr == 0;
+        }
+
+        void Release()
+        {
+            lock (_addedLock)
+            {
+                if (_added.ContainsKey(key))
+                {
+                    return;
+                }
+
+                var status = DeleteOwnedHostRoute(owner);
+                if (status is not (NoError or ErrorNotFound))
+                {
+                    logger.LogWarning("Could not remove the probe route to {Address} on adapter {Index}, error {Status}", address, index, status);
+                }
+            }
+        }
+    }
+
+    internal static (bool Available, Action? Release) ProbeRouteResult(
+        uint status,
+        Func<bool> exists,
+        Action release)
+    {
+        return status switch
+        {
+            NoError => (true, release),
+            ErrorObjectAlreadyExists when exists() => (true, null),
+            _ => default,
+        };
     }
 
     private bool ConfirmTunnelRoute(

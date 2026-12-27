@@ -38,6 +38,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpRules = "rules";
     public const string OpPrepareRules = "prepare-rules";
     public const string OpKnownNames = "known-names";
+    internal const string OpHandoff = "handoff-destinations";
     public const string OpOffer = "offer";
 
     /// <summary>
@@ -159,7 +160,7 @@ internal static class RuntimeSnapshotPipe
     }
 
     private static bool IsServiceOperation(string operation) =>
-        operation is OpKnownNames or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer;
+        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer;
 
     private static async Task AnswerAsync(
         NamedPipeServerStream server,
@@ -281,6 +282,14 @@ internal static class RuntimeSnapshotPipe
     {
         var operation = requireGuard ? OpGuardedVpnPeer : OpVpnPeer;
         return ReadAsync<VpnPeer>(tunnel, operation, logger, ct, pid, timeoutMs: 10_000);
+    }
+
+    internal static Task<string[]?> ReadHandoffAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        return ReadAsync<string[]>(tunnel, OpHandoff, logger, ct);
     }
 
     internal static Task<Fleet.KnownNames?> ReadKnownNamesAsync(string tunnel, ILogger logger, CancellationToken ct)

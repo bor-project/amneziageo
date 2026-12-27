@@ -178,9 +178,9 @@ internal static class ConfigCommands
 
         var imported = VpnLinkCodec.TryDecode(text);
         var confText = imported?.ConfText ?? text;
-        if (!VpnLinkCodec.LooksLikeConf(confText))
+        if (!VpnLinkCodec.LooksLikeConf(confText) && !XrayClientProfile.TryEndpoint(confText, out _))
         {
-            return Reply.Usage("the input is not a configuration: expected wg-quick text, a vpn:// link, an http(s) address or the text of a QR code");
+            return Reply.Usage("expected an AmneziaWG configuration, Xray JSON, a VPN link or a subscription URL");
         }
 
         var name = flags.Positional.Count > 0

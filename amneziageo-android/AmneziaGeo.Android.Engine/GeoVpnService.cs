@@ -44,7 +44,7 @@ public enum VpnStage
     Process = ":vpn",
     ForegroundServiceType = ForegroundService.TypeSpecialUse)]
 [IntentFilter(new[] { "android.net.VpnService" })]
-public sealed class GeoVpnService : VpnService
+public sealed partial class GeoVpnService : VpnService
 {
     /// <summary>
     /// Whether the service lives in this process.
@@ -698,7 +698,7 @@ public sealed class GeoVpnService : VpnService
     private void OnUnderlayChanged()
     {
         WakeDial();
-        if (_stage != VpnStage.Connected || _handle < 0)
+        if (_stage != VpnStage.Connected || _handle < 0 && _xray is null)
         {
             return;
         }
@@ -722,6 +722,12 @@ public sealed class GeoVpnService : VpnService
         }
 
         _recovery.Reset();
+        if (_xray is not null)
+        {
+            Reraise("the network under Xray changed; raising the session again");
+            return;
+        }
+
         if (_xhttp is not null || VpnBridge.ReadRequest()?.TransportProxy is not null)
         {
             Reraise("the network under the transport proxy changed; raising the session again");
@@ -819,7 +825,7 @@ public sealed class GeoVpnService : VpnService
     // the link stopped carrying - and what it takes does not.
     private bool Reraise(string why)
     {
-        if (_stage != VpnStage.Connected || _handle < 0)
+        if (_stage != VpnStage.Connected || _handle < 0 && _xray is null)
         {
             return false;
         }
@@ -988,6 +994,11 @@ public sealed class GeoVpnService : VpnService
 
     private static IReadOnlyList<DialProbeTarget> DialTargets(VpnRequest request)
     {
+        if (XrayClientProfile.TryEndpoint(request.Config, out var endpoint))
+        {
+            return [new DialProbeTarget(endpoint.IdnHost, endpoint.Port, true)];
+        }
+
         if (request.ProxyCandidates is { } candidates)
         {
             return [.. candidates.Select(proxy => DialProbeTarget.FromConfig(request.Config, proxy))];
@@ -1005,6 +1016,11 @@ public sealed class GeoVpnService : VpnService
     private async Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
         bool repair, string? failedId, CancellationToken ct)
     {
+        if (XrayClientProfile.Read(request.Config) is { } xray)
+        {
+            return await BringUpXrayAsync(plan, request, xray, ct).ConfigureAwait(false);
+        }
+
         if (repair && VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
         {
             request = request with { Linked = current.Linked };
@@ -1937,7 +1953,8 @@ public sealed class GeoVpnService : VpnService
                 + "rises on another");
         }
 
-        return BuildTunnel(config, name, appMode, appList, bypassApps, mtu, ipv6, routes, servers, proxyPort, excluded, out error);
+        var addresses = WgConfigEditor.GetAddresses(config);
+        return BuildTunnel(addresses, name, appMode, appList, bypassApps, mtu, ipv6, routes, servers, excluded, out error);
     }
 
     // Names the parts a tun is built from.
@@ -2724,7 +2741,7 @@ public sealed class GeoVpnService : VpnService
     // tun altogether - the applications then get an unreachable address family instead of a silent stall, and the
     // VPN holds every uid, so nothing slips out beside it.
     private ParcelFileDescriptor? BuildTunnel(
-        string config,
+        IReadOnlyList<string> addresses,
         string name,
         string? appMode,
         string[]? appList,
@@ -2733,7 +2750,6 @@ public sealed class GeoVpnService : VpnService
         bool ipv6,
         IReadOnlyList<string> routes,
         IReadOnlyList<string> servers,
-        int proxyPort,
         IReadOnlyList<string> excluded,
         out string? error)
     {
@@ -2743,7 +2759,7 @@ public sealed class GeoVpnService : VpnService
             var builder = new Builder(this);
             builder.SetSession(name);
 
-            foreach (var address in WgConfigEditor.GetAddresses(config))
+            foreach (var address in addresses)
             {
                 if (!ipv6 && IsIpv6(address))
                 {
@@ -2909,8 +2925,9 @@ public sealed class GeoVpnService : VpnService
     {
         // Announces the swap before the replacement is established.
         AwgEngine.PrepareSwap(handle, true);
-        var pfd = BuildTunnel(shape.Config, shape.Name, shape.AppMode, shape.AppList, shape.BypassApps, shape.Mtu,
-            shape.Ipv6, shape.Routes, shape.Servers, shape.ProxyPort, excluded, out error);
+        var addresses = WgConfigEditor.GetAddresses(shape.Config);
+        var pfd = BuildTunnel(addresses, shape.Name, shape.AppMode, shape.AppList, shape.BypassApps, shape.Mtu,
+            shape.Ipv6, shape.Routes, shape.Servers, excluded, out error);
         if (pfd is null)
         {
             AwgEngine.PrepareSwap(handle, false);
@@ -3259,6 +3276,11 @@ public sealed class GeoVpnService : VpnService
     // process, and neither changes while the tunnel stands.
     private string? ResolveOwner(System.Net.IPEndPoint peer, System.Net.IPEndPoint destination)
     {
+        return ResolveOwner(peer, destination, TcpProtocol);
+    }
+
+    private string? ResolveOwner(System.Net.IPEndPoint peer, System.Net.IPEndPoint destination, int protocol)
+    {
         try
         {
             if (Build.VERSION.SdkInt < BuildVersionCodes.Q)
@@ -3269,7 +3291,7 @@ public sealed class GeoVpnService : VpnService
             var manager = _connectivity ??= (ConnectivityManager?)GetSystemService(ConnectivityService);
             var remote = new InetSocketAddress(destination.Address.ToString(), destination.Port);
             var local = new InetSocketAddress(peer.Address.ToString(), peer.Port);
-            var uid = manager?.GetConnectionOwnerUid(TcpProtocol, local, remote) ?? -1;
+            var uid = manager?.GetConnectionOwnerUid(protocol, local, remote) ?? -1;
             if (uid < 0)
             {
                 return null;
@@ -3413,7 +3435,17 @@ public sealed class GeoVpnService : VpnService
             var handle = _handle;
             if (handle < 0)
             {
-                return;
+                if (_xray is null)
+                {
+                    return;
+                }
+
+                if (_proxy is { } proxy)
+                {
+                    TellProxy(proxy, false);
+                }
+
+                continue;
             }
 
             reports++;
@@ -5009,6 +5041,8 @@ public sealed class GeoVpnService : VpnService
             _carrier = null;
             _xhttp?.Dispose();
             _xhttp = null;
+            _xray?.Dispose();
+            _xray = null;
             if (_handle >= 0)
             {
                 KeepHotDirect();

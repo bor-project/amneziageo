@@ -14,6 +14,21 @@ public sealed record TrafficFilter(TrafficProtocol Protocol, ushort FromPort, us
 {
     public const string Prefix = "flow=";
 
+    public static IReadOnlyList<TrafficFilter> ReadBlocked(IEnumerable<GeoRule> rules)
+    {
+        var filters = new List<TrafficFilter>();
+        foreach (var rule in rules)
+        {
+            if (rule.Kind == GeoRuleKind.App && rule.Role == RouteRole.Block
+                && TryRead(rule.Value, out var filter))
+            {
+                filters.Add(filter);
+            }
+        }
+
+        return filters;
+    }
+
     public static bool TryRead(string value, out TrafficFilter filter)
     {
         filter = null!;

@@ -1,3 +1,5 @@
+using AmneziaGeo.Ipc.Fleet;
+
 namespace AmneziaGeo.Windows.App.Fleet;
 
 /// <summary>
@@ -10,13 +12,14 @@ internal sealed class FleetLive
     private const long HoldMs = 20_000;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, AgentControl> _up = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AgentControl Control, TunnelDuties Duties)> _up = new(StringComparer.Ordinal);
 
     // The tunnels that have stood at least once, and when the ones standing no longer lost the link.
     private readonly HashSet<string> _stood = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _fell = new(StringComparer.Ordinal);
     private CancellationTokenSource _change = new();
     private long _settledRevision = -1;
+    private bool _handoff;
     private TaskCompletionSource _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -90,7 +93,7 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
-            return wanted.All(name => _up.TryGetValue(name, out var control) && control.Connected);
+            return wanted.All(name => _up.TryGetValue(name, out var member) && member.Control.Connected);
         }
     }
 
@@ -129,11 +132,14 @@ internal sealed class FleetLive
     /// <summary>
     /// Puts a raised tunnel on the list.
     /// </summary>
-    public void Publish(string name, AgentControl control)
+    public void Publish(
+        string name,
+        AgentControl control,
+        TunnelDuties? duties = null)
     {
         lock (_gate)
         {
-            _up[name] = control;
+            _up[name] = (control, duties ?? TunnelDuties.None);
         }
     }
 
@@ -157,9 +163,9 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
-            if (_up.Remove(oldName, out var control))
+            if (_up.Remove(oldName, out var member))
             {
-                _up[newName] = control;
+                _up[newName] = member;
             }
 
             if (_stood.Remove(oldName))
@@ -182,6 +188,7 @@ internal sealed class FleetLive
         lock (_gate)
         {
             _up.Clear();
+            _handoff = false;
             _stood.Clear();
             _fell.Clear();
             _settledRevision = -1;
@@ -201,14 +208,14 @@ internal sealed class FleetLive
             var fallen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in _up)
             {
-                if (pair.Value.ConnectFailed)
+                if (pair.Value.Control.ConnectFailed)
                 {
                     _fell.Remove(pair.Key);
                     fallen.Add(pair.Key);
                     continue;
                 }
 
-                if (pair.Value.Connected)
+                if (pair.Value.Control.Connected)
                 {
                     _stood.Add(pair.Key);
                     _fell.Remove(pair.Key);
@@ -248,7 +255,7 @@ internal sealed class FleetLive
             var readings = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var pair in _up)
             {
-                var rtt = pair.Value.Link.RttMs;
+                var rtt = pair.Value.Control.Link.RttMs;
                 if (rtt >= 0)
                 {
                     readings[pair.Key] = rtt;
@@ -268,7 +275,7 @@ internal sealed class FleetLive
         {
             lock (_gate)
             {
-                return _up.Values.Any(control => control.RestartRequired);
+                return _up.Values.Any(member => member.Control.RestartRequired);
             }
         }
     }
@@ -280,7 +287,7 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
-            return [.. _up];
+            return [.. _up.Select(pair => KeyValuePair.Create(pair.Key, pair.Value.Control))];
         }
     }
 
@@ -291,7 +298,38 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
-            return _up.GetValueOrDefault(name);
+            return _up.GetValueOrDefault(name).Control;
+        }
+    }
+
+    internal void SetHandoff(bool active)
+    {
+        lock (_gate)
+        {
+            _handoff = active;
+        }
+    }
+
+    public AgentControl? Carrier(string name) => FindCarrier(name, requireReleased: true);
+
+    internal AgentControl? ConnectedCarrier(string name) => FindCarrier(name, requireReleased: false);
+
+    private AgentControl? FindCarrier(string name, bool requireReleased)
+    {
+        lock (_gate)
+        {
+            if (requireReleased && _handoff)
+            {
+                return null;
+            }
+
+            if (_up.TryGetValue(name, out var member) && member.Duties == TunnelDuties.Sole
+                && member.Control is { Running: true, Connected: true })
+            {
+                return member.Control;
+            }
+
+            return null;
         }
     }
 }

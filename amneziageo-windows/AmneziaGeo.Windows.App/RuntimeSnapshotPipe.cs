@@ -261,6 +261,9 @@ internal static class RuntimeSnapshotPipe
         CancellationToken ct) =>
         ReadAsync<ProtectionSignal>(tunnel, OpProtection, logger, ct);
 
+    internal static Task<string?> RefreshPeerAdaptersAsync(string tunnel, ILogger logger, CancellationToken ct) =>
+        ReadAsync<string>(tunnel, OpPeers, logger, ct, parse: static reply => reply);
+
     internal static Task<string?> RefreshLogSettingsAsync(string tunnel, ILogger logger)
     {
         return ReadAsync<string>(tunnel, OpLogSettings, logger, CancellationToken.None);
@@ -315,7 +318,8 @@ internal static class RuntimeSnapshotPipe
         ILogger logger,
         CancellationToken ct,
         uint? expectedPid = null,
-        int timeoutMs = ConnectTimeoutMs) where T : class
+        int timeoutMs = ConnectTimeoutMs,
+        Func<string, T?>? parse = null) where T : class
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeoutMs);
@@ -345,7 +349,7 @@ internal static class RuntimeSnapshotPipe
             await client.FlushAsync(deadline.Token).ConfigureAwait(false);
             using var reader = new StreamReader(client, Encoding.UTF8);
             var reply = await reader.ReadToEndAsync(deadline.Token).ConfigureAwait(false);
-            return System.Text.Json.JsonSerializer.Deserialize<T>(reply);
+            return parse is null ? System.Text.Json.JsonSerializer.Deserialize<T>(reply) : parse(reply);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

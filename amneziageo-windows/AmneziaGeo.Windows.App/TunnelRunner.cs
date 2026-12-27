@@ -1307,6 +1307,15 @@ internal sealed partial class TunnelRunner(
             _ = Task.Run(() => flowTracker.RunAsync(sessionCts.Token));
         }
 
+        async Task WaitForXrayProbeAsync(CancellationToken token)
+        {
+            await WaitForTunnelAddressAsync(name, token).ConfigureAwait(false);
+            if (!killSwitch && peers.Length > 0)
+            {
+                await guardSettled.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+        }
+
         var carrier = default(IProxyTransportSession);
         var blockRefresh = Task.CompletedTask;
         var appMemoryTask = Task.CompletedTask;
@@ -1352,7 +1361,7 @@ internal sealed partial class TunnelRunner(
                 routes.LeaveToSystem(expectedAddresses);
                 var token = sessionCts.Token;
                 await core.RunAsync(name, routes, adapterToken => WaitForAdapterAsync(name, adapterToken),
-                    addressToken => WaitForTunnelAddressAsync(name, addressToken), logger, token).ConfigureAwait(false);
+                    WaitForXrayProbeAsync, logger, token).ConfigureAwait(false);
                 return;
             }
 
@@ -2372,7 +2381,7 @@ internal sealed partial class TunnelRunner(
             var alongside = new List<uint>();
             foreach (var peer in TunnelPaths.Peers(await store.GetSettingAsync(TunnelPaths.PeersKey(name), ct)))
             {
-                if (!string.Equals(peer, name, StringComparison.Ordinal) && routes.FindInterfaceIndex(peer) is { } sibling)
+                if (!string.Equals(peer, name, StringComparison.Ordinal) && routes.FindTunnelIndex(peer) is { } sibling)
                 {
                     alongside.Add(sibling);
                 }
@@ -2717,7 +2726,7 @@ internal sealed partial class TunnelRunner(
             var alongside = new List<uint>();
             foreach (var peer in peers)
             {
-                if (routes.FindInterfaceIndex(peer) is { } sibling)
+                if (routes.FindTunnelIndex(peer) is { } sibling)
                 {
                     alongside.Add(sibling);
                 }
@@ -2728,11 +2737,8 @@ internal sealed partial class TunnelRunner(
                 logger.LogInformation("{Name}: {Count} other tunnel(s) of the set are let through its leak protection, so what a rule sends to them is not blocked here", name, alongside.Count);
             }
 
-            // The adapter is up, so the tunnels standing alongside square their own protection with this one.
-            foreach (var peer in peers)
-            {
-                _ = Task.Run(() => RuntimeSnapshotPipe.Send(peer, RuntimeSnapshotPipe.OpPeers, logger), CancellationToken.None);
-            }
+            var refresh = peers.Select(peer => RuntimeSnapshotPipe.RefreshPeerAdaptersAsync(peer, logger, ct));
+            await Task.WhenAll(refresh).ConfigureAwait(false);
 
             // Soft block only where a verdict is still coming: without the cache nothing would ever unblock the retry.
             var (armed, attempts) = await ArmRetry.RunAsync(

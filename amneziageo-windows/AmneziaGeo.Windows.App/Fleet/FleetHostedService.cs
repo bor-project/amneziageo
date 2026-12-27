@@ -362,7 +362,7 @@ internal sealed class FleetHostedService(
                 continue;
             }
 
-            Start(name, ct);
+            await StartAsync(name, ct).ConfigureAwait(false);
             moved = true;
             await SettleAsync(name, change).ConfigureAwait(false);
         }
@@ -406,7 +406,7 @@ internal sealed class FleetHostedService(
                 return;
             }
 
-            Start(name, ct);
+            await StartAsync(name, ct).ConfigureAwait(false);
             await SettleAsync(name, change).ConfigureAwait(false);
         }
 
@@ -529,7 +529,7 @@ internal sealed class FleetHostedService(
                 if (_changedApps.Remove(name))
                 {
                     await StopAsync(name).ConfigureAwait(false);
-                    Start(name, ct);
+                    await StartAsync(name, ct).ConfigureAwait(false);
                     await SettleAsync(name, change).ConfigureAwait(false);
                     continue;
                 }
@@ -609,8 +609,10 @@ internal sealed class FleetHostedService(
         }
     }
 
-    private void Start(string name, CancellationToken ct)
+    private async Task StartAsync(string name, CancellationToken ct)
     {
+        var standing = _members.Keys.Append(name).ToArray();
+        await WritePeersAsync(standing, ct).ConfigureAwait(false);
         var duties = fleet.For(name);
         var member = factory.Start(name, duties, fleet.StampOf(name), ct);
         _members[name] = member;

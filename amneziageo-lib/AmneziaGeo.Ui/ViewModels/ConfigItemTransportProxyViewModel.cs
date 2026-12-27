@@ -14,7 +14,8 @@ internal partial class ConfigItemViewModel
     public bool HasProxySelection => _proxyEntry is { TransportProxyChosen: true } or { TransportProxy: not null };
     public bool HasRunningProxy => _proxyEntry?.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting;
     public bool ProxyEnabled => SelectedProxyReference is not null && (_proxyEntry?.TransportProxyPlan?.Enabled ?? _proxyEntry?.TransportProxyEnabled) == true;
-    public bool CanToggleProxy => SelectedProxyReference is { } reference
+    public bool CanToggleProxy => Profile.SupportsTransportProxy
+        && SelectedProxyReference is { } reference
         && (HasProxyPlan || ProxyEnabled || _proxyCatalog.Any(one => one.Reference == reference && !one.Missing && one.Fault != "proxy-platform-unsupported"
             && one.CompatibleConfigs?.Contains(Name, StringComparer.Ordinal) == true));
     public bool HasProxyPlan => _proxyEntry?.TransportProxyPlan is not null;

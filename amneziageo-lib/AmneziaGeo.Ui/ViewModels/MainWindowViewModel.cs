@@ -826,7 +826,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     [RelayCommand]
     private void OpenHomeProxy()
     {
-        if (Home.ActiveConfig is not { } config)
+        if (Home.ActiveConfig is not { Profile.SupportsTransportProxy: true } config)
         {
             return;
         }

@@ -57,6 +57,34 @@ public sealed class TransportProxyUiTests
             && command.Args[0] == other.Name);
     }
 
+    [Fact]
+    public void HomeProxyIsOnlyAvailableForAmneziaWg()
+    {
+        var agent = new Agent();
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(agent, preferences);
+        var vpn = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Disconnected, [],
+            TransportProxy: First, TransportProxyEnabled: true);
+        var xray = vpn with { Name = "xray", Endpoint = "xray.example:443", IsXray = true };
+        var snapshot = new StatusSnapshot("1", null, [vpn, xray], Active: false, SelectedTarget: xray.Name) { SupportsXray = true };
+        host.Config.Apply(snapshot);
+        host.Home.Apply(snapshot);
+
+        var active = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
+        Assert.True(active.IsXray);
+        Assert.False(active.Profile.SupportsTransportProxy);
+        Assert.False(active.ToggleProxyCommand.CanExecute(null));
+        host.OpenHomeProxyCommand.Execute(null);
+        Assert.True(host.IsHome);
+
+        var switched = snapshot with { SelectedTarget = vpn.Name };
+        host.Home.Apply(switched);
+
+        var next = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
+        Assert.True(next.Profile.SupportsTransportProxy);
+        Assert.True(next.ToggleProxyCommand.CanExecute(null));
+    }
+
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(true, false, true)]

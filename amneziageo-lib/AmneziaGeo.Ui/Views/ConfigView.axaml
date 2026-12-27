@@ -360,6 +360,8 @@
             <!-- Proxy (WebSocket). -->
             <views:ConfigTransportView DataContext="{Binding ConfigTransport}" />
 
+            <Border Classes="rowsep" />
+
             <controls:SettingsLinkRow Label="{l:Tr Config_TrafficFilters}" LinkText="{l:Tr Main_ShowButton}"
                                       Command="{Binding OpenTrafficFiltersCommand}" />
 

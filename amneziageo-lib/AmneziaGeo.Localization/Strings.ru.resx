@@ -412,6 +412,9 @@
   <data name="About_Section" xml:space="preserve">
     <value>О приложении</value>
   </data>
+  <data name="About_VpnEngines" xml:space="preserve">
+    <value>Движки VPN</value>
+  </data>
   <data name="About_Version" xml:space="preserve">
     <value>Версия приложения</value>
   </data>

@@ -120,6 +120,12 @@
              </StackPanel>
 
              <StackPanel Spacing="2">
+               <TextBlock Text="{l:Tr About_VpnEngines}" FontSize="13.5" />
+               <TextBlock Text="{Binding VpnEngines}" Classes="muted" FontSize="12.5"
+                          HorizontalAlignment="Left" TextWrapping="Wrap" />
+             </StackPanel>
+
+             <StackPanel Spacing="2">
                <TextBlock Text="{l:Tr Main_AmneziaEngineVersion}" FontSize="13.5" />
                <TextBlock Text="{Binding AmneziaVersion}" Classes="muted mono" FontSize="12.5"
                           HorizontalAlignment="Left" TextWrapping="Wrap" />

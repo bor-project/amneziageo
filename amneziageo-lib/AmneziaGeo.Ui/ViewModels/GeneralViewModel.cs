@@ -109,6 +109,9 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     [ObservableProperty]
     private string _appVersion = "AmneziaGeo -";
 
+    [ObservableProperty]
+    private string _vpnEngines = "AmneziaWG";
+
     // Raw engine version from the snapshot; empty renders the localized placeholder live on a language change.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AmneziaVersion))]
@@ -391,6 +394,7 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     {
         _tunnelActive = snapshot.Active;
         AppVersion = $"AmneziaGeo {(string.IsNullOrEmpty(snapshot.AgentVersion) ? "-" : snapshot.AgentVersion)}";
+        VpnEngines = snapshot.SupportsXray ? "AmneziaWG, Xray" : "AmneziaWG";
         EngineVersion = snapshot.EngineVersion;
         BuildTarget = snapshot.BuildTarget;
 

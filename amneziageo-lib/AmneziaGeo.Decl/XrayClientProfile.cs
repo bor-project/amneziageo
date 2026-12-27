@@ -21,6 +21,8 @@ public sealed class XrayClientProfile
     public Uri Endpoint { get; }
     public IReadOnlyList<Uri> Servers { get; }
     public XrayJsonConfig? Json { get; }
+    public (string Protocol, string Transport, string Security) PrimaryOutbound =>
+        Json?.PrimaryOutbound ?? XrayJsonConfig.DescribeOutbound(_outbound);
 
     /// <summary>
     /// ctor

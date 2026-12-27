@@ -39,12 +39,17 @@ public sealed class XrayJsonConfig
         {
             var outbounds = _document["outbounds"]!.AsArray();
             var (_, _, outbound) = Connections(outbounds).First();
-            var stream = outbound["streamSettings"] as JsonObject;
-            var protocol = Text(outbound, "protocol") ?? "xray";
-            var transport = stream is null ? "raw" : Text(stream, "network") ?? "raw";
-            var security = stream is null ? "none" : Text(stream, "security") ?? "none";
-            return (protocol, transport, security);
+            return DescribeOutbound(outbound);
         }
+    }
+
+    internal static (string Protocol, string Transport, string Security) DescribeOutbound(JsonObject outbound)
+    {
+        var stream = outbound["streamSettings"] as JsonObject;
+        var protocol = Text(outbound, "protocol") ?? "xray";
+        var transport = stream is null ? "raw" : Text(stream, "network") ?? "raw";
+        var security = stream is null ? "none" : Text(stream, "security") ?? "none";
+        return (protocol, transport, security);
     }
 
     public static bool Recognizes(string? text) => ReadDocument(text) is not null;

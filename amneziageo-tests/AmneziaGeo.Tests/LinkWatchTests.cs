@@ -145,6 +145,32 @@ public sealed class LinkWatchTests
         Assert.False(host.Home.LinkWatched);
     }
 
+    [Theory]
+    [InlineData(true, "Main_ProbeUnknown")]
+    [InlineData(false, "Main_ProbeNoAddress")]
+    public void ConnectedCard_InterpretsMissingEndpointProbeByEngine(bool xray, string resultKey)
+    {
+        var row = new ConfigItemViewModel
+        {
+            IsXray = xray,
+            Status = ConnectionStatus.Connected,
+            ProbeState = ProbeOutcome.NoAddress,
+        };
+        var expected = Loc.Instance.Get(resultKey);
+
+        Assert.Equal(expected, row.ProbeText);
+
+        row.Status = ConnectionStatus.Idle;
+        var unavailable = Loc.Instance.Get("Main_ProbeNoAddress");
+        Assert.Equal(unavailable, row.ProbeText);
+
+        row.Status = ConnectionStatus.Connected;
+        row.ProbeState = ProbeOutcome.Alive;
+        row.ProbeMilliseconds = 42;
+        var measured = Loc.Instance.Get("Main_ProbeMilliseconds", 42);
+        Assert.Equal(measured, row.ProbeText);
+    }
+
     [Fact]
     public async Task WhileAnOutageIsOn_TheCardSaysTheServerDoesNotAnswer()
     {

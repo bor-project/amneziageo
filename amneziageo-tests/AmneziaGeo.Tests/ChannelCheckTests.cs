@@ -16,6 +16,43 @@ namespace AmneziaGeo.Tests;
 /// </summary>
 public sealed class ChannelCheckTests
 {
+    [Theory]
+    [InlineData("type=xhttp&security=reality", 443)]
+    [InlineData("type=grpc", 443)]
+    [InlineData("type=kcp", 0)]
+    public void XrayLink_UsesTheEndpointAndItsTransport(string query, int port)
+    {
+        var text = $"vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@vpn.example:443/?{query}";
+        var profile = XrayClientProfile.Read(text);
+        Assert.NotNull(profile);
+
+        var carrier = CheckService.XrayCarrier(profile);
+
+        Assert.Equal(("vpn.example", port), carrier);
+    }
+
+    [Fact]
+    public void XrayJson_ProbesTheConfiguredEndpoint()
+    {
+        const string text = """
+            {
+              "outbounds": [
+                {
+                  "protocol": "vless",
+                  "settings": { "address": "vpn.example", "port": 8443 },
+                  "streamSettings": { "network": "xhttp", "security": "reality" }
+                }
+              ]
+            }
+            """;
+        var profile = XrayClientProfile.Read(text);
+        Assert.NotNull(profile);
+
+        var carrier = CheckService.XrayCarrier(profile);
+
+        Assert.Equal(("vpn.example", 8443), carrier);
+    }
+
     [Fact]
     public void LossOnTheGateway_BlamesTheLocalNetwork()
     {

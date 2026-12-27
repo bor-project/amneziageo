@@ -19,6 +19,8 @@ internal partial class ConfigItemViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(Tags))]
     [NotifyPropertyChangedFor(nameof(Profile))]
     [NotifyPropertyChangedFor(nameof(CardActionText))]
+    [NotifyPropertyChangedFor(nameof(ProbeText))]
+    [NotifyPropertyChangedFor(nameof(ProbeBrush))]
     private bool _isXray;
 
     [ObservableProperty]
@@ -648,10 +650,10 @@ internal partial class ConfigItemViewModel : ViewModelBase
     // Есть ли что показать: идущий замер и молчащий туннель времени не дают.
     private bool HasProbeTime => !Probing && !LinkSilent && !LinkOut && (LinkTimed || ProbeState == ProbeOutcome.Alive);
 
-    // Связь потеряна на самом деле: туннель замолчал либо эхо к серверу осталось без ответа. Отсутствие
-    // замера - другое состояние и красным не показывается.
-    private bool ProbeUnreachable => !Transitioning
-        && (LinkSilent || LinkOut || (!LinkKnown && ProbeState is ProbeOutcome.NoAnswer or ProbeOutcome.NoAddress));
+    private bool ProbeUnreachable => !Transitioning && (LinkSilent || LinkOut || EndpointUnreachable);
+
+    private bool EndpointUnreachable => !LinkKnown && !(IsXray && Status == ConnectionStatus.Connected)
+        && ProbeState is ProbeOutcome.NoAnswer or ProbeOutcome.NoAddress;
 
     // Отклик, который уже чувствуется: потери или время сверх границы.
     private bool ProbeSlow => ProbeLossy || ProbeRoundTrip > SteadyMs;

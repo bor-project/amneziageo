@@ -36,7 +36,7 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
         var (_, split) = await ActiveListAsync(store, config, ct).ConfigureAwait(false);
         var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
         var offers = new ServerOffers(store);
-        var carrier = await ServerOffers.ProbeEndpointAsync(store, config, Carrier(text, transport, await offers.OfferAsync(config, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+        var carrier = await ProbeCarrierAsync(store, config, text, transport, ct).ConfigureAwait(false);
         var speed = await offers.SpeedAsync(config, text, ct).ConfigureAwait(false);
         var endpoint = await ResolveAsync(carrier.Host, ct).ConfigureAwait(false);
         // In the mode each server carries its own control.
@@ -84,7 +84,7 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
         {
             var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
             var transport = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(store, name, Carrier(text, transport, await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+            var carrier = await ProbeCarrierAsync(store, name, text, transport, ct).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -113,7 +113,7 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
         {
             var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
             var transport = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(store, name, Carrier(text, transport, await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+            var carrier = await ProbeCarrierAsync(store, name, text, transport, ct).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -406,13 +406,36 @@ internal sealed class CheckService(AgentControl control, RuntimeInspector inspec
         return (list, list is not null ? !(routing?.UseGlobalProxy ?? false) : geo?.GeoSplit ?? false);
     }
 
-    // The host the tunnel dials and the port to knock on: a websocket carrier stands at its front, and the
-    // endpoint in the config is only what the server hands the tunnel to behind it. Without a carrier the port
-    // stays zero - AmneziaWG answers a real handshake and nothing else.
-    private static (string Host, int Port) Carrier(string text, ConfigTransport? transport, ServerOffer offer) =>
-        transport?.UseWebSocket == true && WsEndpoint.Of(text, offer, transport) is { } front
+    private static async Task<(string Host, int Port)> ProbeCarrierAsync(
+        IStateStore store,
+        string config,
+        string text,
+        ConfigTransport? transport,
+        CancellationToken ct)
+    {
+        var xray = XrayClientProfile.Read(text);
+        if (xray is not null)
+        {
+            return XrayCarrier(xray);
+        }
+
+        var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
+        var host = ConfigServices.Host(text);
+        var direct = transport?.UseWebSocket == true && WsEndpoint.Of(text, offer, transport) is { } front
             ? (front.Host, front.Port)
-            : (ConfigServices.Host(text), 0);
+            : (host, 0);
+        return await ServerOffers.ProbeEndpointAsync(store, config, direct, ct).ConfigureAwait(false);
+    }
+
+    internal static (string Host, int Port) XrayCarrier(XrayClientProfile profile)
+    {
+        var (protocol, transport, security) = profile.PrimaryOutbound;
+        var tcpProtocol = protocol.ToLowerInvariant() is "vless" or "vmess" or "trojan";
+        var network = transport.ToLowerInvariant();
+        var tcpTransport = network is "raw" or "tcp" or "ws" or "websocket" or "httpupgrade" or "grpc"
+            || ((network is "xhttp" or "splithttp") && security.Equals("reality", StringComparison.OrdinalIgnoreCase));
+        return (profile.Endpoint.IdnHost, tcpProtocol && tcpTransport ? profile.Endpoint.Port : 0);
+    }
 
     // One address for a host, as the tunnel resolves it.
     private static async Task<string?> ResolveAsync(string host, CancellationToken ct)

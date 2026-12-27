@@ -404,7 +404,7 @@ internal partial class ConfigViewModel : ViewModelBase
     private bool _supportsXray;
 
     public bool ShowXrayImportNotice => XraySubscriptionUnavailable
-        || (!_supportsXray && XrayLinkCodec.IsImportBlocked(SectionConfigText));
+        || XrayLinkCodec.IsImportBlocked(SectionConfigText, _supportsXray);
 
     public bool ShowSubscriptionImportHint => SectionIsSubscription && !XraySubscriptionUnavailable;
 
@@ -1733,6 +1733,7 @@ internal partial class ConfigViewModel : ViewModelBase
             return false;
         }
 
+        name = ack.ImportedConfig ?? name;
         reserved.Add(name);
         if (!IsCreatingSectionConfig && !IsEditDirty)
         {
@@ -1767,7 +1768,7 @@ internal partial class ConfigViewModel : ViewModelBase
             {
                 bundle++;
             }
-            else if (!_supportsXray && item.Config is { } config && XrayLinkCodec.IsImportBlocked(config.ConfText))
+            else if (item.Config is { } config && XrayLinkCodec.IsImportBlocked(config.ConfText, _supportsXray))
             {
                 blockedXray = true;
             }
@@ -2251,7 +2252,8 @@ internal partial class ConfigViewModel : ViewModelBase
             : (!string.IsNullOrWhiteSpace(imported.Name) ? UniqueName.ResolveParen(imported.Name!.Trim(), _configNames) : DefaultConfigName(imported.ConfText, _configNames));
 
         // A taken name is refused, never overwritten: the configuration behind it holds its own keys.
-        if (_configNames.Contains(name, StringComparer.Ordinal))
+        if (_configNames.Contains(name, StringComparer.Ordinal)
+            && !XrayLinkCodec.TrySplitHello(imported.ConfText, out _, out _))
         {
             SectionConfigStatus = Loc.Instance.Get("MainVm_ConfigNameTaken", name);
             return false;
@@ -2275,6 +2277,7 @@ internal partial class ConfigViewModel : ViewModelBase
                 return false;
             }
 
+            name = ack.ImportedConfig ?? name;
             // Первая конфигурация каталога сразу становится выбранной - выбирать больше не из чего.
             if (firstOfAll)
             {
@@ -2282,7 +2285,7 @@ internal partial class ConfigViewModel : ViewModelBase
             }
 
             // The drafted proxy / MTU / IPv6 now have a configuration to sit on.
-            if (SectionTransport is { IsDirty: true } transport)
+            if (ack.ImportedConfig is null && SectionTransport is { IsDirty: true } transport)
             {
                 transport.Retarget(name);
                 await transport.CommitAsync();

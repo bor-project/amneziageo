@@ -12,6 +12,12 @@ namespace AmneziaGeo.Dal;
 /// </summary>
 public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv6Auto = false) : IStateStore
 {
+    private PrivateValues _privateValues = new(databasePath);
+
+    private static bool PrivateSetting(string key) =>
+        key == XrayOrigin.InstallationKey || key.StartsWith(XrayOrigin.Prefix, StringComparison.Ordinal)
+        || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal);
+
     private readonly string _connectionString = new SqliteConnectionStringBuilder
     {
         DataSource = databasePath,
@@ -432,6 +438,9 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             await AddColumnAsync(connection, schema, "subscriptions", "fault", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscriptions", "linked_applied_at", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscriptions", "fault_detail", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "subscriptions", "cache_scope", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "subscription_configs", "profile", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "subscription_configs", "position", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
 
             // Whether the server keeps a list read-only, and the configuration whose server last handed the list out.
             await AddColumnAsync(connection, schema, "routing_list_origins", "read_only", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
@@ -591,6 +600,13 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
         try
         {
             File.Delete(path);
+            var backupKey = path + ".secrets";
+            var sourceKey = databasePath + ".secrets";
+            File.Delete(backupKey);
+            if (File.Exists(sourceKey))
+            {
+                File.Copy(sourceKey, backupKey);
+            }
 
             var command = connection.CreateCommand();
             await using (command.ConfigureAwait(false))
@@ -599,14 +615,9 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
-        catch (SqliteException)
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
+            System.Diagnostics.Debug.WriteLine(ex);
         }
     }
 
@@ -1472,53 +1483,11 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     /// <inheritdoc/>
     public async Task<IReadOnlyList<Subscription>> ListSubscriptionsAsync(CancellationToken ct = default)
     {
-        var subscriptions = new List<Subscription>();
-
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
-            var connection = lease.Connection;
-
-            var command = connection.CreateCommand();
-            await using (command.ConfigureAwait(false))
-            {
-                command.CommandText =
-                    """
-                    SELECT name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error,
-                           revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at
-                    FROM subscriptions
-                    ORDER BY name;
-                    """;
-
-                var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                await using (reader.ConfigureAwait(false))
-                {
-                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        subscriptions.Add(new Subscription(
-                            reader.GetString(0),
-                            reader.GetString(1),
-                            reader.GetString(2),
-                            reader.GetInt32(3),
-                            reader.GetInt64(4),
-                            reader.GetInt64(5),
-                            reader.GetInt64(6),
-                            ReadMoment(reader.GetString(7)),
-                            ReadMoment(reader.GetString(8)),
-                            reader.GetString(9),
-                            reader.GetString(10),
-                            reader.GetString(11),
-                            reader.GetString(12),
-                            reader.GetInt64(13) != 0,
-                            reader.GetString(14),
-                            reader.GetString(15),
-                            ReadMoment(reader.GetString(16))));
-                    }
-                }
-            }
+            return await ReadSubscriptionsAsync(lease.Connection, null, ct).ConfigureAwait(false);
         }
-
-        return subscriptions;
     }
 
     /// <inheritdoc/>
@@ -1527,55 +1496,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
-            var connection = lease.Connection;
-
-            var command = connection.CreateCommand();
-            await using (command.ConfigureAwait(false))
-            {
-                command.CommandText =
-                    """
-                    INSERT INTO subscriptions (name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error, revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, created_at, updated_at)
-                    VALUES ($name, $url, $title, $interval, $upload, $download, $total, $expires, $checked, $error, $revision, $offered, $pin, $hello, $fault, $faultDetail, $applied, $updated, $updated)
-                    ON CONFLICT(name) DO UPDATE SET
-                        url            = excluded.url,
-                        title          = excluded.title,
-                        interval_hours = excluded.interval_hours,
-                        upload         = excluded.upload,
-                        download       = excluded.download,
-                        total          = excluded.total,
-                        expires_at     = excluded.expires_at,
-                        checked_at     = excluded.checked_at,
-                        last_error     = excluded.last_error,
-                        revision       = excluded.revision,
-                        offered        = excluded.offered,
-                        pin            = excluded.pin,
-                        from_hello     = excluded.from_hello,
-                        fault          = excluded.fault,
-                        fault_detail   = excluded.fault_detail,
-                        linked_applied_at = excluded.linked_applied_at,
-                        updated_at     = excluded.updated_at;
-                    """;
-                command.Parameters.AddWithValue("$name", subscription.Name);
-                command.Parameters.AddWithValue("$url", subscription.Url);
-                command.Parameters.AddWithValue("$title", subscription.Title);
-                command.Parameters.AddWithValue("$interval", subscription.IntervalHours);
-                command.Parameters.AddWithValue("$upload", subscription.Upload);
-                command.Parameters.AddWithValue("$download", subscription.Download);
-                command.Parameters.AddWithValue("$total", subscription.Total);
-                command.Parameters.AddWithValue("$expires", WriteMoment(subscription.Expires));
-                var applied = WriteMoment(subscription.LinkedAppliedAt);
-                command.Parameters.AddWithValue("$applied", applied);
-                command.Parameters.AddWithValue("$checked", WriteMoment(subscription.CheckedAt));
-                command.Parameters.AddWithValue("$error", subscription.LastError);
-                command.Parameters.AddWithValue("$revision", subscription.Revision);
-                command.Parameters.AddWithValue("$offered", subscription.Offered);
-                command.Parameters.AddWithValue("$pin", subscription.Pin);
-                command.Parameters.AddWithValue("$hello", subscription.FromHello ? 1 : 0);
-                command.Parameters.AddWithValue("$fault", subscription.Fault);
-                command.Parameters.AddWithValue("$faultDetail", subscription.FaultDetail);
-                command.Parameters.AddWithValue("$updated", Timestamp());
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
+            await WriteSubscriptionAsync(lease.Connection, null, subscription, ct).ConfigureAwait(false);
         }
 
         SubscriptionsChanged?.Invoke();
@@ -1609,40 +1530,11 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     /// <inheritdoc/>
     public async Task<IReadOnlyList<SubscriptionMember>> ListSubscriptionMembersAsync(string? subscription = null, CancellationToken ct = default)
     {
-        var members = new List<SubscriptionMember>();
-
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
-            var connection = lease.Connection;
-
-            var command = connection.CreateCommand();
-            await using (command.ConfigureAwait(false))
-            {
-                command.CommandText = subscription is null
-                    ? "SELECT subscription, remark, config_name, present FROM subscription_configs ORDER BY subscription, remark;"
-                    : "SELECT subscription, remark, config_name, present FROM subscription_configs WHERE subscription = $name ORDER BY remark;";
-                if (subscription is not null)
-                {
-                    command.Parameters.AddWithValue("$name", subscription);
-                }
-
-                var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                await using (reader.ConfigureAwait(false))
-                {
-                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        members.Add(new SubscriptionMember(
-                            reader.GetString(0),
-                            reader.GetString(1),
-                            reader.GetString(2),
-                            reader.GetInt32(3) != 0));
-                    }
-                }
-            }
+            return await ReadMembersAsync(lease.Connection, null, subscription, ct).ConfigureAwait(false);
         }
-
-        return members;
     }
 
     /// <inheritdoc/>
@@ -1651,27 +1543,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
-            var connection = lease.Connection;
-
-            var command = connection.CreateCommand();
-            await using (command.ConfigureAwait(false))
-            {
-                command.CommandText =
-                    """
-                    INSERT INTO subscription_configs (subscription, remark, config_name, present, updated_at)
-                    VALUES ($subscription, $remark, $config, $present, $updated)
-                    ON CONFLICT(subscription, remark) DO UPDATE SET
-                        config_name = excluded.config_name,
-                        present     = excluded.present,
-                        updated_at  = excluded.updated_at;
-                    """;
-                command.Parameters.AddWithValue("$subscription", member.Subscription);
-                command.Parameters.AddWithValue("$remark", member.Remark);
-                command.Parameters.AddWithValue("$config", member.ConfigName);
-                command.Parameters.AddWithValue("$present", member.Present ? 1 : 0);
-                command.Parameters.AddWithValue("$updated", Timestamp());
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
+            await WriteMemberAsync(lease.Connection, null, member, ct).ConfigureAwait(false);
         }
 
         SubscriptionsChanged?.Invoke();
@@ -2193,7 +2065,12 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 command.Parameters.AddWithValue("$key", key);
 
                 var result = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-                return result as string;
+                if (result is not string value)
+                {
+                    return null;
+                }
+
+                return PrivateSetting(key) ? _privateValues.Open(value) : value;
             }
         }
     }
@@ -2218,7 +2095,11 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 {
                     while (await reader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        map[reader.GetString(0)] = reader.GetString(1);
+                        var key = reader.GetString(0);
+                        if (!PrivateSetting(key))
+                        {
+                            map[key] = reader.GetString(1);
+                        }
                     }
                 }
             }
@@ -2247,7 +2128,15 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                         updated_at = excluded.updated_at;
                     """;
                 command.Parameters.AddWithValue("$key", key);
-                command.Parameters.AddWithValue("$value", value);
+                var protect = PrivateSetting(key) && (!key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal)
+                    || value.Contains("\"xrayProfile\"", StringComparison.Ordinal));
+                var saved = protect ? _privateValues.Seal(value) : value;
+                if (key == XrayOrigin.InstallationKey)
+                {
+                    command.CommandText = "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ($key, $value, $updated);";
+                }
+
+                command.Parameters.AddWithValue("$value", saved);
                 command.Parameters.AddWithValue("$updated", Timestamp());
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
@@ -2302,7 +2191,8 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             {
                 command.CommandText = "SELECT text FROM configs WHERE name = $name;";
                 command.Parameters.AddWithValue("$name", name);
-                return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+                var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false) as string;
+                return value is null ? null : _privateValues.Open(value);
             }
         }
     }
@@ -2386,8 +2276,10 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                         updated_at = excluded.updated_at;
                     """;
                 command.Parameters.AddWithValue("$name", name);
-                command.Parameters.AddWithValue("$text", text);
-                command.Parameters.AddWithValue("$now", Timestamp());
+                var protectedText = XrayClientProfile.IsConfig(text) ? _privateValues.Seal(text) : text;
+                command.Parameters.AddWithValue("$text", protectedText);
+                var now = Timestamp();
+                command.Parameters.AddWithValue("$now", now);
                 await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
@@ -2547,6 +2439,12 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     /// <inheritdoc/>
     public async Task BackupToAsync(string destinationPath, CancellationToken ct = default)
     {
+        var destinationKey = destinationPath + ".secrets";
+        if (File.Exists(destinationPath) || File.Exists(destinationKey))
+        {
+            throw new IOException("Backup destination already exists.");
+        }
+
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
@@ -2569,6 +2467,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             {
                 await destination.OpenAsync(ct).ConfigureAwait(false);
                 source.BackupDatabase(destination);
+                await ProtectBackupAsync(destination, destinationPath, ct).ConfigureAwait(false);
             }
         }
     }
@@ -2578,6 +2477,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
     {
         var suspension = await _gate.SuspendAsync(ct).ConfigureAwait(false);
         ClearPoolCore();
+        _privateValues = new PrivateValues(databasePath);
         return suspension;
     }
 

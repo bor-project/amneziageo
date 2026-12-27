@@ -29,6 +29,11 @@ public static class VpnLinkCodec
     /// </summary>
     public static string Encode(string confText, string? name)
     {
+        if (XrayClientProfile.IsConfig(confText))
+        {
+            return confText.Trim();
+        }
+
         var (host, port) = ParseEndpoint(confText);
         var (iface, peer, obfuscated) = Sections(confText);
         var container = obfuscated ? "amnezia-awg" : "amnezia-wireguard";

@@ -28,14 +28,27 @@ internal static partial class TunnelAddressCheck
     // How many times one address is added again for its route.
     private const int RouteTries = 3;
 
+    internal delegate Task<UapiClient.PeerStatus?> ReadDevice(
+        string name,
+        uint pid,
+        TimeSpan timeout,
+        CancellationToken ct);
+
     /// <summary>
-    /// Turns the check off on the adapter as soon as it appears, adds again the addresses that entered it before and
-    /// the ones whose own route went when the adapter's routes were set.
+    /// Repairs the adapter addresses after the engine has configured its routes.
     /// </summary>
-    public static async Task RunAsync(string name, string adapter, IReadOnlyList<IPAddress> expected, ILogger logger, CancellationToken ct)
+    public static Task RunAsync(
+        string name,
+        IReadOnlyList<IPAddress> expected,
+        ReadDevice readDevice,
+        ILogger logger,
+        CancellationToken ct)
     {
-        try
+        return AfterSetupAsync(name, readDevice, RepairAsync, logger, ct);
+
+        async Task RepairAsync()
         {
+            var adapter = TunnelDevice.NameOf(name);
             using var changes = new TunnelNetworkChanges(watchRoutes: true);
             var watch = Stopwatch.StartNew();
             if (await AdapterAsync(adapter, changes, ct).ConfigureAwait(false) is not { } luid)
@@ -90,7 +103,29 @@ internal static partial class TunnelAddressCheck
                 logger.LogInformation("{Name}: {Count} address(es) of the tunnel had lost the route Windows keeps to its own addresses when the adapter's routes were set, so they were added again", name, routed);
             }
         }
-        catch (OperationCanceledException)
+    }
+
+    internal static async Task AfterSetupAsync(
+        string name,
+        ReadDevice readDevice,
+        Func<Task> repair,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var pid = (uint)Environment.ProcessId;
+            var state = await readDevice(name, pid, _adapterLimit, ct).ConfigureAwait(false);
+            if (state is null)
+            {
+                return;
+            }
+
+            ct.ThrowIfCancellationRequested();
+            await repair().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         catch (Exception ex)

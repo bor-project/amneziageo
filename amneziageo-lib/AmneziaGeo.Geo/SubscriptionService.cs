@@ -35,7 +35,7 @@ public sealed record SubscriptionOutcome(IpcAck Ack, int Added, int Updated, int
 /// </summary>
 public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscriptionLibrary library)
 {
-    public bool XrayImportEnabled { get; init; } = XrayLinkCodec.ImportEnabled;
+    public bool XrayImportEnabled { get; init; }
     /// <summary>
     /// Заводит подписку по адресу и читает её сразу. Аргументы: адрес, необязательное имя и необязательное имя
     /// единственной конфигурации, которую подписка принесёт.
@@ -51,7 +51,9 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            return SubscriptionOutcome.Of(new IpcAck(false, IpcMessage.Key("Agent_SubscriptionBadUrl", url)));
+            var problem = IpcMessage.Key("Agent_SubscriptionBadUrl");
+            var invalid = new IpcAck(false, problem);
+            return SubscriptionOutcome.Of(invalid);
         }
 
         var name = args.Count > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1].Trim() : uri.Host;
@@ -59,13 +61,26 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
         var sameUrl = subscriptions.FirstOrDefault(item => Uri.TryCreate(item.Url, UriKind.Absolute, out var saved)
             && saved == uri && saved.UserInfo == uri.UserInfo);
+        var adopted = subscriptions.FirstOrDefault(item =>
+            (item.FromHello || SubscriptionCodec.IsMixed(url) && !SubscriptionCodec.IsMixed(item.Url))
+            && SubscriptionCodec.SameFeed(item.Url, url));
+        if (adopted is not null && XrayImportEnabled)
+        {
+            var service = Refresher();
+            var promoted = await service.AdoptAsync(adopted, url, ct).ConfigureAwait(false);
+            var reason = Failure(promoted.Error);
+            var ack = new IpcAck(promoted.Ok, reason);
+            return new SubscriptionOutcome(ack, promoted.Added, promoted.Updated, promoted.Gone,
+                promoted.Rewritten, adopted.Name) { Dropped = promoted.Dropped };
+        }
+
         if (sameUrl is not null)
         {
             var members = await store.ListSubscriptionMembersAsync(sameUrl.Name, ct).ConfigureAwait(false);
             foreach (var member in members.Where(one => one.Present))
             {
                 var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
-                if (XrayLinkCodec.TryRead(text, out _))
+                if (XrayClientProfile.IsConfig(text))
                 {
                     if (!XrayImportEnabled)
                     {
@@ -97,7 +112,6 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
 
         if (!result.Ok)
         {
-            await store.RemoveSubscriptionAsync(name, ct).ConfigureAwait(false);
             var failure = Failure(result.Error);
             var refusal = IpcMessage.TryParse(failure, out _, out _) ? failure : result.Foreign
                 ? IpcMessage.Key("Agent_SubscriptionForeign", name)
@@ -211,8 +225,10 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         }
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
         var kept = autoApply ? await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false) : null;
-        var result = kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
-            ? await refresher.AutoRefreshAsync(subscription.Name, kept.Asked, ct, onlyConfig: config).ConfigureAwait(false)
+        var initial = member is { Issuer.Length: > 0 } && (subscription.Revision.Length == 0 || subscription.CacheScope.Length == 0);
+        var started = kept?.Asked ?? DateTimeOffset.UtcNow;
+        var result = initial || kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
+            ? await refresher.AutoRefreshAsync(subscription.Name, started, ct, onlyConfig: config).ConfigureAwait(false)
             : await refresher.CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
         return new(new IpcAck(result.Ok, Failure(result.Error)), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
     }

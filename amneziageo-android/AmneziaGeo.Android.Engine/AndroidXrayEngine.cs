@@ -2,6 +2,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using Android.OS;
+using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Android.Engine;
 
@@ -82,9 +83,19 @@ public sealed class AndroidXrayEngine : IDisposable
 
     internal static async Task<bool> ProbeAsync(CancellationToken ct)
     {
-        var result = await Task.Run(ProbeCore, ct).ConfigureAwait(false);
-        ct.ThrowIfCancellationRequested();
-        return result != 0;
+        foreach (var target in XrayTlsProbe.Targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await Task.Run(() => ProbeCore(target.Address, target.ServerName, XrayTlsProbe.Port), ct)
+                .ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (result != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool Load()
@@ -97,7 +108,7 @@ public sealed class AndroidXrayEngine : IDisposable
 
         return NativeLibrary.TryGetExport(library, "AgXrayStart", out _)
             && NativeLibrary.TryGetExport(library, "AgXrayStop", out _)
-            && NativeLibrary.TryGetExport(library, "AgXrayProbe", out _)
+            && NativeLibrary.TryGetExport(library, "AgXrayProbeTarget", out _)
             && NativeLibrary.TryGetExport(library, "AgXrayFree", out _);
     }
 
@@ -185,8 +196,11 @@ public sealed class AndroidXrayEngine : IDisposable
         ProtectSocketFunction protect,
         FindOwnerFunction owner);
 
-    [DllImport(Library, EntryPoint = "AgXrayProbe", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int ProbeCore();
+    [DllImport(Library, EntryPoint = "AgXrayProbeTarget", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ProbeCore(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string address,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string serverName,
+        int port);
 
     [DllImport(Library, EntryPoint = "AgXrayStop", CallingConvention = CallingConvention.Cdecl)]
     private static extern void StopCore();

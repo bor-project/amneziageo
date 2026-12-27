@@ -132,13 +132,14 @@ internal static class ConfigCommands
             return Reply.Usage("usage: amneziageo config link <name>");
         }
 
-        var ack = await agent.SendAsync(IpcContract.OpGetConfig, args[0]).ConfigureAwait(false);
+        var ack = await agent.SendAsync(IpcContract.OpGetConfig, args[0], IpcContract.ExportLink).ConfigureAwait(false);
         if (!ack.Ok)
         {
             return Reply.Report(ack);
         }
 
-        Output.Line(VpnLinkCodec.Encode(ack.Message, args[0]));
+        var link = VpnLinkCodec.Encode(ack.Message, args[0]);
+        Output.Line(link);
         return Exit.Ok;
     }
 
@@ -178,7 +179,7 @@ internal static class ConfigCommands
 
         var imported = VpnLinkCodec.TryDecode(text);
         var confText = imported?.ConfText ?? text;
-        if (!VpnLinkCodec.LooksLikeConf(confText) && !XrayClientProfile.TryEndpoint(confText, out _))
+        if (!VpnLinkCodec.LooksLikeConf(confText) && XrayClientProfile.Read(confText) is null)
         {
             return Reply.Usage("expected an AmneziaWG configuration, Xray JSON, a VPN link or a subscription URL");
         }
@@ -193,7 +194,9 @@ internal static class ConfigCommands
         }
 
         var ack = await agent.SendAsync(IpcContract.OpImportConfig, name, confText).ConfigureAwait(false);
-        return Reply.Report(ack, $"imported {name}");
+        var config = ack.ImportedConfig ?? name;
+        var message = $"imported {config}";
+        return Reply.Report(ack, message);
     }
 
     private static async Task<int> EditAsync(IAgentLink agent, IReadOnlyList<string> args)

@@ -1,5 +1,6 @@
 using System.Net;
 using AmneziaGeo.Windows.App;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -15,6 +16,56 @@ public sealed class TunnelAddressCheckTests
 
     private static readonly IPAddress _v4 = IPAddress.Parse("10.8.1.5");
     private static readonly IPAddress _v6 = IPAddress.Parse("fdcc:ad94::cafe:10");
+
+#pragma warning disable xUnit1030
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task RepairsOnlyAfterTheCurrentEngineAnswers(bool available, bool stopped)
+    {
+        const string name = "test-awg";
+        var ct = TestContext.Current.CancellationToken;
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pending = new TaskCompletionSource<UapiClient.PeerStatus?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var owner = 0u;
+        var device = string.Empty;
+        var job = TunnelAddressCheck.AfterSetupAsync(name, ReadAsync, RepairAsync, NullLogger.Instance, session.Token);
+        var pid = (uint)Environment.ProcessId;
+        Assert.Equal(pid, owner);
+        Assert.Equal(name, device);
+        Assert.Equal(0, calls);
+        if (stopped)
+        {
+            await session.CancelAsync().ConfigureAwait(false);
+        }
+
+        var ready = available ? new UapiClient.PeerStatus(0, 0, 0) : default(UapiClient.PeerStatus?);
+        pending.SetResult(ready);
+        await job.WaitAsync(ct).ConfigureAwait(false);
+        var expected = available && !stopped ? 1 : 0;
+        Assert.Equal(expected, calls);
+
+        Task<UapiClient.PeerStatus?> ReadAsync(
+            string tunnel,
+            uint process,
+            TimeSpan timeout,
+            CancellationToken token)
+        {
+            device = tunnel;
+            owner = process;
+            return pending.Task;
+        }
+
+        Task RepairAsync()
+        {
+            calls++;
+            return Task.CompletedTask;
+        }
+    }
+
+#pragma warning restore xUnit1030
 
     [Fact]
     public void TheConfiguredAddresses_AreReadWithoutTheirPrefix()

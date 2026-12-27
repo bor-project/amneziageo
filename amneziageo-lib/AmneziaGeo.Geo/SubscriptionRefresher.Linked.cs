@@ -56,7 +56,7 @@ public sealed partial class SubscriptionRefresher
                 .ConfigureAwait(false);
             if (subscription is not null && result is { Ok: false })
             {
-                await CheckFailedAsync(subscription.Name, result.Error, ct).ConfigureAwait(false);
+                await CheckFailedAsync(subscription, result.Error, ct).ConfigureAwait(false);
             }
 
             return result;
@@ -88,9 +88,7 @@ public sealed partial class SubscriptionRefresher
             ? [new SubscriptionMember(string.Empty, string.Empty, onlyConfig!)]
             : await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
         var sources = new List<PublicSource>();
-#if DEBUG
         var replicas = new List<XrayMirrorChange>();
-#endif
         var missingSource = false;
         var identities = new HashSet<long>();
         var configs = new HashSet<string>(StringComparer.Ordinal);
@@ -106,7 +104,6 @@ public sealed partial class SubscriptionRefresher
             var selected = onlyConfig is null || onlyConfig == name;
             var generation = ServerOfferStore.CacheGeneration(store, name);
             var text = await library.TextAsync(name, ct).ConfigureAwait(false);
-#if DEBUG
             if (subscription is not null && verification is null && text is not null && XrayLinkCodec.IsLink(text))
             {
                 if (!selected)
@@ -129,7 +126,6 @@ public sealed partial class SubscriptionRefresher
                 replicas.Add(replica);
                 continue;
             }
-#endif
             if (text is null || ConfigServices.Target(text) is not { } target)
             {
                 if (selected && subscription is not null)
@@ -210,9 +206,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var available = sources.Count;
-#if DEBUG
         available += replicas.Count;
-#endif
         if (available == 0)
         {
             return null;
@@ -271,7 +265,6 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-#if DEBUG
             foreach (var replica in replicas.OrderBy(item => item.Member.ConfigName, StringComparer.Ordinal))
             {
                 var name = replica.Member.ConfigName;
@@ -285,12 +278,11 @@ public sealed partial class SubscriptionRefresher
                 if (subscription is null || subscription.Expires <= DateTimeOffset.UtcNow
                     || await library.TextAsync(name, ct).ConfigureAwait(false) != replica.Before
                     || !await StillBoundAsync(subscription, replica.Member, ct).ConfigureAwait(false)
-                    || await XrayChangeAsync(subscription, replica.Member, replica.Generation, replica.Before, ct).ConfigureAwait(false) != replica)
+                    || !await XrayAuthorizedAsync(subscription, replica, ct).ConfigureAwait(false))
                 {
                     return Stale();
                 }
             }
-#endif
             if (verification is not null && (!await verification.Enabled(ct).ConfigureAwait(false)
                 || subscription?.Expires <= DateTimeOffset.UtcNow))
             {
@@ -320,7 +312,6 @@ public sealed partial class SubscriptionRefresher
                 await store.SetSettingAsync(source.Key, stamp, CancellationToken.None).ConfigureAwait(false);
             }
 
-#if DEBUG
             foreach (var replica in replicas)
             {
                 var name = replica.Member.ConfigName;
@@ -334,15 +325,26 @@ public sealed partial class SubscriptionRefresher
                     {
                         await library.EditAsync(name, replica.After, ct).ConfigureAwait(false);
                         rewritten.Add(name);
-                        await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, ServerOffer.None, replica.After).ConfigureAwait(false);
+                        await XrayOrigin.UpdateLinkAsync(store, name, replica.Before, replica.After, CancellationToken.None).ConfigureAwait(false);
+                        await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, replica.Offer, replica.After).ConfigureAwait(false);
+                    }
+
+                    if (replica.Member.Profile is { } profile && replica.Variants.Length > 0 && profile.Variants != replica.Variants)
+                    {
+                        var revision = ConfigurationRevision.Of(replica.After);
+                        var updated = profile with { Variants = replica.Variants, InitialHash = string.Empty, AppliedHash = revision };
+                        var changed = replica.Member with { Profile = updated };
+                        await store.SaveSubscriptionMemberAsync(changed, CancellationToken.None).ConfigureAwait(false);
                     }
 
                     await ConfigurationUpdates.ClearAsync(store, name, CancellationToken.None).ConfigureAwait(false);
                 }
 
-                await store.SetSettingAsync(replica.StampKey, replica.Stamp, CancellationToken.None).ConfigureAwait(false);
+                if (replica.StampKey.Length != 0)
+                {
+                    await store.SetSettingAsync(replica.StampKey, replica.Stamp, CancellationToken.None).ConfigureAwait(false);
+                }
             }
-#endif
         }
         finally
         {

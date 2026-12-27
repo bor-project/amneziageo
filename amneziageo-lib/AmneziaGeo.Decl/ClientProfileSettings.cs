@@ -24,16 +24,17 @@ public sealed record ClientProfileSettings(ConfigTransport? Transport, ConfigDns
         string? text,
         ConfigTransport? local,
         ConfigDns? dns,
-        ServerOffer? offer)
+        ServerOffer? offer,
+        IProfileDefaults? defaults = null)
     {
         if (!XrayClientProfile.IsConfig(text) || offer is not { Ours: true })
         {
             return new(local, dns, ProfileChoice.None);
         }
 
-        var transport = local ?? new ConfigTransport(name, false, 0) { Ipv6Mode = Ipv6Mode.Auto };
+        var transport = local ?? (defaults ?? ProfileDefaults.BuiltIn).Transport(name);
         var locked = ProfileChoice.None;
-        var settings = offer.Arguments("clientSettings");
+        var settings = offer.Features.ContainsKey("xrayProfile") ? null : offer.Arguments("clientSettings");
         if (settings is { ValueKind: JsonValueKind.Object } fields)
         {
             foreach (var field in fields.EnumerateObject())

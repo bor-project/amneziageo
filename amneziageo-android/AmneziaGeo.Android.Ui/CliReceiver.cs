@@ -60,7 +60,7 @@ public sealed class CliReceiver : BroadcastReceiver
             catch (Exception ex)
             {
                 text = $"{ex.GetType().Name}: {ex.Message}";
-                global::Android.Util.Log.Error(Tag, ex.ToString());
+                LogError(ex);
             }
             finally
             {
@@ -78,6 +78,13 @@ public sealed class CliReceiver : BroadcastReceiver
                 pending.Finish();
             }
         });
+    }
+
+    private static void LogError(Exception error)
+    {
+        var trace = error.ToString();
+        var redacted = CliSecrets.Mask(trace);
+        global::Android.Util.Log.Error(Tag, redacted);
     }
 
     internal static async Task<(int Code, string Text)> RunAsync(string[] args)

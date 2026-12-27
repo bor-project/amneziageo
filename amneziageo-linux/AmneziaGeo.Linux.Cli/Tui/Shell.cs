@@ -355,10 +355,11 @@ internal sealed class Shell : Window
             {
                 if (Current() is { } config)
                 {
-                    var ack = Send(IpcContract.OpGetConfig, config.Name);
+                    var ack = Send(IpcContract.OpGetConfig, config.Name, IpcContract.ExportLink);
                     if (ack.Ok)
                     {
-                        Prompt.View(config.Name, VpnLinkCodec.Encode(ack.Message, config.Name));
+                        var link = VpnLinkCodec.Encode(ack.Message, config.Name);
+                        Prompt.View(config.Name, link);
                     }
                     else
                     {

@@ -33,11 +33,47 @@ public sealed record Subscription(
     /// <summary>
     /// Whether the server holds another revision than the one read last.
     /// </summary>
-    public bool Stale => Revision.Length > 0 && Offered.Length > 0 && !string.Equals(Revision, Offered, StringComparison.Ordinal);
+    public bool Stale => Offered.Length > 0 && (Revision.Length > 0 || FromHello && SubscriptionCodec.IsRevision(Offered, 32)) && !string.Equals(Revision, Offered, StringComparison.Ordinal);
+
+    public string CacheScope { get; init; } = string.Empty;
+
+    public override string ToString() => Name;
 }
 
 /// <summary>
 /// A configuration a subscription brought in: the node it stands for and the name it took locally. Present is
 /// false once the subscription stops offering that node.
 /// </summary>
-public sealed record SubscriptionMember(string Subscription, string Remark, string ConfigName, bool Present = true);
+public sealed record SubscriptionMember(string Subscription, string Remark, string ConfigName, bool Present = true)
+{
+    public SubscriptionProfile? Profile { get; init; }
+    public string MemberId => Profile?.Id ?? string.Empty;
+    public string Issuer => Profile?.Issuer ?? string.Empty;
+    public string SourceId => Profile?.SourceId ?? string.Empty;
+    public string Variants => Profile?.Variants ?? string.Empty;
+
+    public override string ToString() => ConfigName;
+}
+
+public sealed record SubscriptionProfile(string Id, int Position)
+{
+    public string Issuer { get; init; } = string.Empty;
+    public string SourceId { get; init; } = string.Empty;
+    public string Variants { get; init; } = string.Empty;
+    public string AnnouncedHash { get; init; } = string.Empty;
+    public string InitialHash { get; init; } = string.Empty;
+    public string AppliedHash { get; init; } = string.Empty;
+    public string Allowed { get; init; } = string.Empty;
+
+    public override string ToString() => Id;
+}
+
+public interface ISubscriptionBatchStore
+{
+    Task<bool> ReplaceSubscriptionAsync(
+        Subscription? expected,
+        Subscription? next,
+        IReadOnlyList<SubscriptionMember> before,
+        IReadOnlyList<SubscriptionMember> after,
+        CancellationToken ct);
+}

@@ -1703,6 +1703,9 @@ internal sealed class LinuxAgent : IDisposable
         var routing = await TunnelRouting.LoadAsync(_store, configName, ct).ConfigureAwait(false);
         var configDns = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
         var configTransport = await _store.GetConfigTransportAsync(configName, ct).ConfigureAwait(false);
+        var applied = ClientProfileSettings.Resolve(configName, config, configTransport, configDns, offer);
+        configTransport = applied.Transport;
+        configDns = applied.Dns;
         _hold.Set(configTransport?.HoldTraffic ?? true);
         _hold.Dialled();
         _recovery.Held = _hold.Active;
@@ -2324,7 +2327,7 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var text = await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false);
-        return text is null ? NotFound(args[0]) : new IpcAck(true, text);
+        return text is null ? NotFound(args[0]) : await ProfileLinkImport.ReadAsync(_store, args, text, ct).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> ImportConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -2334,7 +2337,7 @@ internal sealed class LinuxAgent : IDisposable
             return Fail();
         }
 
-        if (!LinuxXrayProcess.Available && XrayLinkCodec.IsImportBlocked(args[1]))
+        if (XrayLinkCodec.IsImportBlocked(args[1], LinuxXrayProcess.Available))
         {
             return ProfileImport.XrayImportRefusal();
         }
@@ -2344,6 +2347,16 @@ internal sealed class LinuxAgent : IDisposable
             return new IpcAck(false, "the text is not a WireGuard configuration");
         }
 
+        return await ProfileLinkImport.SaveAsync(_store, args, true, InsertConfigAsync, RefreshOrigin, ct).ConfigureAwait(false);
+    }
+
+    private void RefreshOrigin(string name, string text)
+    {
+        _offers.WarmFresh(name, text, OfferChangedAsync, CancellationToken.None);
+    }
+
+    private async Task<IpcAck> InsertConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
         // Import creates; replacing the text of an existing configuration is edit-config. Without this an import
         // under a taken name silently overwrote another configuration's keys.
         if (await _store.ConfigExistsAsync(args[0], ct).ConfigureAwait(false))
@@ -2370,8 +2383,13 @@ internal sealed class LinuxAgent : IDisposable
             return Fail();
         }
 
+        if (XrayLinkCodec.IsImportBlocked(args[1], LinuxXrayProcess.Available))
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
         return await _store.ConfigExistsAsync(args[0], ct).ConfigureAwait(false)
-            ? await SaveConfigAsync(args, ct).ConfigureAwait(false)
+            ? await ProfileLinkImport.SaveAsync(_store, args, false, SaveConfigAsync, RefreshOrigin, ct).ConfigureAwait(false)
             : NotFound(args[0]);
     }
 

@@ -430,7 +430,7 @@ public interface IStateStore
     Task RemoveTunnelStateAsync(string name, CancellationToken ct = default);
 
     /// <summary>
-    /// Writes a consistent snapshot of the database to the given destination path.
+    /// Записывает снимок базы и ключ защищённых полей по свободному пути.
     /// </summary>
     Task BackupToAsync(string destinationPath, CancellationToken ct = default);
 

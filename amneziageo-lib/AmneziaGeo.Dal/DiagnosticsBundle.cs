@@ -47,17 +47,16 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     private static readonly Regex CredentialFlag =
         new(@"(?i)(--http-upgrade-credentials[=\s]+)\S+");
     private static readonly Regex CredentialLabel =
-        new(@"(?i)(\b(?:credentials?|password|passwd|(?:access[_ -]?|refresh[_ -]?)?token|uuid|vless[_ -]?(?:id|user))\s*[=:]\s*)\S+");
+        new(@"(?i)(\b(?:credentials?|password|passwd|(?:access[_ -]?|refresh[_ -]?)?token|uuid|(?:vless|vmess)[_ -]?(?:id|user)|ag-hello|x-hwid|ticket|originlink)\s*[=:]\s*)\S+");
     private static readonly Regex Authorization =
         new(@"(?i)(\bauthorization\s*:\s*(?:bearer|basic)\s+|\bbearer\s+|authorization\.bearer\.)[a-z0-9._~+/=\-]+");
-    private static readonly Regex VlessUrl =
-        new("""(?i)\bvless://[^\s"'<>]+""");
     private static readonly Regex JsonStringProperty =
         new("""(?<key>"(?:\\.|[^"\\])*")(?<separator>\s*:\s*)(?<value>"(?:\\.|[^"\\])*")""");
     private static readonly HashSet<string> JsonSecretNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "credential", "credentials", "password", "passwd", "privateKey", "private_key", "presharedKey", "preshared_key",
         "identityKey", "upstreamCredential", "token", "accessToken", "access_token", "refreshToken", "refresh_token", "authorization", "uuid",
+        "ag-hello", "x-hwid", "hwid", "ticket", "signature", "payload", "pass", "originLink", "export", "subscriptionUrl",
     };
 
     // The structured log tables and their file names inside the archive.
@@ -118,7 +117,8 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
-                    AddText(zip, entryName, $"the '{table}' log could not be read: {ex.Message}");
+                    var message = Redact(ex.Message);
+                    AddText(zip, entryName, $"the '{table}' log could not be read: {message}");
                 }
                 finally
                 {
@@ -178,23 +178,13 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     {
         text = JsonStringProperty.Replace(text, RedactJsonProperty);
         text = KeyMaterial.Replace(text, "$1[REDACTED]");
-        text = VlessUrl.Replace(text, RedactVlessUrl);
+        text = DiagnosticLinks.Redact(text);
         text = UrlCredentials.Replace(text, "$1[REDACTED]@");
         text = WsUrlPathToken.Replace(text, "$1/[REDACTED]");
         text = CredentialFlag.Replace(text, "$1[REDACTED]");
         text = CredentialLabel.Replace(text, "$1[REDACTED]");
         text = Authorization.Replace(text, "$1[REDACTED]");
         return text;
-    }
-
-    private static string RedactVlessUrl(Match match)
-    {
-        if (!Uri.TryCreate(match.Value, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
-        {
-            return "[REDACTED]";
-        }
-
-        return uri.Port > 0 ? $"[REDACTED] ({uri.Host}:{uri.Port})" : $"[REDACTED] ({uri.Host})";
     }
 
     private static string RedactJsonProperty(Match match)
@@ -248,6 +238,11 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
             {
                 var settings = XrayTunSettings.Resolve(transport);
                 sb.AppendLine("    transport:  Xray TUN");
+                if (XrayClientProfile.Read(text) is { } profile)
+                {
+                    var (protocol, network, security) = profile.PrimaryOutbound;
+                    sb.AppendLine($"    outbound:   {protocol} / {network} / {security}");
+                }
                 sb.AppendLine($"    mtu:        {settings.Mtu}");
                 sb.AppendLine($"    ipv6:       {(settings.Ipv6 ? "on" : "off")}");
             }

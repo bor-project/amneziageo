@@ -28,7 +28,7 @@ internal static class AndroidXrayConfiguration
         var resolver = request.VpnDns?.FirstOrDefault() ?? DefaultResolver;
         var fakePool = options.FakeDns == XrayFakeDnsMode.Client ? "198.18.0.0/16" : null;
         var dns = new XrayDnsInput(53, resolver, fakePool, TunAddress: DnsAddress);
-        var json = Serialize(profile, endpoints, input, options, dns);
+        var json = XrayConfigBuilder.BuildProfile(input, profile, endpoints, options, dns);
         var proxy = new XrayRoutingBucket(plan.ProxyRoutes, plan.ProxyDomains, plan.TunnelApps);
         var direct = new XrayRoutingBucket([.. plan.DirectRoutes, .. localSubnets], plan.DirectDomains, plan.DirectApps);
         var block = new XrayRoutingBucket(plan.BlockRoutes, plan.BlockDomains);
@@ -38,22 +38,5 @@ internal static class AndroidXrayConfiguration
             DnsOptions = options,
         };
         return XrayRoutingBuilder.Build(json, routing);
-    }
-
-    private static string Serialize(
-        XrayClientProfile profile,
-        IReadOnlyDictionary<Uri, string> endpoints,
-        XrayTunInput input,
-        XrayTunOptions options,
-        XrayDnsInput dns)
-    {
-        if (profile.Json is { } config)
-        {
-            return XrayConfigBuilder.BuildImported(input, config, endpoints, options, dns);
-        }
-
-        var server = endpoints[profile.Endpoint];
-        var outbound = profile.Outbound(server);
-        return XrayConfigBuilder.Build(input, outbound, options, dns);
     }
 }

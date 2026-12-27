@@ -46,6 +46,7 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
         TryDelete(_dbPath);
         TryDelete(_dbPath + "-wal");
         TryDelete(_dbPath + "-shm");
+        TryDelete(_dbPath + ".secrets");
         return ValueTask.CompletedTask;
     }
 
@@ -203,7 +204,7 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
             [
                 Link(Config("AmneziaWG 3.1 -phone")),
                 "vless://11111111-2222-3333-4444-555555555555@example.net:2096?type=xhttp#vless",
-                "trojan://secret@example.net:443#trojan",
+                "unknown://unsupported@example.net:443#unknown",
             ])));
 
         var result = await _refresher.RefreshAsync(Fresh(), default);
@@ -408,6 +409,8 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
 
         public List<string> Removed { get; } = [];
 
+        public string? FailNextEdit { get; set; }
+
         public string Text(string name) => _configs[name];
 
         public Task<IReadOnlyCollection<string>> NamesAsync(CancellationToken ct)
@@ -428,6 +431,12 @@ public sealed partial class SubscriptionRefreshTests : IAsyncLifetime
 
         public Task EditAsync(string name, string confText, CancellationToken ct)
         {
+            if (name == FailNextEdit)
+            {
+                FailNextEdit = null;
+                throw new IOException("configuration-update-write-failed");
+            }
+
             _configs[name] = confText;
             return Task.CompletedTask;
         }

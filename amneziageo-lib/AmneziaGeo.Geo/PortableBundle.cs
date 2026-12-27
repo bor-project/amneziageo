@@ -132,7 +132,8 @@ public static class PortableBundle
     /// </summary>
     public static string Serialize(Bundle bundle)
     {
-        return JsonSerializer.Serialize(bundle, _options);
+        var standalone = Standalone(bundle);
+        return JsonSerializer.Serialize(standalone, _options);
     }
 
     /// <summary>
@@ -140,6 +141,56 @@ public static class PortableBundle
     /// </summary>
     public static Bundle? Deserialize(string json)
     {
-        return JsonSerializer.Deserialize<Bundle>(json, _options);
+        var bundle = JsonSerializer.Deserialize<Bundle>(json, _options);
+        if (bundle?.Format != FormatTag || bundle.Version > CurrentVersion)
+        {
+            return bundle;
+        }
+
+        if (bundle.Version <= 2 && bundle.RoutingLists is null)
+        {
+            var legacy = JsonSerializer.Deserialize<LegacyLists>(json, _options);
+            if (legacy?.Lists is not null)
+            {
+                bundle = bundle with { RoutingLists = legacy.Lists };
+            }
+        }
+
+        return Standalone(bundle);
+    }
+
+    private sealed record LegacyLists(IReadOnlyList<RoutingBlock>? Lists);
+
+    private static Bundle Standalone(Bundle bundle)
+    {
+        if (bundle.Configs is null || bundle.RoutingLists is null)
+        {
+            throw new JsonException();
+        }
+
+        var configs = bundle.Configs.Select(Standalone).ToArray();
+        return bundle with { Configs = configs };
+    }
+
+    private static ConfigBlock Standalone(ConfigBlock block)
+    {
+        if (block?.ConfigText is not { } text)
+        {
+            throw new JsonException();
+        }
+
+        var link = text.Trim();
+        if (!XrayLinkCodec.IsLink(link))
+        {
+            return block;
+        }
+
+        if (!XrayLinkCodec.TryRead(link, out _))
+        {
+            throw new JsonException();
+        }
+
+        var standalone = XrayHelloVerifier.UnsignedLink(link);
+        return block with { ConfigText = standalone };
     }
 }

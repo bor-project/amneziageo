@@ -268,7 +268,8 @@ public sealed class ServerOffer
         _features = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var (name, arguments) in features)
         {
-            if (arguments.ValueKind == JsonValueKind.Object || name is ProxiesFeature or ProxiesV2Feature or InboundAccessFeature)
+            if (arguments.ValueKind == JsonValueKind.Object || name is ProxiesFeature or ProxiesV2Feature or InboundAccessFeature
+                || name == "xraySources" && arguments.ValueKind == JsonValueKind.Array)
             {
                 _features[name] = arguments.Clone();
             }
@@ -675,6 +676,24 @@ public sealed class ServerOffer
             presets.Add(preset);
         }
 
+        if (Arguments("xrayProfile") is { ValueKind: JsonValueKind.Object } profile)
+        {
+            var issuer = Text(profile, "issuer");
+            var member = Text(profile, "member");
+            if (issuer.Length > 0 && member.Length > 0)
+            {
+                for (var index = 0; index < presets.Count; index++)
+                {
+                    var item = presets[index];
+                    if (item.Id.Length > 0)
+                    {
+                        var scope = $"xray:{issuer}:{member}:{item.Id}";
+                        presets[index] = item with { Id = XrayOrigin.Digest(scope) };
+                    }
+                }
+            }
+        }
+
         return presets;
     }
 
@@ -945,7 +964,8 @@ public static partial class ServerOfferStore
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        if (ConfigServices.HelloTarget(text) is not { } point)
+        var point = await XrayOrigin.TargetAsync(store, config, text, ct).ConfigureAwait(false);
+        if (point is null)
         {
             return null;
         }
@@ -1125,6 +1145,7 @@ public static partial class ServerOfferStore
                 await store.SetSettingAsync(Key(newName), raw, ct).ConfigureAwait(false);
             }
 
+            await XrayOrigin.MoveAsync(store, oldName, newName, ct).ConfigureAwait(false);
             await ClearCacheAsync(store, oldName, cache, ct).ConfigureAwait(false);
         }
         finally
@@ -1136,8 +1157,11 @@ public static partial class ServerOfferStore
     /// <summary>
     /// Forgets the offer and endpoint cache of a config.
     /// </summary>
-    public static Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default) =>
-        ResetAsync(store, config, ct);
+    public static async Task ForgetAsync(IStateStore store, string config, CancellationToken ct = default)
+    {
+        await ResetCoreAsync(store, config, null, ct, token =>
+            XrayOrigin.MoveAsync(store, config, null, token)).ConfigureAwait(false);
+    }
 
     // Reads a count kept under a name, none where it is missing.
     private static int Count(JsonElement root, string name) =>

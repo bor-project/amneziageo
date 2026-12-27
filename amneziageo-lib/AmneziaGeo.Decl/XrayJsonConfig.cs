@@ -15,7 +15,7 @@ public sealed class XrayJsonConfig
     private static readonly HashSet<string> _fileSettings = new(StringComparer.OrdinalIgnoreCase)
     {
         "certificateFile", "keyFile", "echConfigListFile", "publicKeyFile", "privateKeyFile", "authFile",
-        "sendThrough", "interface",
+        "sendThrough", "interface", "masterKeyLog", XrayLinkCodec.Hello,
     };
     private static readonly string[] _runtimeSections = ["dns", "routing", "policy", "stats", "observatory", "burstObservatory"];
     private readonly JsonObject _document;
@@ -71,7 +71,26 @@ public sealed class XrayJsonConfig
                 return null;
             }
 
-            var destinations = Connections(outbounds).Select(item => item.Uri).Distinct().ToArray();
+            var servers = Connections(outbounds).Select(item => item.Uri).ToList();
+            if (servers.Count == 0)
+            {
+                return null;
+            }
+
+            foreach (var outbound in outbounds.OfType<JsonObject>())
+            {
+                if (!XrayDownload.TryRead(outbound, out var download, out _))
+                {
+                    return null;
+                }
+
+                if (download is not null)
+                {
+                    servers.Add(download);
+                }
+            }
+
+            var destinations = servers.Distinct().ToArray();
             if (destinations.Length is 0 or > 32)
             {
                 return null;
@@ -116,6 +135,11 @@ public sealed class XrayJsonConfig
                     settings["address"] = address;
                 }
             }
+        }
+
+        foreach (var outbound in outbounds.OfType<JsonObject>())
+        {
+            XrayDownload.Resolve(outbound, addresses);
         }
 
         result["outbounds"] = outbounds;
@@ -198,7 +222,7 @@ public sealed class XrayJsonConfig
         }
     }
 
-    private static bool HasExternalSettings(JsonNode node)
+    internal static bool HasExternalSettings(JsonNode node)
     {
         return node switch
         {

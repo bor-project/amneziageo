@@ -1379,7 +1379,7 @@
     <value>Конфигурация «{0}» уже есть. Введите другое имя.</value>
   </data>
   <data name="MainVm_ConfigNotRecognized" xml:space="preserve">
-    <value>Не удалось распознать конфигурацию. Выберите файл .conf или вставьте ссылку vpn://, vless:// либо адрес подписки.</value>
+    <value>Не удалось распознать конфигурацию. Выберите файл .conf или JSON клиента Xray либо вставьте ссылку на конфигурацию или подписку.</value>
   </data>
   <data name="MainVm_Connect" xml:space="preserve">
     <value>Подключить</value>
@@ -1445,10 +1445,10 @@
     <value>Ни один из доступных VPN-серверов не ответил. Повторите попытку позже.</value>
   </data>
   <data name="MainVm_NoticeConnectFailed_NoHandshake" xml:space="preserve">
-    <value>Сервер не ответил: он недоступен или не принял ключ.</value>
+    <value>Не удалось установить VPN-соединение. Повторите попытку или выберите другой сервер.</value>
   </data>
   <data name="MainVm_NoticeSwitchKept" xml:space="preserve">
-    <value>Сервер {0} не ответил. Туннель остался на {1}.</value>
+    <value>Не удалось подключиться к {0}. Подключение к {1} сохранено.</value>
   </data>
   <data name="MainVm_NoticeConnectFailed_LoopbackBlocked" xml:space="preserve">
     <value>На этом компьютере закрыт UDP на локальном интерфейсе lo, а через него WebSocket передаёт туннель движку. Разрешите UDP на lo.</value>
@@ -1713,8 +1713,11 @@
   <data name="Agent_ConfigCopied" xml:space="preserve">
     <value>конфигурация скопирована: {0}</value>
   </data>
+  <data name="Agent_XrayProfileChanged" xml:space="preserve">
+    <value>Сохранённая конфигурация изменилась. Подписку не привязали. Проверьте конфигурацию и импортируйте ссылку повторно.</value>
+  </data>
   <data name="Agent_SubscriptionBadUrl" xml:space="preserve">
-    <value>это не адрес подписки: {0}</value>
+    <value>Неверный адрес подписки. Проверьте ссылку и повторите попытку.</value>
   </data>
   <data name="Agent_SubscriptionNameTaken" xml:space="preserve">
     <value>подписка {0} уже добавлена</value>
@@ -1726,7 +1729,7 @@
     <value>не удалось загрузить подписку {0}: {1}</value>
   </data>
   <data name="Agent_SubscriptionForeign" xml:space="preserve">
-    <value>Не удалось добавить подписку «{0}». Укажите ссылку на подписку AmneziaGeo или список ссылок VLESS.</value>
+    <value>Не удалось добавить подписку «{0}». Укажите адрес подписки AmneziaGeo или адрес списка профилей Xray.</value>
   </data>
   <data name="Agent_SubscriptionAdded" xml:space="preserve">
     <value>подписка {0}: конфигураций {1}</value>
@@ -3401,10 +3404,10 @@
   <data name="Transport_ManagedByServer" xml:space="preserve"><value>Управляется сервером</value></data>
   <data name="Config_XraySecurity" xml:space="preserve"><value>Защита</value></data>
   <data name="Config_XrayPort" xml:space="preserve"><value>Порт</value></data>
-  <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию Xray. Проверьте ссылку VLESS или JSON клиента.</value></data>
+  <data name="Config_XrayInvalid" xml:space="preserve"><value>Не удалось прочитать конфигурацию Xray. Проверьте ссылку VLESS, VMess или Trojan либо JSON клиента.</value></data>
   <data name="Config_XrayQrWarning" xml:space="preserve"><value>QR-код содержит данные доступа. Не передавайте его посторонним.</value></data>
-  <data name="Config_XrayImportUnavailable" xml:space="preserve"><value>Подключение через Xray станет доступно позже. Пока используйте конфигурации WireGuard или AmneziaWG.</value></data>
-  <data name="Config_XrayUnavailable" xml:space="preserve"><value>В этой версии подключение через Xray пока недоступно.</value></data>
+  <data name="Config_XrayImportUnavailable" xml:space="preserve"><value>Движок Xray недоступен. Чтобы добавить профиль, установите сборку с поддержкой Xray.</value></data>
+  <data name="Config_XrayUnavailable" xml:space="preserve"><value>Движок Xray недоступен. Чтобы подключиться, установите сборку с поддержкой Xray.</value></data>
   <data name="Agent_FleetChangeUnconfirmed" xml:space="preserve">
     <value>Не удалось подтвердить изменение VPN. Проверьте текущее состояние VPN и повторите попытку.</value>
   </data>

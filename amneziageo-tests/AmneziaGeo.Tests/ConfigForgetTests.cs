@@ -26,6 +26,7 @@ public sealed class ConfigForgetTests : IAsyncLifetime
         TryDelete(_dbPath);
         TryDelete(_dbPath + "-wal");
         TryDelete(_dbPath + "-shm");
+        TryDelete(_dbPath + ".secrets");
         return ValueTask.CompletedTask;
     }
 

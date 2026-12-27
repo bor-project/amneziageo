@@ -35,6 +35,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     private int _configLoad;
     private int _exportLoad;
     private string _baseConfText = string.Empty;
+    private string? _originalLink;
     private ProfilePresentation _profile = ProfilePresentation.Select(false);
 
     public bool CanExportConf => _profile.CanExportConf;
@@ -196,6 +197,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
     {
         // Baseline before the field, so seeding it does not read as a dirty edit (#143).
         _baseConfText = confText;
+        _originalLink = null;
         var isXray = XrayClientProfile.IsConfig(confText);
         _profile = ProfilePresentation.Select(isXray);
         OnPropertyChanged(nameof(CanExportConf));
@@ -230,7 +232,7 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
 
         var payload = Mode switch
         {
-            ConfigViewMode.QrLink => _profile.ExportLink(_baseConfText, ConfigName),
+            ConfigViewMode.QrLink => _originalLink ?? _profile.ExportLink(_baseConfText, ConfigName),
             ConfigViewMode.QrSubscription => SubscriptionUrl,
             _ => _baseConfText,
         };
@@ -251,6 +253,24 @@ internal sealed partial class ExportDialogViewModel : ViewModelBase, IEditScope
         }
 
         await LoadAsync();
+        if (load != _exportLoad)
+        {
+            return;
+        }
+
+        if (XrayLinkCodec.IsLink(_baseConfText))
+        {
+            var baseline = _baseConfText;
+            var export = new IpcCommand(IpcContract.OpGetConfig, [ConfigName, IpcContract.ExportLink]);
+            var original = await _connection.SendCommandAsync(export);
+            if (load != _exportLoad || baseline != _baseConfText)
+            {
+                return;
+            }
+
+            _originalLink = original.Ok && XrayLinkCodec.IsLink(original.Message) ? original.Message : null;
+        }
+
         var command = new IpcCommand(IpcContract.OpConfigSubscription, [ConfigName]);
         var ack = await _connection.SendCommandAsync(command);
         if (load != _exportLoad)

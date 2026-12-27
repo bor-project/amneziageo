@@ -316,6 +316,7 @@ public static class IpcContract
     /// raw .conf text.
     /// </summary>
     public const string OpGetConfig = "get-config";
+    public const string ExportLink = "export";
 
     /// <summary>
     /// Command to import a config from raw wg-quick text (file/QR/link parsed UI-side). Args: name, text.

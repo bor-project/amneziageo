@@ -3,18 +3,10 @@ using Microsoft.Extensions.Logging;
 namespace AmneziaGeo.Windows.App;
 
 /// <summary>
-/// Migrates the legacy machine-wide library into the per-user data root.
+/// Переносит библиотеку из общего каталога в профиль пользователя.
 /// </summary>
 internal static class DataMigration
 {
-    private const string StateDb = "state.db";
-    private const string RetiredDb = "state.db.legacy";
-
-    private static readonly string[] DbSuffixes = ["", "-wal", "-shm"];
-
-    /// <summary>
-    /// Copies the legacy machine-wide library into an empty per-user root, then retires the legacy file.
-    /// </summary>
     public static void SeedFromProgramData(ILogger logger)
     {
         var target = AppDataRoot.Base();
@@ -24,37 +16,49 @@ internal static class DataMigration
         }
 
         var source = AppDataRoot.MachineBase();
-        var legacy = Path.Combine(source, StateDb);
-        if (!File.Exists(legacy))
+        Seed(source, target, logger);
+    }
+
+    internal static void Seed(string source, string target, ILogger logger)
+    {
+        var legacy = Path.Combine(source, "state.db");
+        var destination = Path.Combine(target, "state.db");
+        if (!File.Exists(legacy) || string.Equals(legacy, destination, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
         try
         {
-            if (!File.Exists(Path.Combine(target, StateDb)))
+            if (!File.Exists(destination))
             {
-                Directory.CreateDirectory(target);
-                foreach (var suffix in DbSuffixes)
+                var staging = Path.Combine(target, $".migration-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(staging);
+                try
                 {
-                    if (File.Exists(legacy + suffix))
-                    {
-                        File.Copy(legacy + suffix, Path.Combine(target, StateDb + suffix));
-                    }
+                    var staged = Path.Combine(staging, "state.db");
+                    ProfileDatabaseFiles.Copy(legacy, staged);
+                    ProfileDatabaseFiles.Replace(staged, destination);
+                }
+                finally
+                {
+                    Directory.Delete(staging, true);
                 }
 
-                logger.LogInformation("configurations from the older shared storage {Source} were copied into {Target}, so this user keeps them", source, target);
+                logger.LogInformation("The shared library was copied to the user profile.");
             }
 
-            // Retire the legacy file: the machine root carries shared assets only, and a library left there is picked
-            // up as-is by any root that resolves to it and seeds every profile that logs in later.
-            File.Move(legacy, Path.Combine(source, RetiredDb), overwrite: true);
-            File.Delete(legacy + "-wal");
-            File.Delete(legacy + "-shm");
+            var retired = legacy + ".legacy";
+            if (File.Exists(retired) || File.Exists(retired + ProfileDatabaseFiles.KeySuffix))
+            {
+                retired += $"-{Guid.NewGuid():N}";
+            }
+
+            ProfileDatabaseFiles.Retire(legacy, retired);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "configurations could not be moved from the older storage {Source} to {Target}; they stay where they are and the move is tried again next start", source, target);
+            logger.LogWarning(ex, "The shared library could not be migrated. The next startup will retry.");
         }
     }
 }

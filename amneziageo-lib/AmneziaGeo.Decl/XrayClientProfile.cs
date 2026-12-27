@@ -11,11 +11,11 @@ public sealed class XrayClientProfile
     /// <summary>
     /// ctor
     /// </summary>
-    private XrayClientProfile(Uri endpoint, JsonObject outbound)
+    private XrayClientProfile(Uri endpoint, JsonObject outbound, Uri? download)
     {
         Endpoint = endpoint;
         _outbound = outbound;
-        Servers = [endpoint];
+        Servers = download is null ? [endpoint] : [endpoint, download];
     }
 
     public Uri Endpoint { get; }
@@ -60,6 +60,14 @@ public sealed class XrayClientProfile
         return outbound;
     }
 
+    internal JsonObject Outbound(IReadOnlyDictionary<Uri, string> addresses)
+    {
+        var primary = addresses[Endpoint];
+        var outbound = Outbound(primary);
+        XrayDownload.Resolve(outbound, addresses);
+        return outbound;
+    }
+
     public static XrayClientProfile? Read(string? text)
     {
         var link = text?.Trim();
@@ -77,13 +85,11 @@ public sealed class XrayClientProfile
             ["network"] = network,
             ["security"] = security,
         };
-        var settings = new JsonObject
+        var settings = XrayOutboundSettings.Build(endpoint, query);
+        if (settings is null)
         {
-            ["port"] = endpoint.Port,
-            ["id"] = endpoint.UserInfo,
-            ["encryption"] = query["encryption"] ?? "none",
-        };
-        Copy(settings, "flow", "flow");
+            return null;
+        }
 
         var transport = new JsonObject();
         switch (network)
@@ -162,6 +168,8 @@ public sealed class XrayClientProfile
                 stream["tlsSettings"] = handshake;
                 break;
             case "reality":
+                handshake["fingerprint"] ??= "chrome";
+                PutValues(handshake, "alpn", query["alpn"]);
                 Copy(handshake, "pbk", "password");
                 Copy(handshake, "sid", "shortId");
                 Copy(handshake, "spx", "spiderX");
@@ -176,11 +184,16 @@ public sealed class XrayClientProfile
 
         var outbound = new JsonObject
         {
-            ["protocol"] = "vless",
+            ["protocol"] = endpoint.Scheme,
             ["settings"] = settings,
             ["streamSettings"] = stream,
         };
-        return new XrayClientProfile(endpoint, outbound);
+        if (!XrayDownload.TryRead(outbound, out var download, out _))
+        {
+            return null;
+        }
+
+        return new XrayClientProfile(endpoint, outbound, download);
 
         void Copy(JsonObject target, string source, string destination)
         {
@@ -202,7 +215,8 @@ public sealed class XrayClientProfile
         var values = new JsonArray();
         foreach (var item in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            values.Add(item);
+            var node = JsonValue.Create(item) as JsonNode;
+            values.Add(node);
         }
 
         target[name] = values;
@@ -213,8 +227,7 @@ public sealed class XrayClientProfile
         try
         {
             var node = JsonNode.Parse(text);
-            if (node is not JsonObject extra || extra.Any(field =>
-                field.Key.Equals("downloadSettings", StringComparison.OrdinalIgnoreCase)))
+            if (node is not JsonObject extra || XrayJsonConfig.HasExternalSettings(extra))
             {
                 return null;
             }

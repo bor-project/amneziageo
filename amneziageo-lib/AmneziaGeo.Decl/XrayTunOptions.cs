@@ -29,7 +29,7 @@ public sealed record XrayTunOptions(
     string BootstrapDns = "",
     bool UseProfileDns = false)
 {
-    public static XrayTunOptions Default { get; } = new();
+    public static XrayTunOptions Default => ProfileDefaults.BuiltIn.Options;
 
     [JsonIgnore]
     public bool UsesCoreDns => UseJsonDns || FakeDns == XrayFakeDnsMode.Client || UseProfileDns;

@@ -60,6 +60,17 @@ public sealed partial class SubscriptionRefresher
                 return new(0, 0, 0, []);
             }
 
+            if (members.Any(member => member.Profile is not null))
+            {
+                var snapshot = await FetchOriginAsync(subscription, ct, conditional: true).ConfigureAwait(false);
+                if (!snapshot.Native)
+                {
+                    return Stale();
+                }
+
+                return await CommitNativeAsync(subscription, snapshot, ct, onlyConfig: onlyConfig).ConfigureAwait(false);
+            }
+
             var revisions = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (config, text) in texts)
             {
@@ -90,6 +101,11 @@ public sealed partial class SubscriptionRefresher
             }
 
             var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
+            if (fetched.Native)
+            {
+                return await CommitNativeAsync(subscription, fetched, ct, onlyConfig: onlyConfig).ConfigureAwait(false);
+            }
+
             if (fetched.Configs.Count == 0)
             {
                 throw new InvalidOperationException("the subscription holds no nodes");
@@ -154,19 +170,38 @@ public sealed partial class SubscriptionRefresher
             }
 
             var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex, subscription.Url);
-            await CheckFailedAsync(name, reason, ct).ConfigureAwait(false);
+            await CheckFailedAsync(subscription, reason, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten, reason);
         }
     }
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
-        var (kept, linkedTargetChanged) = ConfigServices.HelloTarget(text) is { } target
+        var target = await XrayOrigin.TargetAsync(store, config, text, ct).ConfigureAwait(false);
+        var (kept, linkedTargetChanged) = target is not null
             ? await ServerOfferStore.ReadBindingAsync(store, config, target, ct).ConfigureAwait(false)
             : default;
         if (linkedTargetChanged || kept is not null && (kept.Misses > 0 || !kept.Heard || kept.Asked == DateTimeOffset.UnixEpoch)
             && kept.Offer.Features.ContainsKey(LinkedNodes.Access))
         {
+            return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
+        }
+
+        if (subscription.CacheScope.Length == 0 && XrayClientProfile.IsConfig(text))
+        {
+            var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
+            if (members.Any(member => member.ConfigName == config && member.Issuer.Length > 0))
+            {
+                return await AutoRefreshCoreAsync(subscription.Name, DateTimeOffset.UtcNow, ct, config).ConfigureAwait(false);
+            }
+        }
+
+        if (subscription.CacheScope.Length > 0 && XrayClientProfile.IsConfig(text))
+        {
+            if (!subscription.Stale && !SubscriptionCodec.IsMixed(subscription.Url))
+            {
+                return new(0, 0, 0, []);
+            }
             return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
         }
 
@@ -205,7 +240,7 @@ public sealed partial class SubscriptionRefresher
             var result = await ReconcileAsync(subscription, fetched, ct).ConfigureAwait(false);
             if (!result.Ok)
             {
-                await CheckFailedAsync(subscription.Name, result.Error, ct).ConfigureAwait(false);
+                await CheckFailedAsync(subscription, result.Error, ct).ConfigureAwait(false);
             }
             return result;
         }
@@ -217,13 +252,18 @@ public sealed partial class SubscriptionRefresher
             }
 
             var reason = Reason(ex, subscription.Url);
-            await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
+            await CheckFailedAsync(subscription, reason, ct).ConfigureAwait(false);
             return new(0, 0, 0, [], reason);
         }
     }
 
     private async Task<SubscriptionResult> ReconcileAsync(Subscription subscription, SubscriptionSnapshot fetched, CancellationToken ct)
     {
+        if (fetched.Native)
+        {
+            return await CommitNativeAsync(subscription, fetched, ct, preview: true).ConfigureAwait(false);
+        }
+
         var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
         if (fetched.Configs.Count == 0 && members.Count > 0)
         {
@@ -263,13 +303,19 @@ public sealed partial class SubscriptionRefresher
         }
     }
 
-    private async Task CheckFailedAsync(string subscription, string reason, CancellationToken ct)
+    private async Task CheckFailedAsync(Subscription subscription, string reason, CancellationToken ct)
     {
-        var latest = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription);
-        if (latest is not null)
+        var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        var held = subscriptions.SingleOrDefault(item => item.Name == subscription.Name);
+        if (held is not { Fault.Length: 0 } || held.Url != subscription.Url
+            || held.Pin != subscription.Pin || held.FromHello != subscription.FromHello)
         {
-            await store.SaveSubscriptionAsync(latest with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason }, ct).ConfigureAwait(false);
+            return;
         }
+
+        var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
+        var failed = held with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason };
+        await SubscriptionBatch.ReplaceAsync(store, held, failed, members, members, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -302,6 +348,12 @@ public sealed partial class SubscriptionRefresher
                 return checkedUpdate.Ok ? checkedUpdate with { Error = "configuration-update-stale" } : checkedUpdate;
             }
             var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
+            if (fetched.Native)
+            {
+                return await CommitNativeAsync(subscription, fetched, ct, onlyConfig: config,
+                    expectedRevision: revision, expectedBase: expectedBase).ConfigureAwait(false);
+            }
+
             var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
             var names = await library.NamesAsync(ct).ConfigureAwait(false);
             var texts = await TextsAsync(members, names, ct).ConfigureAwait(false);
@@ -348,7 +400,7 @@ public sealed partial class SubscriptionRefresher
             }
 
             var reason = Reason(ex, subscription.Url);
-            await CheckFailedAsync(subscription.Name, reason, ct).ConfigureAwait(false);
+            await CheckFailedAsync(subscription, reason, ct).ConfigureAwait(false);
             return new(0, 0, 0, [], reason);
         }
     }

@@ -512,7 +512,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                     return Fail();
                 }
 
-                if (!AndroidXrayEngine.Available && XrayLinkCodec.IsImportBlocked(args[1]))
+                if (XrayLinkCodec.IsImportBlocked(args[1], AndroidXrayEngine.Available))
                 {
                     return ProfileImport.XrayImportRefusal();
                 }
@@ -524,22 +524,45 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 }
 
                 await EnsureInitAsync().ConfigureAwait(false);
-                using var importedName = TryClaimConfigNames([args[0]], out var importBusy);
-                if (importedName is null || !importedName.Write(args[0], args[1], command.Op == IpcContract.OpImportConfig))
+                var create = command.Op == IpcContract.OpImportConfig;
+                var result = await ProfileLinkImport.SaveAsync(_store, args, create, StoreAsync, RefreshOrigin, CancellationToken.None, _configs)
+                    .ConfigureAwait(false);
+                if (result.Ok && result.ImportedConfig is null && !XrayLinkCodec.IsLink(args[1]))
                 {
-                    return new IpcAck(false, IpcMessage.Key("Agent_ConfigNameTaken", importBusy ?? args[0]));
+                    var current = _configs.GetValueOrDefault(args[0]);
+                    _offers.Warm([(args[0], current)], OfferChangedAsync);
                 }
 
-                // A first import is ready to dial: it takes the selection while there is none.
-                if (command.Op == IpcContract.OpImportConfig && _selectedTarget is null)
+                return result;
+
+                void RefreshOrigin(string name, string current)
                 {
-                    SelectTarget(args[0]);
+                    _offers.WarmFresh(name, current, OfferChangedAsync, CancellationToken.None);
                 }
 
-                Save();
-                PushSnapshot();
-                _offers.Warm([(args[0], _configs.GetValueOrDefault(args[0]))], OfferChangedAsync);
-                return Ok();
+                Task<IpcAck> StoreAsync(IReadOnlyList<string> input, CancellationToken ct)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var name = input[0];
+                    using var importedName = TryClaimConfigNames([name], out var busy);
+                    if (importedName is null || !importedName.Write(name, input[1], create))
+                    {
+                        var conflict = busy ?? name;
+                        var message = IpcMessage.Key("Agent_ConfigNameTaken", conflict);
+                        var refused = new IpcAck(false, message);
+                        return Task.FromResult(refused);
+                    }
+
+                    if (create && _selectedTarget is null)
+                    {
+                        SelectTarget(name);
+                    }
+
+                    Save();
+                    PushSnapshot();
+                    var saved = Ok();
+                    return Task.FromResult(saved);
+                }
             }
 
             // One head, one process: presence needs no announcing here; the servers are asked what they offer.
@@ -593,7 +616,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
             case IpcContract.OpGetConfig:
                 return args.Count > 0 && _configs.TryGetValue(args[0], out var text)
-                    ? new IpcAck(true, text)
+                    ? await ProfileLinkImport.ReadAsync(_store, args, text, CancellationToken.None).ConfigureAwait(false)
                     : Fail();
 
             case IpcContract.OpSelectConfig:
@@ -1011,7 +1034,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             : null;
         var front = selectedProxy.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy.Proxy) : (WsEndpoint?)null;
         var preference = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
-        var dns = VpnDns.Pick(preference, offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));
+        var localTransport = _transports.GetValueOrDefault(configName);
+        var applied = ClientProfileSettings.Resolve(configName, configText, localTransport, preference, offer);
+        var dns = VpnDns.Pick(applied.Dns, offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));
         ct.ThrowIfCancellationRequested();
         if ((target is null && _selectedTarget != configName) || claimed.Read(configName) != configText)
         {
@@ -1031,7 +1056,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         var started = _connectionPreparation.Start(ct, () => StartService(GeoVpnService.ActionConnect, configText, configName,
             session.Mode == "off" ? null : session.Mode, session.Mode == "off" ? null : session.Packages,
-            _transports.GetValueOrDefault(configName), front, foreground: true, EngineLogLevel(_logLevel), _directTcp,
+            applied.Transport, front, foreground: true, EngineLogLevel(_logLevel), _directTcp,
             _excludeRoutes, session.Bypass, _localInTunnel, words,
             TunnelSignal.Of(offer, configText, Ipv6Plan.Enabled(_transports.GetValueOrDefault(configName), configText), _transports.GetValueOrDefault(configName)?.AllowSignal != false),
             [.. _geoSources.Select(source => source.Url), LinkCause.UpdateBase],

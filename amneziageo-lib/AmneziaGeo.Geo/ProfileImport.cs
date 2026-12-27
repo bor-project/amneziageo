@@ -13,7 +13,7 @@ public static class ProfileImport
 
     public static void Validate(string text)
     {
-        if (!XrayClientProfile.TryEndpoint(text, out _))
+        if (XrayClientProfile.Read(text) is null)
         {
             WgConfigValidator.Validate(text);
         }

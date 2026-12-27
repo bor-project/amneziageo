@@ -182,13 +182,21 @@ public sealed class GeoHttp(
     private HttpClient CreateSubscriptionClient(string pin)
     {
         var handler = CreateHandler(redirects: false);
+        ConfigureSubscriptionTls(handler, pin, _roots);
+        return new HttpClient(handler);
+    }
+
+    internal static void ConfigureSubscriptionTls(
+        SocketsHttpHandler handler,
+        string pin,
+        X509Certificate2Collection roots)
+    {
         handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
         {
             var host = (sender as SslStream)?.TargetHostName;
             var pinned = pin.Length > 0 && certificate is not null && Pinned(certificate, pin);
-            return SubscriptionTls.Validate(host, certificate, chain, errors, pinned, _roots);
+            return SubscriptionTls.Validate(host, certificate, chain, errors, pinned, roots);
         };
-        return new HttpClient(handler);
     }
 
     private SocketsHttpHandler CreateHandler(bool redirects)

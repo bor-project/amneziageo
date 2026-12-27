@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Windows.App;
 using Xunit;
@@ -37,7 +39,7 @@ public sealed class XrayProbeTests
     public void HandoffOnlyRecognizesTheTwoTunnelChecks()
     {
         var primary = IPAddress.Parse("1.0.0.1");
-        var fallback = IPAddress.Parse("1.1.1.1");
+        var fallback = IPAddress.Parse("9.9.9.9");
         var other = IPAddress.Parse("1.1.1.2");
         var primaryPort = XrayTunnelEngine.ProbePort(primary);
         var fallbackPort = XrayTunnelEngine.ProbePort(fallback);
@@ -53,7 +55,7 @@ public sealed class XrayProbeTests
     public async Task ProbeBorrowsResolverRouteAndOnlyRetriesOnFailure(bool firstOk)
     {
         var existing = IPAddress.Parse("1.0.0.1");
-        var fallback = IPAddress.Parse("1.1.1.1");
+        var fallback = IPAddress.Parse("9.9.9.9");
         var table = new HashSet<IPAddress> { existing };
         var calls = new List<IPAddress>();
         var ct = TestContext.Current.CancellationToken;
@@ -69,15 +71,40 @@ public sealed class XrayProbeTests
             return RouteManager.ProbeRouteResult(result, () => table.Contains(address), () => table.Remove(address));
         }
 
-        Task<bool> Check(IPEndPoint endpoint)
+        Task<bool> Check(XrayTlsProbe target)
         {
+            var endpoint = target.Endpoint();
             var address = endpoint.Address;
+            var expectedName = address.Equals(existing) ? "cloudflare-dns.com" : "dns.quad9.net";
+            Assert.Equal(expectedName, target.ServerName);
             Assert.Contains(address, table);
             Assert.Equal(443, endpoint.Port);
             calls.Add(address);
             var success = firstOk || address.Equals(fallback);
             return Task.FromResult(success);
         }
+    }
+
+    [Fact]
+    public void SplitRoutingIncludesBothTlsChecksOnlyFromProbeAddress()
+    {
+        const string input = """{"outbounds":[{"protocol":"vless","tag":"vpn"}]}""";
+        var direct = new XrayRoutingBucket([], []);
+        var probe = XrayTlsProbe.RouteFrom("198.19.0.4");
+        var plan = new XrayRoutingInput(direct, direct, direct, false, false, probe);
+        var config = XrayRoutingBuilder.Build(input, plan);
+        using var doc = JsonDocument.Parse(config);
+        var rule = doc.RootElement.GetProperty("routing").GetProperty("rules")[0];
+        var addresses = rule.GetProperty("ip").EnumerateArray().Select(value => value.GetString()).ToArray();
+        var source = rule.GetProperty("source")[0].GetString();
+        var tag = rule.GetProperty("outboundTag").GetString();
+        var port = rule.GetProperty("port").GetInt32();
+        var network = rule.GetProperty("network").GetString();
+        Assert.Equal(["1.0.0.1", "9.9.9.9"], addresses);
+        Assert.Equal("198.19.0.4", source);
+        Assert.Equal("vpn", tag);
+        Assert.Equal(443, port);
+        Assert.Equal("tcp", network);
     }
 
     [Fact]
@@ -99,7 +126,7 @@ public sealed class XrayProbeTests
             return RouteManager.ProbeRouteResult(0u, () => false, () => active = false);
         }
 
-        Task<bool> Check(IPEndPoint endpoint)
+        Task<bool> Check(XrayTlsProbe target)
         {
             Assert.True(active);
             attempts++;

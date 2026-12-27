@@ -31,7 +31,7 @@ public sealed class ServerOffersTests : IAsyncLifetime
     public ValueTask DisposeAsync()
     {
         _store.ClearPool();
-        foreach (var file in new[] { _path, _path + "-wal", _path + "-shm" })
+        foreach (var file in new[] { _path, _path + "-wal", _path + "-shm", _path + ".secrets" })
         {
             try
             {

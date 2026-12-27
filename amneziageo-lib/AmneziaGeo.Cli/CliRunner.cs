@@ -117,8 +117,8 @@ public static class CliRunner
 
             configurations
               config list
-              config show <name>                print the stored wg-quick text
-              config link <name>                print the config as a vpn:// share link
+              config show <name>                print the current wg-quick or Xray configuration
+              config link <name>                export a VPN link or Xray JSON, including the original signed link when available
               config import [<name>] (--file <path> | --link <url> | --text <s> | --stdin)
                                                 an http(s) address is downloaded as a subscription
               config edit <name> (--file <path> | --text <s> | --stdin)

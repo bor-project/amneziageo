@@ -141,7 +141,7 @@ public sealed partial class SubscriptionRefresher
                 var subscription = batch.Key;
                 var notices = batch.ToArray();
                 var result = await LockedAsync(() => ApplyNoticesAsync(subscription, notices, enabled, ct), ct).ConfigureAwait(false);
-                if (result.Updated > 0 || result.Added > 0)
+                if (result.Updated > 0 || result.Added > 0 || result.Gone > 0)
                 {
                     await applied(result, subscription.Name).ConfigureAwait(false);
                 }
@@ -219,7 +219,7 @@ public sealed partial class SubscriptionRefresher
                     continue;
                 }
 
-                if (XrayLinkCodec.IsLink(text))
+                if (XrayClientProfile.IsConfig(text))
                 {
                     externalXray = true;
                     var offered = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
@@ -257,10 +257,23 @@ public sealed partial class SubscriptionRefresher
                 }
             }
 
-            if ((!externalXray || panel) && Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url) && url.Scheme == "https"
-                && url.UserInfo.Length == 0 && url.Fragment.Length == 0)
+            var mixed = subscription.CacheScope.Length > 0 && SubscriptionCodec.IsMixed(subscription.Url);
+            if ((!externalXray || panel || mixed) && Uri.TryCreate(subscription.Url, UriKind.Absolute, out var url)
+                && url.Scheme == "https" && url.UserInfo.Length == 0 && url.Fragment.Length == 0
+                && (mixed || SubscriptionCodec.Format(url).Length == 0)
+                && !url.AbsolutePath.Contains("/xray-", StringComparison.Ordinal))
             {
                 var tag = subscription.Revision;
+                if (mixed)
+                {
+                    var feed = await SourceAsync(subscription, ct).ConfigureAwait(false);
+                    if (feed is null)
+                    {
+                        continue;
+                    }
+
+                    missing |= feed.Scope != subscription.CacheScope;
+                }
                 var known = missing || tag.Length != 32 || !tag.All(char.IsAsciiHexDigitLower) ? new string('0', 32) : tag;
                 listeners.Add(new Listener(subscription, known, Baseline: baseline));
             }
@@ -297,8 +310,13 @@ public sealed partial class SubscriptionRefresher
         {
             var subscription = listener.Subscription;
             using var head = new HttpRequestMessage(HttpMethod.Head, subscription.Url);
-            var validator = new System.Net.Http.Headers.EntityTagHeaderValue($"\"{listener.Known}\"");
-            head.Headers.IfNoneMatch.Add(validator);
+            var feed = await SourceAsync(subscription, ct).ConfigureAwait(false);
+            if (feed is null || listener.Baseline is not { } baseline || !baseline.Members.SequenceEqual(feed.Members))
+            {
+                return null;
+            }
+
+            ConfigureRequest(head, feed, listener.Known);
             using var response = await http.ReadSubscriptionAsync(head, subscription.Pin, ct).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
@@ -307,7 +325,7 @@ public sealed partial class SubscriptionRefresher
 
             response.EnsureSuccessStatusCode();
             var marker = Header(response, SubscriptionCodec.MarkHeader);
-            if (response.StatusCode != HttpStatusCode.OK || !SubscriptionCodec.IsMarked(marker)
+            if (response.StatusCode != HttpStatusCode.OK || marker != "1"
                 || response.Headers.ETag is not { IsWeak: false, Tag.Length: 34 } tag)
             {
                 throw new InvalidDataException("Unrecognized subscription change response");
@@ -453,6 +471,16 @@ public sealed partial class SubscriptionRefresher
                 || pair.Value.Generation != ServerOfferStore.CacheGeneration(store, pair.Key)))
         {
             return Stale();
+        }
+
+        if (snapshot.Native)
+        {
+            if (!await enabled(ct).ConfigureAwait(false))
+            {
+                return Stale();
+            }
+
+            return await CommitNativeAsync(subscription, snapshot, ct).ConfigureAwait(false);
         }
 
         var plan = SubscriptionMerge.Plan(snapshot.Configs, members, names, texts);

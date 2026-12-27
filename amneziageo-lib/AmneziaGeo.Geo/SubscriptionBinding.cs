@@ -6,7 +6,7 @@ namespace AmneziaGeo.Geo;
 /// Подписка, адрес которой назвал сервер конфигурации: конфигурация встаёт в её узлы, ревизия и сертификат сервера
 /// ложатся на неё.
 /// </summary>
-public static class SubscriptionBinding
+public static partial class SubscriptionBinding
 {
     /// <summary>
     /// Привязывает конфигурацию к подписке по адресу, который назвал её сервер, и запоминает его ревизию и

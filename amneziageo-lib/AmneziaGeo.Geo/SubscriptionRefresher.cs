@@ -1,7 +1,4 @@
-using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Text;
 
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
@@ -17,7 +14,15 @@ public sealed record SubscriptionSnapshot(
     int IntervalHours,
     SubscriptionCodec.Usage? Usage,
     string Revision = "",
-    bool Marked = false);
+    bool Marked = false)
+{
+    internal IReadOnlyList<SubscriptionProfile> Profiles { get; init; } = [];
+    internal IReadOnlyList<SubscriptionMember> Baseline { get; init; } = [];
+    internal Dictionary<string, (long Generation, string? Text)> ConfigsBefore { get; init; } = new(StringComparer.Ordinal);
+    internal string CacheScope { get; init; } = string.Empty;
+    internal bool Unchanged { get; init; }
+    internal bool Native => CacheScope.Length > 0;
+}
 
 /// <summary>
 /// Итог обновления одной подписки.
@@ -88,13 +93,36 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     /// <summary>
     /// Читает подписку по адресу и разбирает и тело, и заголовки. Сертификат с названным отпечатком тоже принимается.
     /// </summary>
-    public async Task<SubscriptionSnapshot> FetchAsync(string url, string pin, CancellationToken ct)
+    public Task<SubscriptionSnapshot> FetchAsync(string url, string pin, CancellationToken ct)
+    {
+        var subscription = new Subscription(string.Empty, url, Pin: pin);
+        return FetchAsync(subscription, false, ct);
+    }
+
+    private async Task<SubscriptionSnapshot> FetchAsync(
+        Subscription subscription,
+        bool conditional,
+        CancellationToken ct,
+        Subscription? previous = null)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_fetchTimeout);
         try
         {
-            return await ReadAsync(url, pin, limit.Token).ConfigureAwait(false);
+            var source = await SourceAsync(subscription, limit.Token, previous).ConfigureAwait(false);
+            if (source is null)
+            {
+                throw StaleSnapshot();
+            }
+
+            try
+            {
+                return await ReadAsync(source, conditional, limit.Token).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException ex) when (source.Native && ex.Message == "configuration-update-stale")
+            {
+                return await ReadAsync(source, false, limit.Token).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when ((ex is OperationCanceledException or HttpRequestException) && limit.IsCancellationRequested && !ct.IsCancellationRequested)
         {
@@ -102,29 +130,32 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         }
     }
 
-    private async Task<SubscriptionSnapshot> FetchOriginAsync(Subscription subscription, CancellationToken ct)
+    private async Task<SubscriptionSnapshot> FetchOriginAsync(
+        Subscription subscription,
+        CancellationToken ct,
+        bool conditional = false)
     {
-        var fetched = await FetchAsync(subscription.Url, subscription.Pin, ct).ConfigureAwait(false);
+        var fetched = await FetchAsync(subscription, conditional, ct).ConfigureAwait(false);
         var current = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription.Name);
         if (current is not null && (current.Url != subscription.Url || current.Pin != subscription.Pin || current.Fault.Length > 0))
         {
             throw new InvalidOperationException("configuration-update-stale");
         }
 
-        if (current is not null && !fetched.Marked && fetched.Configs.Any(item => !XrayLinkCodec.IsLink(item.ConfText)))
+        if (current is not null && !fetched.Marked && fetched.Configs.Any(item => !XrayClientProfile.IsConfig(item.ConfText)))
         {
             var members = await store.ListSubscriptionMembersAsync(current.Name, ct).ConfigureAwait(false);
             foreach (var member in members.Where(one => one.Present))
             {
                 var text = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
-                if (XrayLinkCodec.IsLink(text))
+                if (XrayClientProfile.IsConfig(text))
                 {
                     throw new InvalidOperationException("configuration-update-invalid");
                 }
             }
         }
 
-        if (current is not null && fetched.Revision.Length > 0 && fetched.Revision == current.Revision)
+        if (!fetched.Native && current is not null && fetched.Revision.Length > 0 && fetched.Revision == current.Revision)
         {
             foreach (var member in await store.ListSubscriptionMembersAsync(current.Name, ct).ConfigureAwait(false))
             {
@@ -144,51 +175,6 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         }
 
         return fetched;
-    }
-
-    // Читает подписку по адресу без предела ожидания.
-    private async Task<SubscriptionSnapshot> ReadAsync(string url, string pin, CancellationToken ct)
-    {
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
-        using (request)
-        {
-            // На Accept: text/html панель отдаёт свою страницу вместо списка ссылок.
-            request.Headers.TryAddWithoutValidation("Accept", "text/plain, */*");
-
-            // Подписка везёт приватные ключи: чужой сертификат отвергаем, а не обходим.
-            var response = await http.ReadSubscriptionAsync(request, pin, ct).ConfigureAwait(false);
-            using (response)
-            {
-                response.EnsureSuccessStatusCode();
-                if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentRange is not null)
-                {
-                    throw new InvalidOperationException("incomplete subscription response");
-                }
-
-                var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                var revision = response.Headers.ETag?.Tag.Trim('"') ?? string.Empty;
-                var marked = SubscriptionCodec.IsMarked(Header(response, SubscriptionCodec.MarkHeader));
-                if (marked && revision.Length == 32 && revision.All(char.IsAsciiHexDigit)
-                    && !revision.Equals(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))[..32],
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException("configuration-update-stale");
-                }
-
-                if (LinkedProfileReader.IsPublic(body))
-                {
-                    throw new InvalidOperationException(NeedsOriginal);
-                }
-
-                return new SubscriptionSnapshot(
-                    SubscriptionCodec.Parse(body),
-                    SubscriptionCodec.ParseTitle(Header(response, "Profile-Title")) ?? string.Empty,
-                    SubscriptionCodec.ParseUpdateInterval(Header(response, "Profile-Update-Interval")),
-                    SubscriptionCodec.ParseUsage(Header(response, "Subscription-Userinfo")),
-                    revision,
-                    marked);
-            }
-        }
     }
 
     /// <summary>
@@ -224,12 +210,32 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         string? soleName,
         bool first,
         CancellationToken ct,
-        bool allowXrayImport = true)
+        bool allowXrayImport = true,
+        Subscription? previous = null)
     {
+        var known = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        var persisted = known.FirstOrDefault(one => one.Name == subscription.Name);
+        if (first && persisted != previous)
+        {
+            return Stale();
+        }
+
+        if (!first && persisted is not null && persisted != subscription)
+        {
+            if (persisted.Url != subscription.Url || persisted.Pin != subscription.Pin
+                || persisted.FromHello != subscription.FromHello || persisted.Fault.Length > 0)
+            {
+                return Stale();
+            }
+
+            subscription = persisted;
+        }
         var snapshot = default(SubscriptionSnapshot);
         try
         {
-            snapshot = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
+            snapshot = previous is null
+                ? await FetchOriginAsync(subscription, ct).ConfigureAwait(false)
+                : await FetchAsync(subscription, false, ct, previous).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
@@ -254,21 +260,35 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                 return Stale();
             }
 
-            await store.SaveSubscriptionAsync(
-                (held ?? subscription) with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },
-                ct).ConfigureAwait(false);
+            if (!first && held == persisted)
+            {
+                var failed = (held ?? subscription) with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason };
+                var baseline = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
+                await SubscriptionBatch.ReplaceAsync(store, held, failed, baseline, baseline, ct).ConfigureAwait(false);
+            }
             return new SubscriptionResult(0, 0, 0, [], reason);
         }
 
-        if (first && !allowXrayImport && snapshot.Configs.Any(item => XrayLinkCodec.IsLink(item.ConfText)))
+        if (first && !allowXrayImport && snapshot.Configs.Any(item => XrayClientProfile.IsConfig(item.ConfText)))
         {
             return new SubscriptionResult(0, 0, 0, [], XrayLinkCodec.ImportUnavailableMessageKey);
         }
 
         if (first && !snapshot.Marked && (snapshot.Configs.Count == 0
-            || !snapshot.Configs.All(item => XrayLinkCodec.TryRead(item.ConfText, out _))))
+            || !snapshot.Configs.All(item => XrayClientProfile.IsConfig(item.ConfText))))
         {
             return new SubscriptionResult(0, 0, 0, [], "the answer is not from an AmneziaGeo panel") { Foreign = true };
+        }
+
+        if (snapshot.Native)
+        {
+            var initial = first || persisted is null && subscription.Revision.Length == 0 && !subscription.FromHello;
+            return await CommitNativeAsync(subscription, snapshot, ct, first: initial, soleName: soleName, previous: previous).ConfigureAwait(false);
+        }
+
+        if (previous is not null)
+        {
+            return Stale();
         }
 
         var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);
@@ -277,9 +297,10 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         if (snapshot.Configs.Count == 0 && (first || members.Count > 0))
         {
             var reason = "the subscription holds no nodes";
-            await store.SaveSubscriptionAsync(
-                subscription with { CheckedAt = DateTimeOffset.UtcNow, LastError = reason },
-                ct).ConfigureAwait(false);
+            if (!first)
+            {
+                await CheckFailedAsync(subscription, reason, ct).ConfigureAwait(false);
+            }
             return new SubscriptionResult(0, 0, 0, [], reason);
         }
 

@@ -16,7 +16,10 @@ namespace AmneziaGeo.Ipc;
 /// <param name="Offer">The offer of a server of ours, null when none answered.</param>
 /// <param name="Heard">Whether the services told what the server is: they answered, or their port refused the
 /// connection; a timeout, a name or TLS that failed and an error of the server tell nothing.</param>
-public sealed record HelloReply(ServerOffer? Offer, bool Heard, string Fault = "");
+public sealed record HelloReply(ServerOffer? Offer, bool Heard, string Fault = "")
+{
+    public XrayVerifiedAnswer? SignedAnswer { get; init; }
+}
 
 /// <summary>
 /// Asks the services of a server what it offers the client holding a config.

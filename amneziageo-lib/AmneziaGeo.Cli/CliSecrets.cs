@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Cli;
 
@@ -12,12 +13,14 @@ public static class CliSecrets
 
     // The names an answer carries a secret under, whatever casing the serializer wrote them in.
     private static readonly string[] _names =
-        ["credential", "credentials", "password", "privatekey", "presharedkey", "proxycredentials"];
+        ["credential", "credentials", "password", "privatekey", "presharedkey", "proxycredentials",
+         "ticket", "ag-hello", "x-hwid", "hwid", "originlink", "pass", "payload", "signature", "uuid", "outbounds",
+         "authorization", "token", "accesstoken", "refreshtoken", "subscriptionurl"];
 
     private static readonly string[] _lines = ["PrivateKey", "PresharedKey"];
 
     // The schemes an import link travels under.
-    private static readonly string[] _links = ["vpn://", "amneziageo://"];
+    private static readonly string[] _links = ["vpn://", "amneziageo://", "vless://", "vmess://", "trojan://"];
 
     // The shape the console prints JSON in.
     private static readonly JsonSerializerOptions _json = new() { WriteIndented = true };
@@ -30,19 +33,24 @@ public static class CliSecrets
     {
         ArgumentNullException.ThrowIfNull(text);
 
-        var head = text.TrimStart();
+        var head = text.TrimStart().TrimStart('\uFEFF').TrimStart();
         if (head.StartsWith('{') || head.StartsWith('['))
         {
             try
             {
-                if (JsonNode.Parse(text) is { } node)
+                var options = new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+                if (JsonNode.Parse(head, documentOptions: options) is { } node)
                 {
                     Hide(node);
                     return node.ToJsonString(_json);
                 }
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
             {
+                if (head.StartsWith('{') || head.Contains("\"outbounds\"", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Hidden;
+                }
             }
         }
 
@@ -55,7 +63,8 @@ public static class CliSecrets
         {
             foreach (var name in value.Select(item => item.Key).ToArray())
             {
-                if (_names.Contains(name.Replace("_", string.Empty, StringComparison.Ordinal), StringComparer.OrdinalIgnoreCase))
+                var key = name.Replace("_", string.Empty, StringComparison.Ordinal);
+                if (_names.Contains(key, StringComparer.OrdinalIgnoreCase))
                 {
                     value[name] = Hidden;
                 }
@@ -63,6 +72,14 @@ public static class CliSecrets
                 {
                     Hide(child);
                 }
+            }
+        }
+        else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
+        {
+            var clean = HasLink(text) ? Hidden : DiagnosticLinks.Redact(text);
+            if (clean != text)
+            {
+                node.ReplaceWith(clean);
             }
         }
         else if (node is JsonArray array)
@@ -76,6 +93,8 @@ public static class CliSecrets
             }
         }
     }
+
+    private static bool HasLink(string text) => _links.Any(scheme => text.Contains(scheme, StringComparison.OrdinalIgnoreCase));
 
     private static string HideLines(string text)
     {
@@ -100,12 +119,18 @@ public static class CliSecrets
         var trimmed = line.TrimStart();
         foreach (var scheme in _links)
         {
-            if (trimmed.StartsWith(scheme, StringComparison.Ordinal))
+            if (trimmed.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
             {
                 return line[..(line.Length - trimmed.Length + scheme.Length)] + Hidden;
             }
         }
 
+        if (HasLink(line))
+        {
+            return Hidden;
+        }
+
+        line = DiagnosticLinks.Redact(line);
         var equals = line.IndexOf('=');
         if (equals <= 0)
         {

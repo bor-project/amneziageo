@@ -236,4 +236,40 @@ public sealed class ConfigRoutingMemoryTests : IAsyncLifetime
         command.Parameters.AddWithValue("$list", list);
         await command.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
+
+    [Fact]
+    public async Task RequiredRoutingFollowsRenameAndRestoresOnlyItsOwnProfile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var personal = new RoutingList(0, "personal", [], [], [], [], [], [], [], [], []);
+        var managed = personal with { Name = "managed" };
+        var localId = await _store.SaveRoutingListAsync(personal, ct).ConfigureAwait(false);
+        var managedId = await _store.SaveRoutingListAsync(managed, ct).ConfigureAwait(false);
+        await _store.SaveConfigAsync("A", "a", ct).ConfigureAwait(false);
+        await _store.SaveConfigAsync("B", "b", ct).ConfigureAwait(false);
+        var transport = new ConfigTransport("A", false, 1390, UseRouting: false);
+        await _store.SetConfigTransportAsync(transport, ct).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "A", localId, ct).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "B", managedId, ct).ConfigureAwait(false);
+
+        await ProfileRoutingChoice.ApplyAsync(_store, "A", true, ct).ConfigureAwait(false);
+        var active = transport with { UseRouting = true };
+        await _store.SetConfigTransportAsync(active, ct).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "A", managedId, ct).ConfigureAwait(false);
+        await ProfileRoutingChoice.ApplyAsync(_store, "A", true, ct).ConfigureAwait(false);
+        await _store.RenameConfigAsync("A", "C", ct).ConfigureAwait(false);
+        await ConfigRename.CarryAsync(_store, "A", "C", ct).ConfigureAwait(false);
+
+        var restored = await ProfileRoutingChoice.ApplyAsync(_store, "C", false, ct).ConfigureAwait(false);
+        var again = await ProfileRoutingChoice.ApplyAsync(_store, "C", false, ct).ConfigureAwait(false);
+        var other = await ConfigRouting.SelectedListAsync(_store, "B", ct).ConfigureAwait(false);
+        var selected = await ConfigRouting.SelectedListAsync(_store, "C", ct).ConfigureAwait(false);
+        var final = await _store.GetConfigTransportAsync("C", ct).ConfigureAwait(false);
+        Assert.True(restored);
+        Assert.False(again);
+        Assert.Equal(managedId, other);
+        Assert.Equal(localId, selected);
+        Assert.NotNull(final);
+        Assert.False(final.UseRouting);
+    }
 }

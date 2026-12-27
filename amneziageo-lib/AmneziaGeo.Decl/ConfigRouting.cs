@@ -35,6 +35,7 @@ public static class ConfigRouting
     /// </summary>
     public static async Task ForgetListAsync(IStateStore store, string name, CancellationToken ct = default)
     {
+        await ProfileRoutingChoice.MoveAsync(store, name, null, ct).ConfigureAwait(false);
         await store.SetSettingAsync(SelectionKey(name), Inherited, ct).ConfigureAwait(false);
     }
 
@@ -50,6 +51,7 @@ public static class ConfigRouting
             await SelectListAsync(store, newName, await SelectedListAsync(store, oldName, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
         }
 
+        await ProfileRoutingChoice.MoveAsync(store, oldName, newName, ct).ConfigureAwait(false);
         await ForgetListAsync(store, oldName, ct).ConfigureAwait(false);
     }
 

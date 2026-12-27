@@ -79,6 +79,11 @@ public static class ConfigServices
             return Target(text);
         }
 
+        if (XrayHelloVerifier.ReadTicket(link) is { } ticket)
+        {
+            return new SignedXrayTarget(ticket);
+        }
+
 #if DEBUG
         var path = Environment.GetEnvironmentVariable("AG_XRAY_HELLO");
         if (!string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path)

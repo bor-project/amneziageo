@@ -78,10 +78,30 @@ public static partial class ServerOfferStore
         }
     }
 
+    internal static Task InvalidateUnderLeaseAsync(
+        IStateStore store,
+        string config,
+        CancellationToken ct)
+    {
+        var cache = Cache(store, config);
+        return ClearCacheAsync(store, config, cache, ct);
+    }
+
     public static async Task RetainLinksUnderLeaseAsync(IStateStore store, string config, ServerOffer offer, string text)
     {
         await ClearCacheAsync(store, config, Cache(store, config), CancellationToken.None).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
+        if (offer.Features.ContainsKey("xrayProfile"))
+        {
+            var signed = await XrayOrigin.TargetAsync(store, config, text, CancellationToken.None).ConfigureAwait(false);
+            if (signed is SignedXrayTarget)
+            {
+                await WriteAsync(store, config, signed, offer, DateTimeOffset.UnixEpoch, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
         if (ConfigServices.Target(text) is { } point && LinkedNodes.Read(offer, now) is { } linked
             && linked.ServerKey == point.ServerKey)
         {

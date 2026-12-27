@@ -19,6 +19,22 @@ public sealed record XrayDnsInput(
 
 public static class XrayConfigBuilder
 {
+    public static string BuildProfile(
+        XrayTunInput tunnel,
+        XrayClientProfile profile,
+        IReadOnlyDictionary<Uri, string> addresses,
+        XrayTunOptions options,
+        XrayDnsInput? dns)
+    {
+        if (profile.Json is { } config)
+        {
+            return BuildImported(tunnel, config, addresses, options, dns);
+        }
+
+        var outbound = profile.Outbound(addresses);
+        return Build(tunnel, outbound, options, dns);
+    }
+
     public static string Build(
         XrayTunInput tunnel,
         JsonObject outbound,

@@ -39,13 +39,6 @@ internal sealed class XrayTunConfiguration
         XrayDnsInput? dns)
     {
         var input = new XrayTunInput(_adapter, "AmneziaGeo Wintun", _settings.Mtu, Addresses, routes, "");
-        if (profile.Json is { } config)
-        {
-            return XrayConfigBuilder.BuildImported(input, config, servers, options, dns);
-        }
-
-        var host = servers[profile.Endpoint];
-        var outbound = profile.Outbound(host);
-        return XrayConfigBuilder.Build(input, outbound, options, dns);
+        return XrayConfigBuilder.BuildProfile(input, profile, servers, options, dns);
     }
 }

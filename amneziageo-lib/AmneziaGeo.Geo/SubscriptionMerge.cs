@@ -209,8 +209,15 @@ public static class SubscriptionMerge
     {
         var query = System.Web.HttpUtility.ParseQueryString(endpoint.Query);
         var type = query["type"]?.Trim().ToLowerInvariant();
-        var id = endpoint.UserInfo.ToLowerInvariant();
-        return type is null or "" or "tcp" or "raw" ? $"vless:{id}" : $"vless:{id}/{type}";
+        var id = XrayLinkCodec.Credential(endpoint) ?? string.Empty;
+        if (endpoint.Scheme == "trojan")
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(id);
+            id = SubscriptionCodec.Digest(bytes);
+        }
+
+        var key = $"{endpoint.Scheme}:{id}";
+        return type is null or "" or "tcp" or "raw" ? key : $"{key}/{type}";
     }
 
     // Ключ клиента из [Interface]: он один на узел и переживает и переименование, и переезд сервера.
@@ -293,7 +300,7 @@ public static class SubscriptionMerge
     /// </summary>
     public static bool SameText(string? held, string fetched)
     {
-        if (XrayLinkCodec.IsLink(fetched) || XrayLinkCodec.IsLink(held))
+        if (XrayClientProfile.IsConfig(fetched) || XrayClientProfile.IsConfig(held))
         {
             return string.Equals(held, fetched, StringComparison.Ordinal);
         }
@@ -373,7 +380,7 @@ public static class SubscriptionMerge
     }
 
     // Суффикс через дефис: имя конфигурации становится именем адаптера, а скобки и пробел он не принимает.
-    private static string Unique(string baseName, IReadOnlySet<string> taken)
+    internal static string Unique(string baseName, IReadOnlySet<string> taken)
     {
         if (!taken.Contains(baseName))
         {

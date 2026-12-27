@@ -19,7 +19,10 @@ public sealed record XrayRoutingInput(
     public XrayTunOptions? DnsOptions { get; init; }
 }
 
-public sealed record XrayRouteProbe(string Source, string Target, int Port);
+public sealed record XrayRouteProbe(string Source, string Target, int Port)
+{
+    public IReadOnlyList<string> Alternatives { get; init; } = [];
+}
 
 public static partial class XrayRoutingBuilder
 {
@@ -49,6 +52,10 @@ public static partial class XrayRoutingBuilder
         if (plan.Probe is { } probe)
         {
             var target = new JsonArray(probe.Target);
+            foreach (var alternative in probe.Alternatives)
+            {
+                target.Add(alternative);
+            }
             var rule = Rule("ip", target, proxy);
             rule["source"] = new JsonArray(probe.Source);
             rule["network"] = "tcp";

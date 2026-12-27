@@ -16,12 +16,13 @@ namespace AmneziaGeo.Android.Ui;
     ExcludeFromRecents = true,
     Theme = "@android:style/Theme.Translucent.NoTitleBar")]
 [IntentFilter(new[] { Intent.ActionSend }, Categories = new[] { Intent.CategoryDefault }, DataMimeType = "text/plain")]
-[IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable }, DataScheme = "vpn")]
+[IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable },
+    DataSchemes = new[] { "vpn", "vless", "vmess", "trojan" })]
 [IntentFilter(new[] { Intent.ActionView }, Categories = new[] { Intent.CategoryDefault, Intent.CategoryBrowsable }, DataScheme = ImportCodec.AppScheme)]
 [IntentFilter(new[] { Intent.ActionView },
     Categories = new[] { Intent.CategoryDefault },
     DataSchemes = new[] { "content", "file" },
-    DataMimeTypes = new[] { "text/plain", "application/octet-stream", "application/x-wireguard-profile" })]
+    DataMimeTypes = new[] { "text/plain", "application/octet-stream", "application/json", "application/x-wireguard-profile" })]
 public sealed class ImportActivity : Activity
 {
     /// <summary>

@@ -607,9 +607,9 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, "add-config requires a name and a file path");
         }
 
-        await configRepo.AddAsync(args[0], args[1], ct);
-        logger.LogInformation("added config {Name}", args[0]);
-        return new IpcAck(true, $"added config {args[0]}");
+        var text = await File.ReadAllTextAsync(args[1], ct).ConfigureAwait(false);
+        var input = new[] { args[0], text };
+        return await ImportConfigAsync(input, ct).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> GetConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -624,7 +624,8 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, $"unknown config: {args[0]}");
         }
 
-        return new IpcAck(true, await configRepo.ReadTextAsync(args[0], ct));
+        var current = await configRepo.ReadTextAsync(args[0], ct).ConfigureAwait(false);
+        return await ProfileLinkImport.ReadAsync(store, args, current, ct).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> ImportConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -634,11 +635,22 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, "import-config requires a name and config text");
         }
 
-        if (!XrayProcess.Available && XrayLinkCodec.IsImportBlocked(args[1]))
+        if (XrayLinkCodec.IsImportBlocked(args[1], XrayProcess.Available))
         {
             return ProfileImport.XrayImportRefusal();
         }
 
+        return await ProfileLinkImport.SaveAsync(store, args, true, InsertConfigAsync, RefreshOrigin, ct).ConfigureAwait(false);
+    }
+
+    private void RefreshOrigin(string name, string text)
+    {
+        var scope = CurrentScope;
+        scope.Offers.WarmFresh(name, text, config => ScopedOfferChangedAsync(scope, config), CancellationToken.None);
+    }
+
+    private async Task<IpcAck> InsertConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
         // Import creates; replacing the text of an existing configuration is edit-config.
         if (await configRepo.ExistsAsync(args[0], ct))
         {
@@ -949,7 +961,17 @@ internal partial class AgentStatusBroker(
             return rejection;
         }
 
-        await configRepo.EditFromTextAsync(args[0], args[1], ct);
+        if (XrayLinkCodec.IsImportBlocked(args[1], XrayProcess.Available))
+        {
+            return ProfileImport.XrayImportRefusal();
+        }
+
+        return await ProfileLinkImport.SaveAsync(store, args, false, ReplaceConfigAsync, RefreshOrigin, ct).ConfigureAwait(false);
+    }
+
+    private async Task<IpcAck> ReplaceConfigAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        await configRepo.EditFromTextAsync(args[0], args[1], ct).ConfigureAwait(false);
 
         // Config text applies on a fresh tunnel; flag a reconnect when the running target is affected.
         if (IsRunningMember(args[0]))

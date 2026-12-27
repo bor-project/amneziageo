@@ -97,7 +97,8 @@ internal sealed record XrayDetails(
         var protectedStream = security is "TLS" or "REALITY";
         var sni = protectedStream ? Value("sni") : string.Empty;
         var fingerprint = protectedStream ? Value("fp") : string.Empty;
-        return new XrayDetails("VLESS", endpoint.Host, endpoint.Port, transport, security, flow, sni, fingerprint);
+        var scheme = endpoint.Scheme.ToUpperInvariant();
+        return new XrayDetails(scheme, endpoint.Host, endpoint.Port, transport, security, flow, sni, fingerprint);
 
         string Value(string key)
         {

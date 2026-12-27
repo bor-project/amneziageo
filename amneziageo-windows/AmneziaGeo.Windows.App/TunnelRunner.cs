@@ -252,6 +252,12 @@ internal sealed partial class TunnelRunner(
         _duties = duties;
 
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
+        var offer = linked ? ServerOffer.None
+            : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
+        var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
+        var effectiveProfile = ClientProfileSettings.Resolve(name, config, transport, dnsChoice, offer);
+        transport = effectiveProfile.Transport;
+        dnsChoice = effectiveProfile.Dns;
         if (isXray)
         {
             var profile = XrayClientProfile.Read(config)
@@ -260,8 +266,6 @@ internal sealed partial class TunnelRunner(
             _xray = new XrayTunnelEngine(name, profile, defaults, transport?.XrayTun);
         }
 
-        var offer = linked || isXray ? ServerOffer.None
-            : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
         var selectedProxy = linked || isXray ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
         await RunningTransportState.WriteAsync(store, name, RunningTransportProxy.From(selectedProxy, original), logger).ConfigureAwait(false);
         var proxyTransport = selectedProxy is null ? null : WindowsProxyTransport.For(selectedProxy.Record.Proxy.Transport);
@@ -374,11 +378,10 @@ internal sealed partial class TunnelRunner(
         // the config DNS, reached through the tunnel; add its /32 to routes. The network of the machine answers them
         // past the tunnel where the config picks it.
         var lanResolvers = dns.CaptureUpstream();
-        var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
         var handlesNames = duties.HoldsResolver || trackDomains;
         var encrypted = DnsTransports.Of(appSettings.DnsTransport) != DnsTransports.Plain;
         var ipv6 = !stripV6;
-        var allowSignal = transport?.AllowSignal ?? true;
+        var allowSignal = !isXray && (transport?.AllowSignal ?? true);
         TunnelServices PlanServices(ServerOffer server, bool resolveNames)
         {
             var local = routes.LocalSubnets();
@@ -1430,7 +1433,8 @@ internal sealed partial class TunnelRunner(
             logger.LogInformation("{Name}: everything is prepared in {Elapsed} ms, starting the tunnel", name, connectSw.ElapsedMilliseconds);
             var adapterAddresses = TunnelAddressCheck.Expected(WgConfigEditor.GetAddresses(config));
             routes.LeaveToSystem(adapterAddresses);
-            _ = Task.Run(() => TunnelAddressCheck.RunAsync(name, TunnelDevice.NameOf(name), adapterAddresses, logger, sessionCts.Token), CancellationToken.None);
+            var addressToken = sessionCts.Token;
+            _ = TunnelAddressCheck.RunAsync(name, adapterAddresses, uapi.ReadStartupPeerAsync, logger, addressToken);
 
             try
             {

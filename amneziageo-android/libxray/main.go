@@ -32,7 +32,9 @@ import (
 	"unsafe"
 
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -153,8 +155,14 @@ func resolveOverUnderlay(ctx context.Context, network, _ string) (net.Conn, erro
 	return dialer.DialContext(ctx, network, current.resolver)
 }
 
-//export AgXrayProbe
-func AgXrayProbe() C.int {
+//export AgXrayProbeTarget
+func AgXrayProbeTarget(address, serverName *C.char, port C.int) C.int {
+	ip := net.ParseIP(C.GoString(address))
+	name := C.GoString(serverName)
+	if ip == nil || name == "" || port < 1 || port > 65535 {
+		return 0
+	}
+
 	instanceMu.Lock()
 	running := instance
 	instanceMu.Unlock()
@@ -162,10 +170,19 @@ func AgXrayProbe() C.int {
 		return 0
 	}
 
+	manager, ok := running.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	if !ok {
+		return 0
+	}
+	primary := manager.GetDefaultHandler()
+	if primary == nil || primary.Tag() == "" {
+		return 0
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	address := xnet.IPAddress([]byte{1, 0, 0, 1})
-	destination := xnet.TCPDestination(address, 443)
+	ctx = session.SetForcedOutboundTagToContext(ctx, primary.Tag())
+	destination := xnet.TCPDestination(xnet.IPAddress(ip), xnet.Port(port))
 	connection, err := core.Dial(ctx, running, destination)
 	if err != nil {
 		return 0
@@ -174,7 +191,7 @@ func AgXrayProbe() C.int {
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
 	defer stop()
 
-	secure := tls.Client(connection, &tls.Config{ServerName: "cloudflare-dns.com"})
+	secure := tls.Client(connection, &tls.Config{ServerName: name})
 	if err := secure.HandshakeContext(ctx); err != nil {
 		return 0
 	}

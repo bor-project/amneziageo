@@ -47,7 +47,8 @@
        gesture callback replaces from target SDK 35 on. -->
   <!-- Opts out of scoped storage up to API 29, where READ_EXTERNAL_STORAGE alone still hides other apps' files. -->
   <application android:label="AmneziaGeo" android:icon="@mipmap/appicon" android:banner="@drawable/banner"
-               android:allowBackup="false" android:enableOnBackInvokedCallback="false"
+               android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
+               android:enableOnBackInvokedCallback="false"
                android:requestLegacyExternalStorage="true">
     <!-- The tunnel runs in a process of its own: closing the window then unloads the head and leaves the
          tunnel alone in memory. -->

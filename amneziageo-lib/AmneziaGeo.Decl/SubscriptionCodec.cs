@@ -5,7 +5,7 @@ namespace AmneziaGeo.Decl;
 /// <summary>
 /// Reads the body and the headers an x-ui subscription answers with.
 /// </summary>
-public static class SubscriptionCodec
+public static partial class SubscriptionCodec
 {
     /// <summary>
     /// Traffic and lifetime the panel reports in Subscription-Userinfo.
@@ -28,6 +28,12 @@ public static class SubscriptionCodec
         if (VpnLinkCodec.LooksLikeConf(text))
         {
             return VpnLinkCodec.TryDecode(text) is { } single ? [single] : result;
+        }
+
+        var trimmed = text.TrimStart();
+        if (trimmed.StartsWith('{') || trimmed.StartsWith('['))
+        {
+            return ReadJson(text);
         }
 
         foreach (var rawLine in text.Split('\n'))
@@ -182,7 +188,9 @@ public static class SubscriptionCodec
         }
 
         var text = Encoding.UTF8.GetString(bytes);
-        return text.Contains("://", StringComparison.Ordinal) || VpnLinkCodec.LooksLikeConf(text) ? text : body;
+        var trimmed = text.TrimStart();
+        return trimmed.StartsWith('{') || trimmed.StartsWith('[') || text.Contains("://", StringComparison.Ordinal)
+            || VpnLinkCodec.LooksLikeConf(text) ? text : body;
     }
 
     private static byte[]? TryBase64(string text)

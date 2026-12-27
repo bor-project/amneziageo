@@ -184,7 +184,7 @@ public sealed class ServerOffers
         var unasked = new List<(string Config, string? Text)>();
         foreach (var (config, text) in targets)
         {
-            if (ConfigServices.HelloTarget(text) is not null
+            if (await XrayOrigin.TargetAsync(_store, config, text, ct).ConfigureAwait(false) is not null
                 && await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false) is not { Heard: true })
             {
                 unasked.Add((config, text));
@@ -334,7 +334,9 @@ public sealed class ServerOffers
         ServerOffer? connectedOffer = null,
         Action<string>? received = null)
     {
-        if (ConfigServices.HelloTarget(text) is not { } point)
+        var generation = ServerOfferStore.CacheGeneration(_store, config);
+        var point = await XrayOrigin.TargetAsync(_store, config, text, ct).ConfigureAwait(false);
+        if (point is null)
         {
             if (manual)
             {
@@ -344,10 +346,10 @@ public sealed class ServerOffers
             return (ServerOffer.None, false);
         }
 
-        var generation = ServerOfferStore.CacheGeneration(_store, config);
         var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
         var reply = point switch
         {
+            SignedXrayTarget signed => await SignedXrayHello.AskAsync(_store, signed, _time, ct).ConfigureAwait(false),
             ServiceTarget service => await AskTunnelAsync(config, text, service, kept, connectedOffer, manual, ct).ConfigureAwait(false),
 #if DEBUG
             XrayHelloTarget xray => await XrayHello.AskAsync(xray, _note, ct).ConfigureAwait(false),
@@ -355,7 +357,7 @@ public sealed class ServerOffers
             _ => throw new InvalidOperationException()
         };
         ct.ThrowIfCancellationRequested();
-        if (!reply.Heard || reply.Offer is not { Ours: true })
+        if (reply.SignedAnswer is null && (!reply.Heard || reply.Offer is not { Ours: true }))
         {
             if (manual)
             {
@@ -375,8 +377,42 @@ public sealed class ServerOffers
         }
 
         var now = _time.GetUtcNow();
+        if (point is SignedXrayTarget origin && reply.SignedAnswer is { } answer)
+        {
+            var current = await SignedXrayHello.IsCurrentAsync(_store, config, text, origin, answer, ct).ConfigureAwait(false);
+            if (!current)
+            {
+                var latest = await ServerOfferStore.ReadAsync(_store, config, text, ct).ConfigureAwait(false);
+                return (latest, false);
+            }
+
+            if (answer.Status is "unpublished" or "revoked")
+            {
+                var removed = await SubscriptionBinding.UnbindXrayAsync(_store, config, ct).ConfigureAwait(false);
+                await ServerOfferStore.WriteAsync(_store, config, point, ServerOffer.None, now, ct).ConfigureAwait(false);
+                if (answer.Status == "revoked")
+                {
+                    await XrayOrigin.RevokeAsync(_store, config, origin, ct).ConfigureAwait(false);
+                }
+
+                var restored = await ProfileRoutingChoice.ApplyAsync(_store, config, false, ct).ConfigureAwait(false);
+                var unlisted = await ListAsync(config, ServerOffer.None, ct).ConfigureAwait(false);
+                _note?.Invoke($"{config}: Xray hello {answer.Status}", null);
+                return (ServerOffer.None, removed || restored || unlisted || kept?.Offer.Ours == true);
+            }
+        }
+
         if (!reply.Heard)
         {
+            if (point is SignedXrayTarget)
+            {
+                var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+                var unchanged = latest ?? new KeptOffer(ServerOffer.None, now, false, 0);
+                var failed = unchanged with { Misses = unchanged.Misses + 1, Tried = now };
+                await ServerOfferStore.KeepAsync(_store, config, point, failed, ct).ConfigureAwait(false);
+                return (unchanged.Offer, false);
+            }
+
             if (kept is { Heard: true } || kept is not null && kept.Offer.Features.ContainsKey(LinkedNodes.Feature))
             {
                 await ServerOfferStore.KeepAsync(_store, config, point, kept with { Misses = kept.Misses + 1, Tried = now }, ct).ConfigureAwait(false);
@@ -438,7 +474,10 @@ public sealed class ServerOffers
                 : $"{config}: no server of ours answers at {point}", null);
         }
 
-        var bound = await BindAsync(config, text, offer, ct).ConfigureAwait(false);
+        var bound = point is SignedXrayTarget
+            ? await SubscriptionBinding.BindXrayAsync(_store, config, text, offer, now, ct).ConfigureAwait(false)
+            : await BindAsync(config, text, offer, ct).ConfigureAwait(false);
+        var restoredRouting = await ProfileRoutingChoice.ApplyAsync(_store, config, offer.PresetsOnly, ct).ConfigureAwait(false);
         var listed = await ListAsync(config, offer, ct).ConfigureAwait(false);
         var limited = offer.PresetsOnly != (kept?.Offer.PresetsOnly ?? false);
         if (limited)
@@ -449,7 +488,7 @@ public sealed class ServerOffers
         }
 
         var settings = point is not ServiceTarget && kept is not null && !SameFeatures(kept.Offer, offer);
-        return (offer, bound || listed || limited || proxies || settings);
+        return (offer, bound || listed || limited || proxies || settings || restoredRouting);
     }
 
     private static bool SameFeatures(ServerOffer before, ServerOffer after)
@@ -809,7 +848,8 @@ public sealed class ServerOffers
         try
         {
             ct.ThrowIfCancellationRequested();
-            if (!fresh && !refresh && await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false) is { Offer.Ours: true } kept && !Due(kept))
+            if (!fresh && !refresh && await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false) is { } kept
+                && (kept.Offer.Ours || XrayClientProfile.IsConfig(text) && kept.Misses > 0) && !Due(kept))
             {
                 return;
             }

@@ -11,9 +11,6 @@ namespace AmneziaGeo.Windows.App;
 internal sealed class XrayTunnelEngine : IDisposable
 {
     private static readonly TimeSpan _probeTimeout = TimeSpan.FromSeconds(4);
-    private static readonly IPAddress _primaryProbe = IPAddress.Parse("1.0.0.1");
-    private static readonly IPAddress _fallbackProbe = IPAddress.Parse("1.1.1.1");
-    private static readonly IPEndPoint[] _probeEndpoints = [new(_primaryProbe, 443), new(_fallbackProbe, 443)];
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly XrayTunConfiguration _builder;
     private readonly XrayClientProfile _profile;
@@ -46,15 +43,8 @@ internal sealed class XrayTunnelEngine : IDisposable
 
     internal static ushort? ProbePort(IPAddress address)
     {
-        foreach (var endpoint in _probeEndpoints)
-        {
-            if (endpoint.Address.Equals(address))
-            {
-                return (ushort)endpoint.Port;
-            }
-        }
-
-        return null;
+        var ip = address.ToString();
+        return XrayTlsProbe.Targets.Any(target => target.Address == ip) ? XrayTlsProbe.Port : null;
     }
     public IReadOnlyList<string> Addresses => _builder.Addresses;
     public IReadOnlyList<string> DefaultRoutes => _builder.DefaultRoutes;
@@ -143,20 +133,21 @@ internal sealed class XrayTunnelEngine : IDisposable
         var adapter = index.Value;
         await ConfirmRoutesAsync(
             address => routes.AcquireProbeRoute(address, adapter),
-            endpoint => ProbeAsync(local, adapter, endpoint, logger, ct),
+            target => ProbeAsync(local, adapter, target, logger, ct),
             ct).ConfigureAwait(false);
     }
 
     internal static async Task ConfirmRoutesAsync(
         Func<IPAddress, (bool Available, Action? Release)> acquire,
-        Func<IPEndPoint, Task<bool>> probe,
+        Func<XrayTlsProbe, Task<bool>> probe,
         CancellationToken ct)
     {
         var attempted = false;
-        foreach (var endpoint in _probeEndpoints)
+        foreach (var target in XrayTlsProbe.Targets)
         {
             ct.ThrowIfCancellationRequested();
-            var route = acquire(endpoint.Address);
+            var address = IPAddress.Parse(target.Address);
+            var route = acquire(address);
             if (!route.Available)
             {
                 continue;
@@ -165,7 +156,7 @@ internal sealed class XrayTunnelEngine : IDisposable
             try
             {
                 attempted = true;
-                if (await probe(endpoint).ConfigureAwait(false))
+                if (await probe(target).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -187,10 +178,11 @@ internal sealed class XrayTunnelEngine : IDisposable
     private static async Task<bool> ProbeAsync(
         IPAddress local,
         uint index,
-        IPEndPoint endpoint,
+        XrayTlsProbe target,
         ILogger logger,
         CancellationToken ct)
     {
+        var endpoint = target.Endpoint();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_probeTimeout);
         var token = limit.Token;
@@ -203,7 +195,7 @@ internal sealed class XrayTunnelEngine : IDisposable
             await socket.ConnectAsync(endpoint, token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket);
             using var tls = new SslStream(stream);
-            var options = new SslClientAuthenticationOptions { TargetHost = "cloudflare-dns.com" };
+            var options = new SslClientAuthenticationOptions { TargetHost = target.ServerName };
             await tls.AuthenticateAsClientAsync(options, token).ConfigureAwait(false);
             return true;
         }

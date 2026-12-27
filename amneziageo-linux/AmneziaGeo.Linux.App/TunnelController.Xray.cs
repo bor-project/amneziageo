@@ -11,8 +11,6 @@ internal sealed partial class TunnelController
 {
     private const string XrayLocalAddress = "198.19.0.1";
     private const string XrayProbeAddress = "198.19.0.4";
-    private const string XrayProbeTarget = "1.0.0.1";
-    private const int XrayProbePort = 443;
     private const string XrayDnsAddress = "198.19.0.2";
     private LinuxXrayProcess? _xray;
 
@@ -68,14 +66,14 @@ internal sealed partial class TunnelController
         var resolver = vpnDns.Servers.FirstOrDefault() ?? "1.1.1.1";
         var fakePool = xray.FakeDns == XrayFakeDnsMode.Client ? "198.18.0.0/16" : null;
         var dns = new XrayDnsInput(53, resolver, fakePool, TunAddress: XrayDnsAddress);
-        var json = BuildXrayConfiguration(tunnel, profile, endpoints, xray, dns);
+        var json = XrayConfigBuilder.BuildProfile(tunnel, profile, endpoints, xray, dns);
         var local = AroundLocal(routing);
         var proxy = new XrayRoutingBucket(local.ProxyRoutes, local.ProxyDomains, local.TunnelApps);
         var direct = new XrayRoutingBucket(local.DirectRoutes, local.DirectDomains, local.DirectApps);
         var block = new XrayRoutingBucket(local.BlockRoutes, local.BlockDomains);
         var filters = TrafficFilter.ReadBlocked(local.Rules);
         var split = local.Split && (local.HasRules || filters.Count > 0);
-        var check = new XrayRouteProbe(XrayProbeAddress, XrayProbeTarget, XrayProbePort);
+        var check = XrayTlsProbe.RouteFrom(XrayProbeAddress);
         var rules = new XrayRoutingInput(proxy, direct, block, !split, local.AllUdp, check)
         {
             BlockedTraffic = filters,
@@ -118,35 +116,21 @@ internal sealed partial class TunnelController
         }
     }
 
-    private static string BuildXrayConfiguration(
-        XrayTunInput input,
-        XrayClientProfile profile,
-        IReadOnlyDictionary<Uri, string> endpoints,
-        XrayTunOptions options,
-        XrayDnsInput dns)
-    {
-        if (profile.Json is { } config)
-        {
-            return XrayConfigBuilder.BuildImported(input, config, endpoints, options, dns);
-        }
-
-        var endpoint = endpoints[profile.Endpoint];
-        var outbound = profile.Outbound(endpoint);
-        return XrayConfigBuilder.Build(input, outbound, options, dns);
-    }
-
     private async Task<bool> WaitForXrayAsync(LinuxXrayProcess core, CancellationToken ct)
     {
         var local = IPAddress.Parse(XrayProbeAddress);
         var source = new IPEndPoint(local, 0);
-        var target = IPAddress.Parse(XrayProbeTarget);
-        var endpoint = new IPEndPoint(target, XrayProbePort);
+        var probes = XrayTlsProbe.Targets;
+        var index = 0;
         var started = System.Diagnostics.Stopwatch.StartNew();
         while (core.Running && started.Elapsed < TimeSpan.FromSeconds(10))
         {
             ct.ThrowIfCancellationRequested();
+            var probe = probes[index];
+            var endpoint = probe.Endpoint();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            var attempt = TimeSpan.FromSeconds(3);
+            timeout.CancelAfter(attempt);
             var token = timeout.Token;
             try
             {
@@ -155,7 +139,7 @@ internal sealed partial class TunnelController
                 await socket.ConnectAsync(endpoint, token).ConfigureAwait(false);
                 using var network = new NetworkStream(socket);
                 using var tls = new SslStream(network);
-                var settings = new SslClientAuthenticationOptions { TargetHost = "cloudflare-dns.com" };
+                var settings = new SslClientAuthenticationOptions { TargetHost = probe.ServerName };
                 await tls.AuthenticateAsClientAsync(settings, token).ConfigureAwait(false);
                 return true;
             }
@@ -164,6 +148,7 @@ internal sealed partial class TunnelController
             {
                 if (ex is not SocketException { SocketErrorCode: SocketError.AddressNotAvailable })
                 {
+                    index = (index + 1) % probes.Count;
                     _log.Error("tunnel", "Xray TLS probe failed", ex);
                 }
                 await Task.Delay(250, ct).ConfigureAwait(false);

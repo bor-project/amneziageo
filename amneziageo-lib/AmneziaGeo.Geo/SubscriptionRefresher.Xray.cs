@@ -11,14 +11,6 @@ public sealed partial class SubscriptionRefresher
     internal const string XrayMirrors = "xraySubscriptionMirrors";
     internal Func<string, string, CancellationToken, Task<ServerOffer>>? ReadXrayOffer { get; init; }
 
-    private sealed record XrayMirrorChange(
-        SubscriptionMember Member,
-        long Generation,
-        string Before,
-        string After,
-        string StampKey,
-        string Stamp);
-
     private sealed record XrayMirror(string Type, long Revision, XrayMember[] Members);
     private sealed record XrayMember(string Key, string? Host = null, int? Port = null, string? Link = null);
 
@@ -31,7 +23,7 @@ public sealed partial class SubscriptionRefresher
         PropertyNameCaseInsensitive = false,
     };
 
-    private async Task<XrayMirrorChange?> XrayChangeAsync(
+    private async Task<XrayMirrorChange?> MockXrayChangeAsync(
         Subscription subscription,
         SubscriptionMember member,
         long generation,
@@ -46,7 +38,7 @@ public sealed partial class SubscriptionRefresher
             || source.Url != subscription.Url || source.Pin != subscription.Pin
             || !offer.Features.TryGetValue(XrayMirrors, out var raw)
             || !raw.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Array
-            || entries.GetArrayLength() > 128 || !XrayLinkCodec.TryRead(before, out var endpoint))
+            || entries.GetArrayLength() > 128 || !XrayLinkCodec.TryRead(before, out _))
         {
             return null;
         }
@@ -71,7 +63,7 @@ public sealed partial class SubscriptionRefresher
                     continue;
                 }
 
-                var candidate = XrayMemberText(mirror, member.Remark, endpoint, before);
+                var candidate = XrayMemberText(mirror, member.Remark, before);
                 if (candidate is null)
                 {
                     continue;
@@ -112,7 +104,6 @@ public sealed partial class SubscriptionRefresher
     private static string? XrayMemberText(
         XrayMirror mirror,
         string remark,
-        Uri endpoint,
         string before)
     {
         var selected = default(XrayMember);
@@ -142,11 +133,11 @@ public sealed partial class SubscriptionRefresher
             return null;
         }
 
-        var address = host.Contains(':') && !host.StartsWith('[') ? $"[{host}]" : host;
-        var start = before.IndexOf('@') + 1;
-        var suffix = before.IndexOfAny(['/', '?', '#'], start);
-        var parameters = suffix < 0 ? string.Empty : before[suffix..];
-        var text = $"vless://{endpoint.UserInfo}@{address}:{selected.Port}{parameters}";
+        if (!XrayLinkCodec.TryReplaceAddress(before, host, selected.Port.Value, out var text))
+        {
+            return null;
+        }
+
         return XrayLinkCodec.Decode(text)?.ConfText;
     }
 }

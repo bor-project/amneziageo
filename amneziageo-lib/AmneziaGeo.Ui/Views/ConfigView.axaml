@@ -121,10 +121,35 @@
     <!-- Каталог карточек: кнопка на карточке открывает настройки своей конфигурации, драг
          переставляет карточки. -->
     <Panel Grid.Row="2" Margin="0,12,0,0" IsVisible="{Binding IsSectionCatalogue}">
+        <!-- Карточка режима отличается от общей своим шаблоном, и выбирает его тип строки. -->
+        <Panel.DataTemplates>
+          <DataTemplate DataType="fleet:FleetConfigItemViewModel" x:DataType="fleet:FleetConfigItemViewModel">
+            <controls:CatalogCard Margin="0,0,6,8"
+                    OpenCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
+                    ConnectCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
+                    DropCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
+                    PickCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).PickCardCommand}"
+                    RefreshSubscriptionCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
+                      Sheet="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).Sheet}">
+              <controls:CatalogCard.Extras>
+                <fleet:FleetCardStrip />
+              </controls:CatalogCard.Extras>
+            </controls:CatalogCard>
+          </DataTemplate>
+          <DataTemplate DataType="vm:ConfigItemViewModel" x:DataType="vm:ConfigItemViewModel">
+            <controls:CatalogCard Margin="0,0,6,8"
+                    OpenCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
+                    ConnectCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
+                    DropCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
+                    PickCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).PickCardCommand}"
+                    RefreshSubscriptionCommand="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
+                      Sheet="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).Sheet}" />
+          </DataTemplate>
+        </Panel.DataTemplates>
       <!-- Узкий экран: карточки стоят одной колонкой во всю ширину. -->
       <ScrollViewer IsVisible="{Binding ShowCardStack}"
                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <ItemsControl x:Name="CardStack" ItemsSource="{Binding Configs}" controls:ListMotion.Enabled="True"
+        <ItemsControl x:Name="CardStack" ItemsSource="{Binding FlatConfigs}" controls:ListMotion.Enabled="True"
                       Classes.keyboard="{x:Static svc:UiPlatform.WalksFocus}">
           <ItemsControl.Styles>
             <Style Selector="ItemsControl:not(.keyboard)">
@@ -135,71 +160,92 @@
               </Setter>
             </Style>
           </ItemsControl.Styles>
-          <!-- Карточка режима отличается от общей своим шаблоном, и выбирает его тип строки. -->
-          <ItemsControl.DataTemplates>
-            <DataTemplate DataType="fleet:FleetConfigItemViewModel" x:DataType="fleet:FleetConfigItemViewModel">
-              <controls:CatalogCard Margin="0,0,0,8"
-                      OpenCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
-                      ConnectCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
-                      DropCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
-                      PickCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).PickCardCommand}"
-                      RefreshSubscriptionCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
-                        Sheet="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Sheet}">
-                <controls:CatalogCard.Extras>
-                  <fleet:FleetCardStrip />
-                </controls:CatalogCard.Extras>
-              </controls:CatalogCard>
-            </DataTemplate>
-            <DataTemplate DataType="vm:ConfigItemViewModel" x:DataType="vm:ConfigItemViewModel">
-              <controls:CatalogCard Margin="0,0,0,8"
-                      OpenCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
-                      ConnectCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
-                      DropCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
-                      PickCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).PickCardCommand}"
-                      RefreshSubscriptionCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
-                        Sheet="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Sheet}" />
-            </DataTemplate>
-          </ItemsControl.DataTemplates>
         </ItemsControl>
       </ScrollViewer>
 
       <!-- Широкий экран: карточки стоят в две равные колонки во всю их ширину, драг переставляет их. -->
       <ScrollViewer IsVisible="{Binding ShowCardGrid}"
                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <ItemsControl x:Name="CardGrid" ItemsSource="{Binding Configs}" VerticalAlignment="Top" controls:ListMotion.Enabled="True">
+        <ItemsControl x:Name="CardGrid" ItemsSource="{Binding FlatConfigs}" VerticalAlignment="Top" controls:ListMotion.Enabled="True">
           <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
               <UniformGrid Columns="2" />
             </ItemsPanelTemplate>
           </ItemsControl.ItemsPanel>
-          <!-- Карточка режима отличается от общей своим шаблоном, и выбирает его тип строки. -->
-          <ItemsControl.DataTemplates>
-            <DataTemplate DataType="fleet:FleetConfigItemViewModel" x:DataType="fleet:FleetConfigItemViewModel">
-              <controls:CatalogCard Margin="0,0,10,10" VerticalAlignment="Top"
-                      OpenCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
-                      ConnectCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
-                      DropCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
-                      PickCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).PickCardCommand}"
-                      RefreshSubscriptionCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
-                        Sheet="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Sheet}">
-                <controls:CatalogCard.Extras>
-                  <fleet:FleetCardStrip />
-                </controls:CatalogCard.Extras>
-              </controls:CatalogCard>
+        </ItemsControl>
+      </ScrollViewer>
+      <ScrollViewer IsVisible="{Binding Grouped}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ItemsControl x:Name="GroupList" ItemsSource="{Binding Groups}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:CatalogueGroup">
+              <StackPanel Spacing="8" Margin="0,0,0,8">
+                <TextBlock Text="{l:Tr Personal_Other}" FontWeight="SemiBold" IsVisible="{Binding Other}" />
+                <Border Classes="sect" IsVisible="{Binding !Other}" Padding="12,9" Margin="0,0,6,0">
+                  <StackPanel DataContext="{Binding Source}" x:DataType="vm:SubscriptionItemViewModel" Spacing="4">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                      <TextBlock Text="{Binding Caption}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="linkbtn" Click="OnHistoryOpened"
+                              Command="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).OpenHistoryCommand}"
+                              CommandParameter="{Binding}">
+                        <StackPanel Spacing="6" Orientation="Horizontal">
+                          <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13" />
+                          <TextBlock Text="{l:Tr Personal_History}" />
+                        </StackPanel>
+                      </Button>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                      <TextBlock FontSize="12" Text="{Binding Summary}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <TextBlock Grid.Column="1" Classes="muted" FontSize="12" Text="{Binding VersionText}" VerticalAlignment="Center" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                      <TextBlock Classes="muted" FontSize="11.5" Text="{Binding LastSuccess}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      <Button Grid.Column="1" Classes="linkbtn" Command="{Binding RefreshCommand}">
+                        <StackPanel Spacing="6" Orientation="Horizontal">
+                          <PathIcon Classes.spin="{Binding Busy}" Data="{DynamicResource AgRefreshGeometry}" Width="13" Height="13" />
+                          <TextBlock Text="{l:Tr Main_SubscriptionRefresh}" />
+                        </StackPanel>
+                      </Button>
+                    </Grid>
+                    <TextBlock Classes="fieldwarn" IsVisible="{Binding HasError}" FontSize="12" TextWrapping="Wrap" Text="{Binding ErrorText}" />
+                    <TextBlock Classes="fieldwarn" FontSize="12" TextWrapping="Wrap" Text="{Binding ActionError}"
+                               IsVisible="{Binding ActionError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                  </StackPanel>
+                </Border>
+                <ItemsControl ItemsSource="{Binding Uninstalled}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SubscriptionProfileViewModel">
+                      <Border Classes="sect" Padding="12,9" Margin="0,0,6,6">
+                        <StackPanel Spacing="6">
+                          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                            <controls:CardTags Grid.Column="1" Tags="{Binding Tags}" />
+                          </Grid>
+                          <controls:SubscriptionAction />
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <ItemsControl ItemsSource="{Binding Cards}" controls:ListMotion.Enabled="True"
+                              Classes.wide="{Binding $parent[views:ConfigView].((vm:ConfigViewModel)DataContext).ShowCardGrid}">
+                  <ItemsControl.Styles>
+                    <Style Selector="ItemsControl.wide">
+                      <Setter Property="ItemsPanel">
+                        <ItemsPanelTemplate><UniformGrid Columns="2" /></ItemsPanelTemplate>
+                      </Setter>
+                    </Style>
+                  </ItemsControl.Styles>
+                </ItemsControl>
+              </StackPanel>
             </DataTemplate>
-            <DataTemplate DataType="vm:ConfigItemViewModel" x:DataType="vm:ConfigItemViewModel">
-              <controls:CatalogCard Margin="0,0,10,10" VerticalAlignment="Top"
-                      OpenCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).OpenCardCommand}"
-                      ConnectCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Home.ConnectConfigCommand}"
-                      DropCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).ApplyOrderCommand}"
-                      PickCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).PickCardCommand}"
-                      RefreshSubscriptionCommand="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).RefreshConfigSubscriptionCommand}"
-                        Sheet="{Binding $parent[UserControl].((vm:ConfigViewModel)DataContext).Sheet}" />
-            </DataTemplate>
-          </ItemsControl.DataTemplates>
+          </ItemsControl.ItemTemplate>
         </ItemsControl>
       </ScrollViewer>
     </Panel>
+
+    <ScrollViewer x:Name="HistoryScroll" FocusAdorner="{x:Null}" Grid.Row="2" Margin="0,12,0,0" Focusable="{x:Static svc:UiPlatform.WalksFocus}" IsVisible="{Binding ShowHistory}" HorizontalScrollBarVisibility="Disabled">
+      <controls:SubscriptionHistory DataContext="{Binding History}" />
+    </ScrollViewer>
 
     <!-- Catalogue loader: the agent has not reported its configs yet (#137). -->
     <StackPanel Grid.Row="2" Margin="0,14,0,0" IsVisible="{Binding ShowCatalogueLoader}"
@@ -283,12 +329,17 @@
 
             <Border Classes="rowsep" />
 
+            <controls:SubscriptionAction DataContext="{Binding OpenPersonalProfile}" x:DataType="vm:SubscriptionProfileViewModel"
+                                         IsVisible="{Binding ShowInSettings, FallbackValue=False}" />
+
             <StackPanel Spacing="6" IsVisible="{Binding HasOpenConfigurationUpdate}">
+              <TextBlock Text="{l:Tr Personal_Reconnect}" Classes="muted" FontSize="12" TextWrapping="Wrap"
+                         IsVisible="{Binding OpenPersonalProfile.Reconnect, FallbackValue=False}" />
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{l:Tr Main_ConfigUpdateAvailable}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
                 <Button Grid.Column="1" Classes="linkbtn" Command="{Binding ApplyOpenConfigurationUpdateCommand}"
                         IsEnabled="{Binding CanApplyOpenConfigurationUpdate}">
-                  <TextBlock Text="{l:Tr Main_ConfigUpdateApply}" />
+                  <TextBlock Text="{Binding ApplyCaption}" />
                 </Button>
               </Grid>
               <TextBlock Text="{Binding OpenConfigurationUpdateFields}" Classes="muted" TextWrapping="Wrap" FontSize="11.5" />

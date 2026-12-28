@@ -73,10 +73,21 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// <summary>
     /// Не прочиталась ли она в прошлый раз, пока сервер не держит её выключенной.
     /// </summary>
-    public bool HasError => LastError.Length > 0 && !IsOff;
+    public bool HasError => LastError.Length > 0 && !IsOff && !IsProfileError;
 
-    public string ErrorText => IpcMessage.TryParse(SubscriptionEntry.ErrorMessage(LastError), out var key, out var args)
-        ? Loc.Instance.Get(key, args) : LastError;
+    public string ErrorText
+    {
+        get
+        {
+            if (Personal is not null)
+            {
+                return SubscriptionWords.Error(LastError);
+            }
+
+            var message = SubscriptionEntry.ErrorMessage(LastError);
+            return IpcMessage.TryParse(message, out var key, out var args) ? Loc.Instance.Get(key, args) : LastError;
+        }
+    }
 
     /// <summary>
     /// Держит ли сервер подписку выключенной.
@@ -110,6 +121,7 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
     /// </summary>
     public void RefreshLocalizedLabels()
     {
+        RefreshPersonalLabels();
         OnPropertyChanged(nameof(Updated));
         OnPropertyChanged(nameof(Caption));
         OnPropertyChanged(nameof(OffLine));
@@ -117,13 +129,13 @@ internal sealed partial class SubscriptionItemViewModel : ViewModelBase
         OnPropertyChanged(nameof(ErrorText));
     }
 
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]
     private Task Refresh()
     {
         return _refresh(this);
     }
 
-    private static string Moment(long unixSeconds)
+    internal static string Moment(long unixSeconds)
     {
         return DateTimeOffset.FromUnixTimeSeconds(unixSeconds).ToLocalTime()
             .ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture);

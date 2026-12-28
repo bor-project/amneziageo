@@ -14,26 +14,43 @@ public sealed partial class SubscriptionRefresher
         bool AllowXray = true,
         bool Preview = false,
         string? Apply = null,
-        ConfigurationUpdate? Expected = null);
+        ConfigurationUpdate? Expected = null,
+        Guid? RetryProfile = null)
+    {
+        public bool Selective => RetryProfile.HasValue || Apply is not null;
+    }
 
     private sealed class PersonalRun
     {
         public required PersonalRequest Request { get; init; }
         public required PersonalFeedClient Client { get; init; }
         public required Subscription Current { get; set; }
+        public PersonalHistory History { get; } = new();
         public int Added { get; set; }
         public Dictionary<Guid, string> Errors { get; } = [];
         public List<string> Changed { get; } = [];
+        public List<string> Reconnect { get; } = [];
         public List<string> Removed { get; } = [];
         public string Error { get; set; } = string.Empty;
         public bool AppliedRequested { get; set; }
+        public bool Stored { get; set; }
         public int Remaining { get; set; } = MaxFeedBytes;
 
         public SubscriptionResult Result() => new(Added, Changed.Count, Removed.Count, Changed, Error)
         {
-            PersonalName = Current.Name,
+            PersonalName = Stored ? Current.Name : null,
+            Reconnect = Reconnect,
             Dropped = Removed,
         };
+    }
+
+    internal Task<SubscriptionResult> RetryProfileAsync(
+        Subscription source,
+        Guid id,
+        CancellationToken ct)
+    {
+        var request = new PersonalRequest(source, RetryProfile: id);
+        return LockedAsync(() => SyncPersonalAsync(request, ct), ct);
     }
 
     private async Task<SubscriptionResult> SyncPersonalAsync(PersonalRequest request, CancellationToken ct)
@@ -58,6 +75,11 @@ public sealed partial class SubscriptionRefresher
             }
 
             var client = await PersonalFeedClient.OpenAsync(http, store, invitation, held, _fetchTimeout, ct).ConfigureAwait(false);
+            if (request.RetryProfile is { } selected && client.Cached?.Manifest.Items.Any(item => item.Id == selected) != true)
+            {
+                return Stale();
+            }
+
             var initial = held ?? new Subscription(source.Name, invitation.Endpoint.AbsoluteUri);
             run = new PersonalRun { Request = request, Current = initial, Client = client };
             if (client.Cached is { } cached && held?.Personal is { Retry: true } previous)
@@ -76,13 +98,17 @@ public sealed partial class SubscriptionRefresher
 
             var before = await store.ListSubscriptionMembersAsync(initial.Name, ct).ConfigureAwait(false);
             var withdrawn = CheckGenerations(held?.Personal, manifest, before);
+            RestoreProfileErrors(run, manifest);
             var data = new PersonalSubscriptionState(link, manifest.Device, manifest.Version, manifest.State, snapshot.Envelope)
             {
                 AppliedVersion = held?.Personal?.AppliedVersion ?? 0,
                 ReportedVersion = held?.Personal?.ReportedVersion ?? 0,
                 FirstName = held is null ? request.SoleName : held.Personal?.FirstName,
                 AppliedAt = held?.Personal?.AppliedAt,
+                LastSuccessAt = PersonalHistory.LastSuccess(initial),
+                History = held?.Personal?.History ?? "[]",
                 Withdrawals = JsonSerializer.Serialize(withdrawn),
+                ItemErrors = JsonSerializer.Serialize(run.Errors),
                 Retry = true,
             };
             var updated = initial with
@@ -97,10 +123,18 @@ public sealed partial class SubscriptionRefresher
                 return Stale();
             }
 
+            run.History.Begin(initial, client.Cached?.Manifest, before, manifest);
             run.Current = updated;
+            run.Stored = true;
             await WithdrawAsync(run, manifest, withdrawn, ct).ConfigureAwait(false);
             var complete = await ApplyPersonalAsync(run, manifest, ct).ConfigureAwait(false);
             await FinishPersonalAsync(run, snapshot, complete, ct).ConfigureAwait(false);
+            if (request.RetryProfile is { } id && run.Error.Length == 0
+                && !manifest.Items.Any(item => item.Id == id && item.State == "ready"))
+            {
+                run.Error = "configuration-update-stale";
+            }
+
             return run.Result();
         }
         catch (Exception ex) when (PersonalFailure(ex))
@@ -203,7 +237,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var state = run.Current.Personal!;
-        var ready = complete && run.Error.Length == 0 && !run.Request.Preview
+        var ready = complete && run.Errors.Count == 0 && run.Error.Length == 0 && !run.Request.Preview
             && snapshot.Manifest.State is "allowed" or "blocked" or "revoked";
         if (ready && state.AppliedVersion != state.Version)
         {
@@ -212,7 +246,7 @@ public sealed partial class SubscriptionRefresher
 
         var confirm = ready && state.ReportedVersion != state.Version;
         var errors = JsonSerializer.Serialize(run.Errors);
-        state = state with { Retry = confirm || run.Error.Length > 0, ItemErrors = errors };
+        state = state with { Retry = confirm || run.Error.Length > 0 || run.Errors.Count > 0, ItemErrors = errors };
         var saved = await RecordPersonalAsync(run, state, ct).ConfigureAwait(false);
         if (saved && confirm)
         {
@@ -229,14 +263,17 @@ public sealed partial class SubscriptionRefresher
     {
         var held = run.Current;
         var revision = state.AppliedVersion == state.Version ? held.Offered : held.Revision;
+        var members = await store.ListSubscriptionMembersAsync(held.Name, ct).ConfigureAwait(false);
+        var now = DateTimeOffset.UtcNow;
+        var failed = run.Error.Length > 0 && run.Errors.Count == 0;
+        var recorded = run.History.Record(held, state, members, run.Removed, now, failed);
         var next = held with
         {
-            Personal = state,
+            Personal = recorded,
             LastError = run.Error,
-            CheckedAt = DateTimeOffset.UtcNow,
+            CheckedAt = now,
             Revision = revision,
         };
-        var members = await store.ListSubscriptionMembersAsync(held.Name, ct).ConfigureAwait(false);
         if (!await SubscriptionBatch.ReplaceAsync(store, held, next, members, members, ct).ConfigureAwait(false))
         {
             run.Error = "configuration-update-stale";

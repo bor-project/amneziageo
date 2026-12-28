@@ -11,6 +11,8 @@ public sealed record PersonalSubscriptionState(
     public long AppliedVersion { get; init; }
     public long ReportedVersion { get; init; }
     public DateTimeOffset? AppliedAt { get; init; }
+    public DateTimeOffset? LastSuccessAt { get; init; }
+    public string History { get; init; } = "[]";
     public string? FirstName { get; init; }
     public string ItemErrors { get; init; } = "{}";
     public bool Retry { get; init; }

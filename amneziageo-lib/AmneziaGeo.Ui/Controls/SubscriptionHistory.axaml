@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:AmneziaGeo.Ui.Controls"
+             xmlns:vm="clr-namespace:AmneziaGeo.Ui.ViewModels"
+             xmlns:l="clr-namespace:AmneziaGeo.Ui.Localization"
+             x:Class="AmneziaGeo.Ui.Controls.SubscriptionHistory"
+             x:CompileBindings="True"
+             x:DataType="vm:SubscriptionItemViewModel">
+  <StackPanel Spacing="12">
+    <Border Classes="sect">
+      <StackPanel Spacing="6">
+        <TextBlock FontWeight="SemiBold" Text="{Binding Caption}" TextWrapping="Wrap" />
+        <TextBlock Classes="muted" Text="{Binding Versions}" TextWrapping="Wrap" FontSize="12" />
+        <TextBlock Classes="muted" Text="{Binding AppliedWhen}" TextWrapping="Wrap" FontSize="12"
+                   IsVisible="{Binding AppliedWhen, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <Border Classes="rowsep" Margin="0,5" />
+        <TextBlock Text="{l:Tr Personal_Address}" FontWeight="SemiBold" />
+        <SelectableTextBlock Classes="muted" FontSize="12" Text="{Binding Address}" TextWrapping="Wrap" />
+      </StackPanel>
+    </Border>
+    <TextBlock Classes="muted" Text="{l:Tr Personal_Empty}" IsVisible="{Binding !HasChanges}" />
+    <Border Classes="sect" IsVisible="{Binding HasChanges}">
+      <ItemsControl ItemsSource="{Binding Changes}">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:SubscriptionChange">
+            <StackPanel Spacing="4" Margin="0,5,0,9">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBlock Classes="muted" FontSize="11.5" Text="{Binding Time}" />
+                <TextBlock Grid.Column="1" Classes="muted" FontSize="11.5" Text="{Binding Version}" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6"
+                    IsVisible="{Binding Name, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <controls:CardTags Grid.Column="1" Tags="{Binding Tags}" />
+              </Grid>
+              <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="13" />
+            </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Border>
+  </StackPanel>
+</UserControl>

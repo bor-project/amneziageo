@@ -34,6 +34,7 @@ public sealed record SubscriptionResult(int Added, int Updated, int Gone, IReadO
     /// </summary>
     public bool Ok => Error.Length == 0;
     internal string? PersonalName { get; init; }
+    internal IReadOnlyList<string> Reconnect { get; init; } = Rewritten;
 
     /// <summary>
     /// Конфигурации, которые подписка сняла.

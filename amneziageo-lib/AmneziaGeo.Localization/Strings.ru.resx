@@ -3489,4 +3489,109 @@
   <data name="Routing_FilterInvalid" xml:space="preserve">
     <value>Проверьте порт назначения и выберите приложение или IP-адрес. Чтобы применить фильтр ко всему трафику, оставьте адрес пустым.</value>
   </data>
+  <data name="Personal_History" xml:space="preserve">
+    <value>История</value>
+  </data>
+  <data name="Personal_HistoryTitle" xml:space="preserve">
+    <value>История обновлений</value>
+  </data>
+  <data name="Personal_Address" xml:space="preserve">
+    <value>Адрес подписки</value>
+  </data>
+  <data name="Personal_Versions" xml:space="preserve">
+    <value>Получена {0} · Применена {1} · Подтверждена {2}</value>
+  </data>
+  <data name="Personal_Version" xml:space="preserve">
+    <value>Версия {0}</value>
+  </data>
+  <data name="Personal_VersionChange" xml:space="preserve">
+    <value>Версия {0} → {1}</value>
+  </data>
+  <data name="Personal_Checked" xml:space="preserve">
+    <value>Проверено {0}</value>
+  </data>
+  <data name="Personal_LastApplied" xml:space="preserve">
+    <value>Применено {0}</value>
+  </data>
+  <data name="Personal_Other" xml:space="preserve">
+    <value>Другие конфигурации</value>
+  </data>
+  <data name="Personal_Partial" xml:space="preserve">
+    <value>Не все профили обновлены</value>
+  </data>
+  <data name="Personal_Staged" xml:space="preserve">
+    <value>Обновление готово к применению</value>
+  </data>
+  <data name="Personal_Waiting" xml:space="preserve">
+    <value>Ожидает выдачи на сервере</value>
+  </data>
+  <data name="Personal_Available" xml:space="preserve">
+    <value>Доступно обновление</value>
+  </data>
+  <data name="Personal_Confirming" xml:space="preserve">
+    <value>Ожидается подтверждение</value>
+  </data>
+  <data name="Personal_Current" xml:space="preserve">
+    <value>Актуально</value>
+  </data>
+  <data name="Personal_Reconnect" xml:space="preserve">
+    <value>Для обновления нужно переподключение</value>
+  </data>
+  <data name="Personal_Interrupted" xml:space="preserve">
+    <value>Связь прервалась. Проверьте сеть и повторите попытку.</value>
+  </data>
+  <data name="Personal_Stale" xml:space="preserve">
+    <value>Профиль изменился. Обновите подписку.</value>
+  </data>
+  <data name="Personal_WriteFailed" xml:space="preserve">
+    <value>Не удалось сохранить профиль. Проверьте свободное место и повторите попытку.</value>
+  </data>
+  <data name="Personal_Invalid" xml:space="preserve">
+    <value>Не удалось проверить обновление. Повторите попытку или обратитесь к администратору.</value>
+  </data>
+  <data name="Personal_Failed" xml:space="preserve">
+    <value>Обновление не удалось. Повторите попытку.</value>
+  </data>
+  <data name="Personal_Allowed" xml:space="preserve">
+    <value>Устройство допущено</value>
+  </data>
+  <data name="Personal_Pending" xml:space="preserve">
+    <value>Ожидается допуск устройства</value>
+  </data>
+  <data name="Personal_Unpublished" xml:space="preserve">
+    <value>Выдача приостановлена</value>
+  </data>
+  <data name="Personal_Blocked" xml:space="preserve">
+    <value>Доступ заблокирован</value>
+  </data>
+  <data name="Personal_Revoked" xml:space="preserve">
+    <value>Доступ устройства отозван</value>
+  </data>
+  <data name="Personal_Withdrawn" xml:space="preserve">
+    <value>Профиль отозван</value>
+  </data>
+  <data name="Personal_Retained" xml:space="preserve">
+    <value>Сохранён прежний профиль</value>
+  </data>
+  <data name="Personal_Installed" xml:space="preserve">
+    <value>Профиль применён</value>
+  </data>
+  <data name="Personal_Applied" xml:space="preserve">
+    <value>Версия применена</value>
+  </data>
+  <data name="Personal_Recovered" xml:space="preserve">
+    <value>Обновления возобновлены</value>
+  </data>
+  <data name="Personal_Failure" xml:space="preserve">
+    <value>Ошибка обновления</value>
+  </data>
+  <data name="Personal_Unknown" xml:space="preserve">
+    <value>Состояние неизвестно</value>
+  </data>
+  <data name="Personal_Empty" xml:space="preserve">
+    <value>Изменений пока нет</value>
+  </data>
+  <data name="Personal_Unnamed" xml:space="preserve">
+    <value>Профиль без имени</value>
+  </data>
 </root>

@@ -269,4 +269,7 @@ public sealed record StatusSnapshot(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SupportsXray { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SubscriptionStamp { get; init; }
 }

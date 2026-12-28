@@ -20,8 +20,14 @@ public static class ConfigurationUpdates
         try
         {
             var update = JsonSerializer.Deserialize<ConfigurationUpdate>(raw);
-            return update is { Revision.Length: 64, BaseRevision.Length: 64, Fields: not null }
-                && update.Revision.All(char.IsAsciiHexDigit) && update.BaseRevision.All(char.IsAsciiHexDigit) ? update : null;
+            if (update is not { Revision.Length: 64, BaseRevision.Length: 64, Fields: not null }
+                || !update.Revision.All(char.IsAsciiHexDigit) || !update.BaseRevision.All(char.IsAsciiHexDigit))
+            {
+                return null;
+            }
+
+            var coordination = ConfigurationRevision.RequiresCoordination(update.Fields);
+            return update with { RequiresCoordination = coordination };
         }
         catch (JsonException)
         {

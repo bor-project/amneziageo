@@ -203,6 +203,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private volatile bool _geoAutoCheck = true;
     private volatile int _geoCheckIntervalHours = 24;
     private volatile bool _subscriptionAutoRefresh = true;
+    private volatile int _subscriptionStamp;
     private CancellationTokenSource? _subscriptionChecks;
     private volatile int _subscriptionIntervalHours = DefaultSubscriptionIntervalHours;
     private readonly ScheduleSignal _subscriptionSchedule = new();
@@ -605,7 +606,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             case IpcContract.OpApplyConfigUpdate:
                 return await ApplyConfigurationUpdateAsync(args).ConfigureAwait(false);
             case IpcContract.OpRefreshSubscription:
-                return await AskNewServersAsync(await RefreshSubscriptionAsync(args).ConfigureAwait(false)).ConfigureAwait(false);
+            case IpcContract.OpRetrySubscriptionProfile:
+                return await RefreshSubscriptionAsync(command).ConfigureAwait(false);
 
             case IpcContract.OpRemoveSubscription:
                 return await RemoveSubscriptionAsync(args).ConfigureAwait(false);
@@ -2085,6 +2087,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             SupportsLogFollow = true,
             SupportsXray = AndroidXrayEngine.Available,
+            SubscriptionStamp = _subscriptionStamp,
             ProbeOffer = probe,
             UpdateCheckCompleted = updateCheckCompleted
         };
@@ -4281,6 +4284,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         _configurationUpdates = updates;
         var previousMembers = Interlocked.Exchange(ref _members, members);
         var subscriptions = await _store.ListSubscriptionsAsync().ConfigureAwait(false);
+        _subscriptionStamp = SubscriptionStamp.Compute(subscriptions, members.Values);
         _stale = subscriptions.Where(item => item.Stale)
             .ToDictionary(item => item.Name, item => item.Offered, StringComparer.Ordinal);
 
@@ -5758,7 +5762,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     {
         await EnsureInitAsync().ConfigureAwait(false);
         var outcome = await Subscriptions().AddAsync(args, CancellationToken.None).ConfigureAwait(false);
-        if (!outcome.Ack.Ok)
+        if (!outcome.Ack.Ok && !outcome.Ack.SubscriptionSaved)
         {
             if (outcome.Foreign)
             {
@@ -5821,19 +5825,28 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
     }
 
-    private async Task<IpcAck> RefreshSubscriptionAsync(IReadOnlyList<string> args)
+    private async Task<IpcAck> RefreshSubscriptionAsync(IpcCommand command)
     {
         await EnsureInitAsync().ConfigureAwait(false);
-        var targets = await Subscriptions().HelloTargetsAsync(args, OfferTargets(), CancellationToken.None).ConfigureAwait(false);
-        await _offers.AskEachAsync(targets, OfferChangedAsync, CancellationToken.None).ConfigureAwait(false);
-        var outcome = await Subscriptions().RefreshAsync(args, CancellationToken.None).ConfigureAwait(false);
+        var service = Subscriptions();
+        var retry = command.Op == IpcContract.OpRetrySubscriptionProfile;
+        if (!retry)
+        {
+            var every = OfferTargets();
+            var targets = await service.HelloTargetsAsync(command.Args, every, CancellationToken.None).ConfigureAwait(false);
+            await _offers.AskEachAsync(targets, OfferChangedAsync, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var outcome = retry
+            ? await service.RetryProfileAsync(command.Args, CancellationToken.None).ConfigureAwait(false)
+            : await service.RefreshAsync(command.Args, CancellationToken.None).ConfigureAwait(false);
         DropRunningIfGone();
         FlagRewritten(outcome);
         await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
         await RefreshTransportsAsync().ConfigureAwait(false);
         Save();
         PushSnapshot();
-        return outcome.Ack;
+        return retry ? outcome.Ack : await AskNewServersAsync(outcome.Ack).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> RemoveSubscriptionAsync(IReadOnlyList<string> args)
@@ -5977,7 +5990,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         var dialled = _active ? _boundTarget : _selectedTarget;
 
-        if (!outcome.Rewritten.Any(name => string.Equals(name, dialled, StringComparison.Ordinal)))
+        if (!outcome.Reconnect.Any(name => string.Equals(name, dialled, StringComparison.Ordinal)))
         {
             return;
         }

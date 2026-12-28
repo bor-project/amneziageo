@@ -8,7 +8,18 @@ public sealed record PersonalSubscriptionEntry(
     long AppliedVersion,
     long ReportedVersion,
     long AppliedAt,
-    IReadOnlyList<PersonalProfileEntry> Profiles);
+    IReadOnlyList<PersonalProfileEntry> Profiles)
+{
+    public long LastSuccessAt { get; init; }
+    public IReadOnlyList<PersonalHistoryEntry> History { get; init; } = [];
+}
+
+public sealed record PersonalHistoryEntry(
+    long At,
+    long Version,
+    string State,
+    string Name,
+    string Protocol);
 
 public sealed record PersonalProfileEntry(
     Guid Id,
@@ -16,7 +27,10 @@ public sealed record PersonalProfileEntry(
     string Protocol,
     string State,
     int? Priority,
-    string Error);
+    string Error)
+{
+    public string ConfigName { get; init; } = string.Empty;
+}
 
 /// <summary>
 /// A subscription and what the panel last reported about it, as the agent sees it.

@@ -22,6 +22,7 @@ internal sealed partial class ConfigView : UserControl
 {
     // Окно, с которого читаются клавиши каталога.
     private TopLevel? _keys;
+    private Button? _historyAnchor;
 
     /// <summary>
     /// ctor
@@ -29,9 +30,45 @@ internal sealed partial class ConfigView : UserControl
     public ConfigView()
     {
         InitializeComponent();
+        HistoryScroll.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == IsVisibleProperty)
+            {
+                RestoreHistoryFocus();
+            }
+        };
         CatalogueScroll.Preserve(CatalogueHeader, () => IsEffectivelyVisible ? this.FindAncestorOfType<ScrollViewer>() : null);
         SizeChanged += (_, e) => PushPaneWidth(e.NewSize.Width);
         DataContextChanged += (_, _) => PushPaneWidth(Bounds.Width);
+    }
+
+    private void OnHistoryOpened(object? sender, RoutedEventArgs e)
+    {
+        _historyAnchor = sender as Button;
+    }
+
+    private void RestoreHistoryFocus()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (HistoryScroll.IsEffectivelyVisible)
+            {
+                HistoryScroll.Offset = default;
+                if (UiPlatform.WalksFocus)
+                {
+                    HistoryScroll.Focus(NavigationMethod.Directional);
+                }
+            }
+            else
+            {
+                if (UiPlatform.WalksFocus && _historyAnchor is { IsEffectivelyVisible: true } anchor)
+                {
+                    anchor.Focus(NavigationMethod.Directional);
+                }
+
+                _historyAnchor = null;
+            }
+        }, DispatcherPriority.Loaded);
     }
 
     // Колонки каталога меряются по пане, в которой он стоит, а не по окну вокруг неё.
@@ -107,6 +144,20 @@ internal sealed partial class ConfigView : UserControl
         }
 
         e.Handled = true;
+        if (vm.Grouped)
+        {
+            var picked = vm.Configs.First(row => row.IsPicked);
+            var cards = vm.CardsFor(picked);
+            var list = GroupList.GetVisualDescendants().OfType<ItemsControl>()
+                .FirstOrDefault(candidate => ReferenceEquals(candidate.ItemsSource, cards));
+            if (list is not null)
+            {
+                Show(list, to);
+            }
+
+            return;
+        }
+
         Show(CardStack.IsEffectivelyVisible ? CardStack : CardGrid, to);
     }
 

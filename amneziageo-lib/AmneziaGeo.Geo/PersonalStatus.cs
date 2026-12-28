@@ -31,12 +31,29 @@ internal static class PersonalStatus
 
         var invitation = PersonalInvitation.Parse(state.Invitation);
         var snapshot = Restore(invitation, source, state);
-        var profiles = new List<PersonalProfileEntry>();
         var applied = state.AppliedAt?.ToUnixTimeSeconds() ?? 0;
+        var profiles = Profiles(source.Name, state, snapshot.Manifest, members);
+        var history = PersonalHistory.Read(state);
+        var success = PersonalHistory.LastSuccess(source);
+        return new PersonalSubscriptionEntry(
+            state.State, state.Version, state.AppliedVersion, state.ReportedVersion, applied, profiles)
+        {
+            LastSuccessAt = success?.ToUnixTimeSeconds() ?? 0,
+            History = history,
+        };
+    }
+
+    internal static IReadOnlyList<PersonalProfileEntry> Profiles(
+        string subscription,
+        PersonalSubscriptionState state,
+        PersonalManifest manifest,
+        IReadOnlyList<SubscriptionMember> members)
+    {
+        var profiles = new List<PersonalProfileEntry>();
         var errors = JsonSerializer.Deserialize<Dictionary<Guid, string>>(state.ItemErrors) ?? [];
-        var remaining = members.Where(one => one.Subscription == source.Name)
+        var remaining = members.Where(one => one.Subscription == subscription)
             .ToDictionary(one => one.MemberId, StringComparer.Ordinal);
-        foreach (var item in snapshot.Manifest.Items)
+        foreach (var item in manifest.Items)
         {
             var id = item.Id.ToString("D");
             remaining.Remove(id, out var member);
@@ -49,7 +66,10 @@ internal static class PersonalStatus
                 : held.PendingRevision == item.Revision ? "staged"
                 : held.Generation == item.Generation && held.Revision == item.Revision ? "applied"
                 : "available";
-            var row = new PersonalProfileEntry(item.Id, name, item.Protocol, status, item.Priority, error);
+            var row = new PersonalProfileEntry(item.Id, name, item.Protocol, status, item.Priority, error)
+            {
+                ConfigName = InstalledName(member),
+            };
             profiles.Add(row);
         }
 
@@ -58,12 +78,17 @@ internal static class PersonalStatus
             if (member.Profile?.Personal is { } held && Guid.TryParse(member.MemberId, out var id))
             {
                 var status = member.Present ? "retained" : "withdrawn";
-                var row = new PersonalProfileEntry(id, member.ConfigName, held.Protocol, status, held.Priority, string.Empty);
+                var row = new PersonalProfileEntry(id, member.ConfigName, held.Protocol, status, held.Priority, string.Empty)
+                {
+                    ConfigName = InstalledName(member),
+                };
                 profiles.Add(row);
             }
         }
 
-        return new PersonalSubscriptionEntry(
-            state.State, state.Version, state.AppliedVersion, state.ReportedVersion, applied, profiles);
+        return profiles;
     }
+
+    private static string InstalledName(SubscriptionMember? member) =>
+        member is { Present: true, Profile.Personal.Revision.Length: > 0 } ? member.ConfigName : string.Empty;
 }

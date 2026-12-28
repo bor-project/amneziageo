@@ -184,6 +184,51 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Equal(reports, panel.Reports);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PersonalCompatibleChangeUpdatesFileWithoutRestartingRunningTunnel(bool preview)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel();
+        using var http = SubscriptionHttp.For(panel);
+        var runtime = new RunningLibrary(_library);
+        var service = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
+        var start = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(start.Ack.Ok, start.Ack.Message);
+        runtime.Active = "Office";
+        var config = Config("Office");
+        var revised = config.Replace("PersistentKeepalive = 25", "PersistentKeepalive = 30", StringComparison.Ordinal);
+        panel.Awg.File = Link(revised);
+        panel.Version++;
+
+        var actions = Array.Empty<string>();
+        if (preview)
+        {
+            var check = await service.CheckForConfigAsync("Office", ct).ConfigureAwait(false);
+            Assert.True(check.Ack.Ok, check.Ack.Message);
+            Assert.Empty(check.Rewritten);
+            var pending = await ConfigurationUpdates.ReadAsync(_store, "Office", ct).ConfigureAwait(false);
+            Assert.NotNull(pending);
+            Assert.False(pending.RequiresCoordination);
+            actions = ["Office", pending.Revision, pending.BaseRevision];
+        }
+
+        var update = preview
+            ? await service.ApplyAsync(actions, ct).ConfigureAwait(false)
+            : await service.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(update.Ack.Ok, update.Ack.Message);
+        var edited = Assert.Single(update.Rewritten);
+        Assert.Equal("Office", edited);
+        Assert.Empty(update.Reconnect);
+        var saved = _library.Text("Office");
+        Assert.Contains("PersistentKeepalive = 30", saved);
+        var draft = await ConfigurationUpdates.ReadAsync(_store, "Office", ct).ConfigureAwait(false);
+        Assert.Null(draft);
+        var reports = new[] { 1L, 2L };
+        Assert.Equal(reports, panel.Reports);
+    }
+
     [Fact]
     public async Task PersonalRunningProfileStagesReplacementAndAppliesExactRevisionAfterRestart()
     {
@@ -205,6 +250,7 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Single(panel.Reports);
         var update = await ConfigurationUpdates.ReadAsync(_store, "North", ct).ConfigureAwait(false);
         Assert.NotNull(update);
+        Assert.True(update.RequiresCoordination);
         await ReopenPersonalAsync(http, ct).ConfigureAwait(false);
         var reopened = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
         var actions = new[] { "North", update.Revision, update.BaseRevision };
@@ -212,6 +258,8 @@ public sealed partial class SubscriptionRefreshTests
         Assert.True(apply.Ack.Ok, apply.Ack.Message);
         var edited = Assert.Single(apply.Rewritten);
         Assert.Equal("North", edited);
+        var reconnect = Assert.Single(apply.Reconnect);
+        Assert.Equal(edited, reconnect);
         var final = _library.Text("North");
         Assert.Equal(Alternate, final);
         Assert.Equal(2, panel.Xray.Requests);

@@ -239,6 +239,11 @@ public static class IpcContract
     /// </summary>
     public const string OpRefreshSubscription = "refresh-subscription";
 
+    /// <summary>
+    /// Retries one personal profile by subscription name and profile ID.
+    /// </summary>
+    public const string OpRetrySubscriptionProfile = "retry-subscription-profile";
+
     public const string OpApplyConfigUpdate = "apply-config-update";
 
     /// <summary>

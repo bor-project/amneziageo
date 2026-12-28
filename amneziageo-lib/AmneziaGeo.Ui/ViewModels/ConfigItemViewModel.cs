@@ -178,6 +178,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(Tags))]
     [NotifyPropertyChangedFor(nameof(FromSubscription))]
+    [NotifyPropertyChangedFor(nameof(ShowLegacyRefresh))]
     [NotifyPropertyChangedFor(nameof(SubscriptionOff))]
     [NotifyPropertyChangedFor(nameof(SubscriptionOffText))]
     [NotifyPropertyChangedFor(nameof(SubscriptionRefreshable))]
@@ -222,6 +223,12 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// Ведётся ли конфигурация подпиской.
     /// </summary>
     public bool FromSubscription => Subscription.Length > 0;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowLegacyRefresh))]
+    private SubscriptionProfileViewModel? _personalProfile;
+
+    public bool ShowLegacyRefresh => FromSubscription && PersonalProfile is null;
 
     /// <summary>
     /// Держит ли сервер подписку конфигурации выключенной.
@@ -329,10 +336,12 @@ internal partial class ConfigItemViewModel : ViewModelBase
         return built;
     }
 
-    private CardTag BuildProfileTag()
+    private CardTag BuildProfileTag() => BuildProfileTag(IsXray);
+
+    internal static CardTag BuildProfileTag(bool xray)
     {
-        var type = IsXray ? ProfileTag.Xray : ProfileTag.AmneziaWg;
-        var caption = IsXray ? "Xray" : "AmneziaWG";
+        var type = xray ? ProfileTag.Xray : ProfileTag.AmneziaWg;
+        var caption = xray ? "Xray" : "AmneziaWG";
         return new CardTag(caption, true, plain: true) { Profile = type };
     }
 

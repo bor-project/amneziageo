@@ -11,9 +11,9 @@
              Design.Width="340">
   <!-- Действия карточки стоят на кнопках. На телевизоре тело служит входом, дальше пульт ходит
        по этим же контролам. -->
-  <Button x:Name="FacePart" Classes="serverrow noclick">
+  <Button x:Name="FacePart" Classes="serverrow noclick" VerticalAlignment="Stretch" VerticalContentAlignment="Stretch">
     <Panel>
-      <Grid RowDefinitions="Auto,Auto,Auto">
+      <Grid RowDefinitions="Auto,*,Auto">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8"
               Margin="12,10">
           <!-- Имя с адресом занимают строку целиком. -->
@@ -95,7 +95,7 @@
               <controls:WarnMark VerticalAlignment="Center" IsVisible="{Binding SubscriptionOff}"
                                  Title="{l:Tr Main_SubscriptionOffTitle}" Text="{Binding SubscriptionOffText}" />
               <Button x:Name="RefreshPart" Classes="linkbtn" VerticalAlignment="Center"
-                      IsVisible="{Binding FromSubscription}"
+                      IsVisible="{Binding ShowLegacyRefresh}"
                       IsEnabled="{Binding SubscriptionRefreshable}"
                       Command="{Binding $parent[controls:CatalogCard].RefreshSubscriptionCommand}"
                       CommandParameter="{Binding}">
@@ -110,8 +110,9 @@
         </Grid>
 
         <!-- Подвал карточки: место режима и метки настроек слева, настройки конфигурации справа. -->
-        <StackPanel Grid.Row="1" Spacing="5" Margin="12,0,12,10">
-        </StackPanel>
+        <controls:SubscriptionAction Grid.Row="1" x:Name="ProfileAction" Margin="12,0,12,10" VerticalAlignment="Center"
+                                     DataContext="{Binding PersonalProfile}" x:DataType="vm:SubscriptionProfileViewModel"
+                                     IsVisible="{Binding Attention, FallbackValue=False}" />
         <Border Grid.Row="2" Classes="cardfoot">
           <Panel>
             <controls:CardFooter x:Name="FooterPart">

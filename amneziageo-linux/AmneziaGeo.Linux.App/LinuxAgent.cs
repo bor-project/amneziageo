@@ -670,7 +670,8 @@ internal sealed class LinuxAgent : IDisposable
                 return LookAtLink();
             }
 
-            if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription or IpcContract.OpApplyConfigUpdate)
+            if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription
+                or IpcContract.OpRetrySubscriptionProfile or IpcContract.OpApplyConfigUpdate)
             {
                 return await RunAsync(command, ct, retry).ConfigureAwait(false);
             }
@@ -788,6 +789,7 @@ internal sealed class LinuxAgent : IDisposable
         var dnsFailure = _boundStatus == ConnectionStatus.Connected && _tunnel.Running ? _tunnel.DnsFailure : null;
         var updateCompleted = _updater.OperationCompleted;
         var active = _tunnel.Running || _handoff.Active;
+        var stamp = SubscriptionStamp.Compute(subscriptions, members.Values);
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
             BoundTarget: _boundTarget,
@@ -874,6 +876,7 @@ internal sealed class LinuxAgent : IDisposable
         {
             UpdateCheckCompleted = updateCompleted,
             SupportsXray = LinuxXrayProcess.Available,
+            SubscriptionStamp = stamp,
         };
     }
 
@@ -1365,7 +1368,8 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpApplyConfigUpdate:
                 return await ApplyConfigurationUpdateAsync(args, ct).ConfigureAwait(false);
             case IpcContract.OpRefreshSubscription:
-                return await AskNewServersAsync(await RefreshSubscriptionAsync(args, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            case IpcContract.OpRetrySubscriptionProfile:
+                return await RefreshSubscriptionAsync(command, ct).ConfigureAwait(false);
 
             case IpcContract.OpRemoveSubscription:
                 return await RemoveSubscriptionAsync(args, ct).ConfigureAwait(false);
@@ -2088,7 +2092,7 @@ internal sealed class LinuxAgent : IDisposable
     private async Task<IpcAck> AddSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
         var outcome = await Subscriptions().AddAsync(args, ct).ConfigureAwait(false);
-        if (!outcome.Ack.Ok)
+        if (!outcome.Ack.Ok && !outcome.Ack.SubscriptionSaved)
         {
             if (outcome.Foreign)
             {
@@ -2133,15 +2137,23 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<IpcAck> RefreshSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
+    private async Task<IpcAck> RefreshSubscriptionAsync(IpcCommand command, CancellationToken ct)
     {
-        var every = await OfferTargetsAsync(ct).ConfigureAwait(false);
-        var targets = await Subscriptions().HelloTargetsAsync(args, every, ct).ConfigureAwait(false);
-        await _offers.AskEachAsync(targets, OfferChangedAsync, ct).ConfigureAwait(false);
-        var outcome = await Subscriptions().RefreshAsync(args, ct).ConfigureAwait(false);
+        var service = Subscriptions();
+        var retry = command.Op == IpcContract.OpRetrySubscriptionProfile;
+        if (!retry)
+        {
+            var every = await OfferTargetsAsync(ct).ConfigureAwait(false);
+            var targets = await service.HelloTargetsAsync(command.Args, every, ct).ConfigureAwait(false);
+            await _offers.AskEachAsync(targets, OfferChangedAsync, ct).ConfigureAwait(false);
+        }
+
+        var outcome = retry
+            ? await service.RetryProfileAsync(command.Args, ct).ConfigureAwait(false)
+            : await service.RefreshAsync(command.Args, ct).ConfigureAwait(false);
         await GatedAsync(() => FlagRewrittenAsync(outcome, ct), ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
-        return outcome.Ack;
+        return retry ? outcome.Ack : await AskNewServersAsync(outcome.Ack, ct).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> RemoveSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -2271,7 +2283,7 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var dialled = _tunnel.Running ? _boundTarget : _selectedTarget;
-        if (!outcome.Rewritten.Any(name => string.Equals(name, dialled, StringComparison.Ordinal)))
+        if (!outcome.Reconnect.Any(name => string.Equals(name, dialled, StringComparison.Ordinal)))
         {
             return;
         }

@@ -76,6 +76,7 @@ internal partial class ConfigViewModel
                     }
                 }
                 NotifyConfigurationUpdate();
+                SyncPersonalCatalogue();
             }
         }
         finally

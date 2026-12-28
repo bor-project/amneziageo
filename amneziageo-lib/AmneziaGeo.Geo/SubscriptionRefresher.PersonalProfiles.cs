@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Geo;
@@ -7,15 +8,73 @@ public sealed partial class SubscriptionRefresher
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    private static void RestoreProfileErrors(PersonalRun run, PersonalManifest manifest)
+    {
+        if (run.Client.Cached is not { } cached || run.Current.Personal is not { } state)
+        {
+            return;
+        }
+
+        var errors = JsonSerializer.Deserialize<Dictionary<Guid, string>>(state.ItemErrors) ?? [];
+        if (errors.Count == 0)
+        {
+            return;
+        }
+
+        var previous = cached.Manifest.Items.ToDictionary(item => item.Id);
+        foreach (var item in manifest.Items)
+        {
+            if (errors.TryGetValue(item.Id, out var error) && previous.TryGetValue(item.Id, out var old)
+                && item.Generation == old.Generation && item.Revision == old.Revision)
+            {
+                run.Errors[item.Id] = error;
+            }
+        }
+    }
+
+    private async Task<bool> ProfileIsCurrentAsync(
+        PersonalItem item,
+        IReadOnlyDictionary<string, SubscriptionMember> members,
+        CancellationToken ct)
+    {
+        var key = item.Id.ToString("D");
+        if (!members.TryGetValue(key, out var member) || !member.Present
+            || member.Profile?.Personal is not { } access || member.Profile.Position != item.Order
+            || access.Generation != item.Generation || access.Revision != item.Revision
+            || access.Priority != item.Priority || access.PendingRevision.Length != 0
+            || access.InstallingHash.Length != 0 || access.Error.Length != 0)
+        {
+            return false;
+        }
+
+        var current = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
+        return current is not null && MatchesBoundProfile(current, member.Profile, true, string.Empty);
+    }
+
     private async Task<bool> ApplyPersonalAsync(PersonalRun run, PersonalManifest manifest, CancellationToken ct)
     {
         var complete = true;
+        var selected = run.Request.RetryProfile?.ToString("D");
+        var siblings = default(Dictionary<string, SubscriptionMember>);
+        if (run.Request.Selective)
+        {
+            var installed = await store.ListSubscriptionMembersAsync(run.Current.Name, ct).ConfigureAwait(false);
+            siblings = installed.ToDictionary(member => member.MemberId, StringComparer.Ordinal);
+            selected ??= installed.SingleOrDefault(member => member.ConfigName == run.Request.Apply)?.MemberId;
+        }
+
         foreach (var item in manifest.Items)
         {
             ct.ThrowIfCancellationRequested();
             if (item.State != "ready")
             {
                 complete = false;
+                continue;
+            }
+
+            if (siblings is not null && item.Id.ToString("D") != selected)
+            {
+                complete = complete && await ProfileIsCurrentAsync(item, siblings, ct).ConfigureAwait(false);
                 continue;
             }
 
@@ -44,7 +103,7 @@ public sealed partial class SubscriptionRefresher
         {
             var members = await store.ListSubscriptionMembersAsync(run.Current.Name, ct).ConfigureAwait(false);
             var profiles = await PersonalPrioritiesAsync(manifest, members, ct).ConfigureAwait(false);
-            if (library is IPersonalPriorities priorities)
+            if ((siblings is null || complete) && library is IPersonalPriorities priorities)
             {
                 await priorities.RecommendAsync(profiles, ct).ConfigureAwait(false);
             }
@@ -72,7 +131,12 @@ public sealed partial class SubscriptionRefresher
         var profile = prior?.Profile;
         var access = profile?.Personal;
         var selected = run.Request.Apply;
-        var preview = run.Request.Preview || selected is not null && prior?.ConfigName != selected;
+        if (selected is not null && (prior is not { Present: true } || prior.ConfigName != selected))
+        {
+            throw StaleSnapshot();
+        }
+
+        var preview = run.Request.Preview;
         if (preview && prior is not { Present: true })
         {
             return false;
@@ -86,6 +150,7 @@ public sealed partial class SubscriptionRefresher
             return false;
         }
 
+        run.Errors.Remove(item.Id);
         var available = prior is { Present: true } && current is not null;
         var interrupted = current is not null && access is { InstallingHash.Length: > 0 }
             && access.InstallingHash == ConfigurationRevision.Of(current);
@@ -129,6 +194,7 @@ public sealed partial class SubscriptionRefresher
         var file = await ReadPersonalFileAsync(run, item, access, ct).ConfigureAwait(false);
         var text = DecodePersonalFile(item, file, current);
         var needsEdit = !SubscriptionMerge.SameText(current, text);
+        var coordinate = needsEdit && current is not null && RequiresCoordination(current, text);
         var hash = ConfigurationRevision.Of(text);
         if (name == selected)
         {
@@ -139,7 +205,8 @@ public sealed partial class SubscriptionRefresher
                 throw StaleSnapshot();
             }
         }
-        else if (needsEdit && current is not null && (preview || RequiresReconnect(name, current, text)))
+        else if (needsEdit && current is not null
+            && (preview || coordinate && library is IPersonalRuntime runtime && runtime.IsRunning(name)))
         {
             if (access is null || profile is null)
             {
@@ -217,6 +284,11 @@ public sealed partial class SubscriptionRefresher
 
         run.Added += result.Added;
         run.Changed.AddRange(result.Rewritten);
+        if (coordinate)
+        {
+            run.Reconnect.AddRange(result.Rewritten);
+        }
+
         run.AppliedRequested |= name == selected;
         if (!needsEdit)
         {
@@ -226,13 +298,8 @@ public sealed partial class SubscriptionRefresher
         return true;
     }
 
-    private bool RequiresReconnect(string name, string current, string next)
+    private static bool RequiresCoordination(string current, string next)
     {
-        if (library is not IPersonalRuntime runtime || !runtime.IsRunning(name))
-        {
-            return false;
-        }
-
         var fields = ConfigurationRevision.Fields(current, next);
         return ConfigurationRevision.RequiresCoordination(fields);
     }

@@ -19,6 +19,18 @@ work even when the server reports an unchanged list. It records the version appl
 from the version acknowledged by the publisher. A lost acknowledgement does not require the files
 to be installed again.
 
+In Configurations, profiles from the same personal subscription share a header. History shows
+the last 32 changes, the latest version received, the version installed and the version acknowledged
+by the publisher. The public address omits the query and the invitation fragment. Open the profile
+itself to view its configuration. Editing a local name or connection setting preserves the draft
+when the agent refreshes the list.
+
+Use Retry on a failed profile to fetch it again. The agent checks the current manifest and honors
+withdrawals before retrying. It leaves other downloads and pending revisions alone. Compatible
+AmneziaWG changes update the saved configuration without restarting the current tunnel. Settings
+read only at startup take effect on the next connection. For changes that require coordination,
+use Reconnect on the active profile to switch to the offered revision.
+
 A missing or pending file alone does not remove a working profile. A signed withdrawal retires the
 specified generation. A blocked or revoked device loses access to all profiles from that subscription.
 If the active profile is withdrawn, the agent looks for an eligible backup. With traffic protection

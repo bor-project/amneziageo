@@ -20,9 +20,14 @@ internal sealed partial class MainWindowViewModel
         }
         _prefs.SkippedConfigUpdates = ConfigUpdateSkips.Skip([("config:" + next.Name, offered.Revision)], _prefs.SkippedConfigUpdates);
         _prefs.Save();
-        Sheet.Show(Loc.Instance.Get("Main_ConfigurationUpdateTitle", next.Name), string.Join(", ", offered.Fields),
+        var active = next.Status is ConnectionStatus.Connected or ConnectionStatus.Connecting;
+        var applyKey = active && offered.RequiresCoordination ? "Main_ReconnectApplyButton" : "Main_ConfigUpdateApply";
+        var apply = Loc.Instance.Get(applyKey);
+        var title = Loc.Instance.Get("Main_ConfigurationUpdateTitle", next.Name);
+        var fields = string.Join(", ", offered.Fields);
+        Sheet.Show(title, fields,
         [
-            new ActionOption(Loc.Instance.Get("Main_ConfigUpdateApply"), () => Glyphs.Refresh,
+            new ActionOption(apply, () => Glyphs.Refresh,
                 () => { _ = Config.ApplyConfigurationUpdateAsync(next.Name, offered.Revision, offered.BaseRevision); }),
             new ActionOption(Loc.Instance.Get("Main_ConfigurationUpdateLater"), () => Glyphs.Close, () => { }),
         ]);

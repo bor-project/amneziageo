@@ -350,7 +350,7 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     public bool SettingsStepsBack => IsSettings
         && (SettingsSection switch
             {
-                "config" => Config.IsSectionImport || Config.IsConfigManage,
+                "config" => Config.IsSectionImport || Config.IsConfigManage || Config.ShowHistory,
                 "routing" => Routing.IsSectionImport || Routing.EditRoutingList is not null,
                 "proxies" => Proxies.ShowEditor || Proxies.IsLoading || Proxies.IsScoped,
                 _ => false,
@@ -1085,7 +1085,8 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
     // Re-gate the footer reconnect offer when a section's Save bar takes or frees the strip.
     private void OnSectionBarChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ConfigViewModel.ShowSaveBar) or nameof(TransportProxiesViewModel.ShowEditor) or nameof(TransportProxiesViewModel.IsLoading)
+        if (e.PropertyName is nameof(ConfigViewModel.ShowSaveBar) or nameof(ConfigViewModel.ShowHistory)
+            or nameof(TransportProxiesViewModel.ShowEditor) or nameof(TransportProxiesViewModel.IsLoading)
             or nameof(TransportProxiesViewModel.IsScoped))
         {
             OnPropertyChanged(nameof(ShowReconnectBar));

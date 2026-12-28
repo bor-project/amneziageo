@@ -482,7 +482,8 @@ internal partial class AgentStatusBroker(
                 IpcContract.OpListVpnNodes or IpcContract.OpPrioritizeVpnNode =>
                     await VpnPriorityCommands.ExecuteAsync(store, command, ct).ConfigureAwait(false),
                 IpcContract.OpResetHelloCache => await ResetHelloCacheAsync(command.Args, ct).ConfigureAwait(false),
-                IpcContract.OpRefreshSubscription => await AskNewServersAsync(await RefreshSubscriptionAsync(command.Args, ct), ct),
+                IpcContract.OpRefreshSubscription or IpcContract.OpRetrySubscriptionProfile =>
+                    await RefreshSubscriptionAsync(command, ct).ConfigureAwait(false),
                 IpcContract.OpRemoveSubscription => await RemoveSubscriptionAsync(command.Args, ct),
                 IpcContract.OpConfigSubscription => await ConfigSubscriptionAsync(command.Args, ct),
                 IpcContract.OpAddSource => await AddSourceAsync(command.Args, ct),
@@ -706,6 +707,11 @@ internal partial class AgentStatusBroker(
     private async Task<IpcAck> AddSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
         var outcome = await Subscriptions().AddAsync(args, ct);
+        if (!outcome.Ack.Ok && outcome.Ack.SubscriptionSaved)
+        {
+            await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
+        }
+
         if (outcome.Ack.Ok)
         {
             logger.LogInformation("subscription {Name} brought in {Added} configs", outcome.Name, outcome.Added);
@@ -723,13 +729,21 @@ internal partial class AgentStatusBroker(
         return await Subscriptions().ListAsync(ct);
     }
 
-    private async Task<IpcAck> RefreshSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
+    private async Task<IpcAck> RefreshSubscriptionAsync(IpcCommand command, CancellationToken ct)
     {
-        var scope = CurrentScope;
-        var every = await OfferTargetsAsync(scope, ct).ConfigureAwait(false);
-        var targets = await Subscriptions().HelloTargetsAsync(args, every, ct).ConfigureAwait(false);
-        await scope.Offers.AskEachAsync(targets, OfferChangedAsync, ct).ConfigureAwait(false);
-        var outcome = await Subscriptions().RefreshAsync(args, ct);
+        var service = Subscriptions();
+        var retry = command.Op == IpcContract.OpRetrySubscriptionProfile;
+        if (!retry)
+        {
+            var scope = CurrentScope;
+            var every = await OfferTargetsAsync(scope, ct).ConfigureAwait(false);
+            var targets = await service.HelloTargetsAsync(command.Args, every, ct).ConfigureAwait(false);
+            await scope.Offers.AskEachAsync(targets, OfferChangedAsync, ct).ConfigureAwait(false);
+        }
+
+        var outcome = retry
+            ? await service.RetryProfileAsync(command.Args, ct).ConfigureAwait(false)
+            : await service.RefreshAsync(command.Args, ct).ConfigureAwait(false);
 
         TakeRefreshed(outcome);
 
@@ -740,10 +754,10 @@ internal partial class AgentStatusBroker(
         else
         {
             // The subscriptions read before the failed one are already written; the window gets them now.
-            await BroadcastIfChangedAsync(ct);
+            await BroadcastIfChangedAsync(ct).ConfigureAwait(false);
         }
 
-        return outcome.Ack;
+        return retry ? outcome.Ack : await AskNewServersAsync(outcome.Ack, ct).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> RemoveSubscriptionAsync(IReadOnlyList<string> args, CancellationToken ct)
@@ -1876,7 +1890,7 @@ internal partial class AgentStatusBroker(
     /// </summary>
     protected virtual void TakeRefreshed(SubscriptionOutcome outcome)
     {
-        if (control.Running && (outcome.Rewritten.Any(IsRunningMember) || outcome.Dropped.Any(IsRunningMember)))
+        if (control.Running && (outcome.Reconnect.Any(IsRunningMember) || outcome.Dropped.Any(IsRunningMember)))
         {
             control.Invalidate();
         }
@@ -4435,7 +4449,15 @@ internal partial class AgentStatusBroker(
         var probeConfig = probeTarget ?? string.Empty;
         var probeOffer = offered.Find(entry => entry.Config == probeConfig).Offer ?? ServerOffer.None;
         var probe = ProbeOffer.From(probeConfig, probeOffer);
-        return described with { ProbeOffer = probe, UpdateCheckCompleted = updateCheckCompleted, SupportsLogFollow = true, SupportsXray = XrayProcess.Available };
+        var stamp = SubscriptionStamp.Compute(subscriptions, members.Values);
+        return described with
+        {
+            ProbeOffer = probe,
+            UpdateCheckCompleted = updateCheckCompleted,
+            SupportsLogFollow = true,
+            SupportsXray = XrayProcess.Available,
+            SubscriptionStamp = stamp,
+        };
     }
 
     /// <summary>

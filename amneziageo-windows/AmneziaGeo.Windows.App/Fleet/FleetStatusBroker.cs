@@ -442,7 +442,7 @@ internal sealed partial class FleetStatusBroker(
         }
 
         // Снесённую конфигурацию набор роняет сам, туннель переписанной поднимается заново.
-        foreach (var name in outcome.Rewritten.Where(IsRunningMember))
+        foreach (var name in outcome.Reconnect.Where(IsRunningMember))
         {
             live.Of(name)?.Invalidate();
         }

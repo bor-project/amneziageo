@@ -27,6 +27,7 @@ internal partial class ConfigViewModel : ViewModelBase
     private IReadOnlyList<(string Name, string? Revision)> _staleSubscriptions = [];
     private long _subscriptionsReadAt;
     private int _subscriptionsReadVersion;
+    private int? _subscriptionStamp;
     private bool _subscriptionReadsEnabled = true;
     private IDisposable? _staleWatch;
 
@@ -77,6 +78,8 @@ internal partial class ConfigViewModel : ViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConfigManage))]
+    [NotifyPropertyChangedFor(nameof(OpenPersonalProfile))]
+    [NotifyPropertyChangedFor(nameof(ApplyCaption))]
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
     [NotifyPropertyChangedFor(nameof(IsSectionSource))]
@@ -205,6 +208,7 @@ internal partial class ConfigViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(SectionTitle));
         OnPropertyChanged(nameof(XrayDetailsCaption));
+        OnPropertyChanged(nameof(ApplyCaption));
         RefreshVpnPriorities(force: true);
         foreach (var row in Configs)
         {
@@ -320,7 +324,7 @@ internal partial class ConfigViewModel : ViewModelBase
     public bool ShowOpenXray => ConfigTransport is XrayTransportViewModel;
     public bool CanEditConfigText => ConfigTransport?.CanEditSource == true;
     public string XrayDetailsCaption => Loc.Instance.Get(ShowXrayDetails ? "Main_HideButton" : "Config_XrayDetails");
-    public string SectionTitle => Loc.Instance.Get(ManageSection switch
+    public string SectionTitle => ShowHistory ? Loc.Instance.Get("Personal_HistoryTitle") : Loc.Instance.Get(ManageSection switch
     {
         ConfigSection.Source when IsSectionSource => "Main_ConfigTextLabel",
         ConfigSection.Tun when IsSectionTun => "Config_XrayTun",
@@ -331,7 +335,7 @@ internal partial class ConfigViewModel : ViewModelBase
     /// Стоит ли на экране каталог карточек: нажатие по карточке открывает настройки конфигурации, «назад»
     /// возвращает сюда.
     /// </summary>
-    public bool IsSectionCatalogue => !IsCreatingSectionConfig && OpenConfig is null && !ShowCatalogueLoader;
+    public bool IsSectionCatalogue => !IsCreatingSectionConfig && OpenConfig is null && !ShowHistory && !ShowCatalogueLoader;
 
     /// <summary>
     /// Узка ли пана под карточки: меряется пана, а не окно вокруг неё.
@@ -366,7 +370,7 @@ internal partial class ConfigViewModel : ViewModelBase
     /// <summary>
     /// Пуст ли каталог: подсказка вместо карточек, пока конфигурации не добавлены.
     /// </summary>
-    public bool ShowNoConfigsHint => IsSectionCatalogue && !HasConfigs;
+    public bool ShowNoConfigsHint => IsSectionCatalogue && !HasConfigs && !Grouped;
 
     /// <summary>
     /// Delete-card prompt naming the open config.
@@ -618,6 +622,7 @@ internal partial class ConfigViewModel : ViewModelBase
     // card opens the settings of its own configuration.
     public void EnterSection()
     {
+        History = null;
         ShowXrayDetails = false;
         ManageSection = ConfigSection.Config;
         if (IsCreatingSectionConfig)
@@ -663,6 +668,12 @@ internal partial class ConfigViewModel : ViewModelBase
     /// </summary>
     public bool TryNavigateBack()
     {
+        if (ShowHistory)
+        {
+            History = null;
+            return true;
+        }
+
         if (IsSectionExport || IsSectionSource || IsSectionTun)
         {
             SelectConfigSection("config");
@@ -739,14 +750,15 @@ internal partial class ConfigViewModel : ViewModelBase
             return -1;
         }
 
-        var from = Configs.IndexOf(picked);
+        var cards = CardsFor(picked);
+        var from = cards.IndexOf(picked);
         var to = from + delta;
-        if (from < 0 || to < 0 || to >= Configs.Count)
+        if (from < 0 || to < 0 || to >= cards.Count)
         {
             return -1;
         }
 
-        Configs.Move(from, to);
+        cards.Move(from, to);
         if (ApplyOrderCommand.CanExecute(null))
         {
             ApplyOrderCommand.Execute(null);
@@ -831,7 +843,15 @@ internal partial class ConfigViewModel : ViewModelBase
         var previousProfile = OpenProfile;
         var capabilityChanged = _supportsXray != snapshot.SupportsXray;
         _supportsXray = snapshot.SupportsXray;
+        var changed = _subscriptionStamp != snapshot.SubscriptionStamp;
+        _subscriptionStamp = snapshot.SubscriptionStamp;
         ApplyEntries(snapshot.Configs, previousProfile);
+        if (changed && _subscriptionStamp is not null)
+        {
+            _staleSubscriptions = [];
+            StopStaleRead();
+            _ = LoadSubscriptionsAsync();
+        }
         if (capabilityChanged)
         {
             OnPropertyChanged(nameof(ShowXrayImportNotice));
@@ -967,7 +987,10 @@ internal partial class ConfigViewModel : ViewModelBase
 
         _configNames = [.. entries.Select(e => e.Name)];
 
-        UpdateSubscriptionReads(entries);
+        if (_subscriptionStamp is null)
+        {
+            UpdateSubscriptionReads(entries);
+        }
 
         RefreshOpenTransportFront();
         RefreshVpnPriorities();
@@ -986,6 +1009,7 @@ internal partial class ConfigViewModel : ViewModelBase
         }
 
         DescribeConfigurationUpdates(entries);
+        SyncPersonalCatalogue();
         NotifyHasConfigsChanged();
         NotifyOpenConfigSubscriptionChanged();
         MarkCatalogueKnown();
@@ -1002,11 +1026,15 @@ internal partial class ConfigViewModel : ViewModelBase
         NotifyCatalogueChanged();
         Configs.Clear();
         Subscriptions.Clear();
+        History = null;
+        Groups.Clear();
+        Grouped = false;
         OnPropertyChanged(nameof(HasSubscriptions));
         OpenConfig = null;
         _pendingOpenConfig = null;
         _configNames = [];
         _subscriptionNames = [];
+        _subscriptionStamp = null;
         _staleSubscriptions = [];
         _subscriptionsReadVersion++;
         StopStaleRead();
@@ -1123,6 +1151,12 @@ internal partial class ConfigViewModel : ViewModelBase
         }
 
         var entries = ParseSubscriptions(ack.Message);
+        if (entries is null)
+        {
+            return;
+        }
+
+        var previous = OpenConfigSubscription?.Personal;
         var present = entries.Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
         for (var i = Subscriptions.Count - 1; i >= 0; i--)
         {
@@ -1148,12 +1182,21 @@ internal partial class ConfigViewModel : ViewModelBase
             existing.Offered = entry.Offered;
             existing.Fault = entry.Fault;
             existing.FaultDetail = entry.FaultDetail;
+            existing.ApplyPersonal(entry, RunProfileAsync);
         }
 
         _subscriptionNames = [.. entries.Select(entry => entry.Name)];
+        SyncPersonalCatalogue();
         OnPropertyChanged(nameof(HasSubscriptions));
         NotifyOpenConfigSubscriptionChanged();
         _host.Home.NotifyConfigUpdate();
+        var next = OpenConfigSubscription?.Personal;
+        if (previous is not null && next is not null && !HasUnsavedChanges
+            && ConfigExport is { IsReady: true, IsDirty: false } export
+            && (previous.AppliedVersion != next.AppliedVersion || !previous.Profiles.SequenceEqual(next.Profiles)))
+        {
+            await export.LoadAsync();
+        }
     }
 
     /// <summary>
@@ -1206,7 +1249,7 @@ internal partial class ConfigViewModel : ViewModelBase
             _subscriptionsReadVersion++;
             StopStaleRead();
         }
-        else if (Configs.Any(row => row.Subscription.Length > 0))
+        else if (IsActiveSection || _subscriptionStamp is not null || Configs.Any(row => row.Subscription.Length > 0))
         {
             _ = LoadSubscriptionsAsync();
         }
@@ -1274,15 +1317,15 @@ internal partial class ConfigViewModel : ViewModelBase
         OnPropertyChanged(nameof(HasOpenConfigSubscription));
     }
 
-    private static IReadOnlyList<SubscriptionEntry> ParseSubscriptions(string json)
+    private static IReadOnlyList<SubscriptionEntry>? ParseSubscriptions(string json)
     {
         try
         {
-            return System.Text.Json.JsonSerializer.Deserialize<List<SubscriptionEntry>>(json, IpcJson.Options) ?? [];
+            return System.Text.Json.JsonSerializer.Deserialize<List<SubscriptionEntry>>(json, IpcJson.Options);
         }
         catch (System.Text.Json.JsonException)
         {
-            return [];
+            return null;
         }
     }
 
@@ -1292,7 +1335,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [RelayCommand]
     private async Task RefreshAllSubscriptions()
     {
-        if (SubscriptionsRefreshing)
+        if (SubscriptionsRefreshing || Subscriptions.Any(row => row.Busy))
         {
             return;
         }
@@ -1342,7 +1385,7 @@ internal partial class ConfigViewModel : ViewModelBase
     // Перечитывает одну подписку по кнопке строки, держа значок не меньше двух секунд.
     private async Task RefreshSubscriptionAsync(SubscriptionItemViewModel item)
     {
-        if (item.Busy)
+        if (item.Busy || SubscriptionsRefreshing)
         {
             return;
         }
@@ -1350,19 +1393,33 @@ internal partial class ConfigViewModel : ViewModelBase
         item.Busy = true;
         try
         {
-            var asked = Ask(new IpcCommand(IpcContract.OpRefreshSubscription, [item.Name]));
-            await Task.WhenAll(asked, Task.Delay(RefreshSpin));
+            item.ActionError = string.Empty;
+            var command = new IpcCommand(IpcContract.OpRefreshSubscription, [item.Name]);
+            var asked = Ask(command);
+            var delay = Task.Delay(RefreshSpin);
+            await Task.WhenAll(asked, delay);
             var ack = await asked;
-            item.LastError = ack is { Ok: false } ? ack.Message : string.Empty;
+            if (!item.IsPersonal)
+            {
+                item.LastError = ack is { Ok: false } ? ack.Message : string.Empty;
+            }
+            else if (ack is null)
+            {
+                item.ActionError = Loc.Instance.Get("Personal_Interrupted");
+            }
             if (OpenConfigSubscription?.Name == item.Name)
             {
-                RefreshVpnPriorities(force: true);
-                if (ack is { Ok: true } && ConfigExport is { CanExportConf: false, IsDirty: false } export)
+                RefreshVpnPriorities(force: !HasUnsavedChanges);
+                if (ack is { Ok: true } && !HasUnsavedChanges && !item.IsPersonal && ConfigExport is { CanExportConf: false, IsDirty: false } export)
                 {
                     await export.LoadAsync();
                 }
             }
             await LoadSubscriptionsAsync();
+            if (ack is { Ok: false } && item.IsPersonal && string.IsNullOrEmpty(item.LastError))
+            {
+                item.ActionError = Loc.Instance.Get("Personal_Failed");
+            }
         }
         finally
         {
@@ -1442,6 +1499,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnOpenConfigChanged(string? value)
     {
+        History = null;
         OnPropertyChanged(nameof(OpenProfile));
         OnPropertyChanged(nameof(CanSelectOpenConfig));
         RefreshVpnPriorities();
@@ -1626,6 +1684,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnIsCreatingSectionConfigChanged(bool value)
     {
+        History = null;
         RefreshEditBar();
     }
 
@@ -1792,6 +1851,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [RelayCommand]
     private async Task ApplyOrder()
     {
+        MergeGroupOrder();
         var names = Configs.Select(config => config.Name).ToList();
         _pendingOrder = names;
         var ack = await _connection.SendCommandAsync(new IpcCommand(IpcContract.OpReorderConfigs, names));
@@ -2331,7 +2391,7 @@ internal partial class ConfigViewModel : ViewModelBase
         {
             var command = new IpcCommand(IpcContract.OpAddSubscription, typed ? [url, name, name] : [url, name]);
             var ack = await _connection.SendCommandRawAsync(command);
-            if (!ack.Ok)
+            if (!ack.Ok && !ack.SubscriptionSaved)
             {
                 if (IpcMessage.TryParse(ack.Message, out var key, out var args))
                 {

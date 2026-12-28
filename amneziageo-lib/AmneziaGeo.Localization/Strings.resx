@@ -3489,4 +3489,109 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Routing_FilterInvalid" xml:space="preserve">
     <value>Check the destination port and select an application or an IP address. Leave the address empty to match all traffic.</value>
   </data>
+  <data name="Personal_History" xml:space="preserve">
+    <value>History</value>
+  </data>
+  <data name="Personal_HistoryTitle" xml:space="preserve">
+    <value>Update history</value>
+  </data>
+  <data name="Personal_Address" xml:space="preserve">
+    <value>Subscription address</value>
+  </data>
+  <data name="Personal_Versions" xml:space="preserve">
+    <value>Received {0} · Applied {1} · Confirmed {2}</value>
+  </data>
+  <data name="Personal_Version" xml:space="preserve">
+    <value>Version {0}</value>
+  </data>
+  <data name="Personal_VersionChange" xml:space="preserve">
+    <value>Version {0} → {1}</value>
+  </data>
+  <data name="Personal_Checked" xml:space="preserve">
+    <value>Checked {0}</value>
+  </data>
+  <data name="Personal_LastApplied" xml:space="preserve">
+    <value>Applied {0}</value>
+  </data>
+  <data name="Personal_Other" xml:space="preserve">
+    <value>Other configurations</value>
+  </data>
+  <data name="Personal_Partial" xml:space="preserve">
+    <value>Some profiles need attention</value>
+  </data>
+  <data name="Personal_Staged" xml:space="preserve">
+    <value>Update ready to apply</value>
+  </data>
+  <data name="Personal_Waiting" xml:space="preserve">
+    <value>Waiting for the server</value>
+  </data>
+  <data name="Personal_Available" xml:space="preserve">
+    <value>Update available</value>
+  </data>
+  <data name="Personal_Confirming" xml:space="preserve">
+    <value>Awaiting confirmation</value>
+  </data>
+  <data name="Personal_Current" xml:space="preserve">
+    <value>Up to date</value>
+  </data>
+  <data name="Personal_Reconnect" xml:space="preserve">
+    <value>Reconnect to apply changes</value>
+  </data>
+  <data name="Personal_Interrupted" xml:space="preserve">
+    <value>Connection interrupted. Check your network and try again.</value>
+  </data>
+  <data name="Personal_Stale" xml:space="preserve">
+    <value>The profile changed. Refresh the subscription.</value>
+  </data>
+  <data name="Personal_WriteFailed" xml:space="preserve">
+    <value>Could not save the profile. Check free space and try again.</value>
+  </data>
+  <data name="Personal_Invalid" xml:space="preserve">
+    <value>Could not verify the update. Try again or contact your administrator.</value>
+  </data>
+  <data name="Personal_Failed" xml:space="preserve">
+    <value>Update failed. Try again.</value>
+  </data>
+  <data name="Personal_Allowed" xml:space="preserve">
+    <value>Device approved</value>
+  </data>
+  <data name="Personal_Pending" xml:space="preserve">
+    <value>Awaiting device approval</value>
+  </data>
+  <data name="Personal_Unpublished" xml:space="preserve">
+    <value>Subscription paused</value>
+  </data>
+  <data name="Personal_Blocked" xml:space="preserve">
+    <value>Access blocked</value>
+  </data>
+  <data name="Personal_Revoked" xml:space="preserve">
+    <value>Device access revoked</value>
+  </data>
+  <data name="Personal_Withdrawn" xml:space="preserve">
+    <value>Profile withdrawn</value>
+  </data>
+  <data name="Personal_Retained" xml:space="preserve">
+    <value>Previous profile retained</value>
+  </data>
+  <data name="Personal_Installed" xml:space="preserve">
+    <value>Profile applied</value>
+  </data>
+  <data name="Personal_Applied" xml:space="preserve">
+    <value>Version applied</value>
+  </data>
+  <data name="Personal_Recovered" xml:space="preserve">
+    <value>Updates resumed</value>
+  </data>
+  <data name="Personal_Failure" xml:space="preserve">
+    <value>Update failed</value>
+  </data>
+  <data name="Personal_Unknown" xml:space="preserve">
+    <value>Status unknown</value>
+  </data>
+  <data name="Personal_Empty" xml:space="preserve">
+    <value>No changes yet</value>
+  </data>
+  <data name="Personal_Unnamed" xml:space="preserve">
+    <value>Unnamed profile</value>
+  </data>
 </root>

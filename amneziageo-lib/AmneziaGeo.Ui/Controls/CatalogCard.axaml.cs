@@ -73,6 +73,7 @@ internal sealed partial class CatalogCard : UserControl
         {
             AddHandler(KeyUpEvent, OnCardKeyUp, RoutingStrategies.Tunnel);
             LostFocus += OnCardLostFocus;
+            ProfileAction.ActionButton.LostFocus += OnActionLostFocus;
         }
     }
 
@@ -285,6 +286,18 @@ internal sealed partial class CatalogCard : UserControl
         }
     }
 
+    private void OnActionLostFocus(object? sender, RoutedEventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsEffectivelyVisible && !ProfileAction.ActionButton.IsEffectivelyVisible
+                && TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() is null)
+            {
+                Leave();
+            }
+        }, DispatcherPriority.Loaded);
+    }
+
     // Фокус ушёл на сторону: карточка перестаёт держать пульт внутри себя.
     private void OnCardLostFocus(object? sender, RoutedEventArgs e)
     {
@@ -361,6 +374,12 @@ internal sealed partial class CatalogCard : UserControl
             rows.Add(head);
         }
 
+        var action = ProfileAction.ActionButton;
+        if (action.IsEffectivelyVisible && action.IsEnabled)
+        {
+            rows.Add([action]);
+        }
+
         var extras = ExtraStops().Where(stop => stop is { IsVisible: true, IsEnabled: true }).ToList();
         rows.Add([.. extras, .. TagsPart.Presses(), MovePart, SettingsPart]);
         return rows;
@@ -372,6 +391,7 @@ internal sealed partial class CatalogCard : UserControl
         var stop = _entered || !UiPlatform.WalksFocus;
         ConnectPart.Focusable = stop;
         RefreshPart.Focusable = stop;
+        ProfileAction.ActionButton.Focusable = stop;
         MovePart.Focusable = stop;
         SettingsPart.Focusable = stop;
         TagsPart.Stops = stop;

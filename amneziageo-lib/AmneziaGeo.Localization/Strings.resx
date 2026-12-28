@@ -1528,6 +1528,9 @@
   <data name="QrScanner_CameraNotFound" xml:space="preserve">
     <value>Camera not found</value>
   </data>
+  <data name="QrScanner_StartFailed" xml:space="preserve">
+    <value>Could not start the QR scanner. Close the scanner and try again.</value>
+  </data>
   <data name="QrScanner_CameraPermissionDenied" xml:space="preserve">
     <value>Camera access denied</value>
   </data>

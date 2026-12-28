@@ -103,17 +103,19 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.1.4" />
-    <PackageReference Include="Avalonia.Android" Version="12.1.4" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.4" />
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Android" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.4" />
-    <PackageReference Include="Xamarin.AndroidX.Camera.Core" Version="1.6.2" />
-    <PackageReference Include="Xamarin.AndroidX.Camera.Camera2" Version="1.6.2" />
-    <PackageReference Include="Xamarin.AndroidX.Camera.Lifecycle" Version="1.6.2" />
+    <PackageReference Include="Xamarin.AndroidX.Camera.Core" Version="1.7.0" />
+    <PackageReference Include="Xamarin.AndroidX.Camera.Camera2" Version="1.7.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Camera.Lifecycle" Version="1.7.0" />
     <!-- Align core-ktx with androidx.core (CameraX pulls an older core-ktx that duplicates classes merged
          into core >= 1.15, breaking dex). -->
-    <PackageReference Include="Xamarin.AndroidX.Core.Core.Ktx" Version="1.19.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Core.Core.Ktx" Version="1.19.1" />
+    <PackageReference Include="Xamarin.AndroidX.Lifecycle.Process" Version="2.11.1" />
+    <PackageReference Include="Xamarin.AndroidX.Lifecycle.ViewModelSavedState" Version="2.11.1" />
   </ItemGroup>
 
   <ItemGroup>

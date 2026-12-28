@@ -13,9 +13,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
-    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.2" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 
   <ItemGroup>
@@ -24,6 +24,12 @@
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Deltas\AmneziaGeo.Deltas.csproj" />
     <ProjectReference Include="..\..\amneziageo-lib\AmneziaGeo.Ui\AmneziaGeo.Ui.csproj" />
     <ProjectReference Include="..\..\amneziageo-windows\AmneziaGeo.Windows.App\AmneziaGeo.Windows.App.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\GeoRoutingPlan.cs" Link="Android\GeoRoutingPlan.cs" />
+    <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\ProxyRelay.cs" Link="Android\ProxyRelay.cs" />
+    <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\StreamName.cs" Link="Android\StreamName.cs" />
   </ItemGroup>
 
 </Project>

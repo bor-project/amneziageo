@@ -1528,6 +1528,9 @@
   <data name="QrScanner_CameraNotFound" xml:space="preserve">
     <value>Камера не найдена</value>
   </data>
+  <data name="QrScanner_StartFailed" xml:space="preserve">
+    <value>Не удалось запустить сканер QR-кодов. Закройте сканер и попробуйте ещё раз.</value>
+  </data>
   <data name="QrScanner_CameraPermissionDenied" xml:space="preserve">
     <value>Доступ к камере запрещён</value>
   </data>

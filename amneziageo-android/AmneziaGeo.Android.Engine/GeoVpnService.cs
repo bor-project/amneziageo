@@ -1489,7 +1489,7 @@ public sealed partial class GeoVpnService : VpnService
             }
 
             var pinned = Pinned(servers, signal);
-            var relay = NeedsRelay(plan) ? new ProxyRelay(Carried(plan, resolved, pinned), Protect, Report, RelayCaller, ResolveOwner, Refuse) : null;
+            var relay = CreateRelay(plan, resolved, pinned);
             _proxyPort = relay?.Start() ?? 0;
             _relay = relay;
             // Live tun replacement from Android 13.
@@ -1734,10 +1734,7 @@ public sealed partial class GeoVpnService : VpnService
 
             // The port the user set up: it opens with the tunnel, because everything it carries leaves through it.
             var outbound = (IProxyOutbound?)relay ?? new DirectProxyOutbound();
-            var proxy = new LocalProxyServer(outbound, Report);
-            proxy.ListenerFailed += ProxyListenerFailed;
-            _proxy = proxy;
-            ApplyProxy();
+            StartProxy(outbound);
             if (late && cachedNames)
             {
                 var refreshToken = reports.Token;
@@ -2595,6 +2592,28 @@ public sealed partial class GeoVpnService : VpnService
         Report($"{Mode(plan)}: {routes.Count} route(s) into the tunnel, {block.Count} range(s) blocked, "
             + $"peer carries {(allowed.Count == 0 ? "what the config says" : allowed.Count + " range(s)")}");
         return new Materialized(routes, allowed, local, Verdicts(listed, decided, block), decided, block, carried, answers);
+    }
+
+    private ProxyRelay? CreateRelay(
+        GeoRoutingPlan plan,
+        string config,
+        IReadOnlyList<string> pinned)
+    {
+        if (!NeedsRelay(plan))
+        {
+            return null;
+        }
+
+        var carried = Carried(plan, config, pinned);
+        var self = global::Android.OS.Process.MyUid();
+        return new ProxyRelay(carried, Protect, Report, ReportRelayError, self, RelayCaller,
+            ResolveOwner, Refuse, System.Net.Dns.GetHostAddressesAsync);
+    }
+
+    private static void ReportRelayError(string operation, Exception error)
+    {
+        var message = $"{operation}: {error}";
+        global::Android.Util.Log.Warn("ProxyRelay", message);
     }
 
     // The addresses that ride the tunnel whatever the network around the device: the resolvers and the way back to the
@@ -4919,6 +4938,14 @@ public sealed partial class GeoVpnService : VpnService
     {
         global::Android.Util.Log.Info("GeoVpnService", "tunnel process exits, its memory goes back to the system");
         global::Android.OS.Process.KillProcess(global::Android.OS.Process.MyPid());
+    }
+
+    private void StartProxy(IProxyOutbound outbound)
+    {
+        var proxy = new LocalProxyServer(outbound, Report) { RetryTransientAcceptErrors = true };
+        proxy.ListenerFailed += ProxyListenerFailed;
+        _proxy = proxy;
+        ApplyProxy();
     }
 
     // Moves the listener to the settings the head last wrote and tells it whether the ports were taken.

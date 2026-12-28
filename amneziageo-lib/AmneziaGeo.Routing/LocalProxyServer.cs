@@ -51,6 +51,7 @@ public sealed class LocalProxyServer : IDisposable
     private readonly IDatagramOutbound? _datagrams;
     private readonly Action<string> _log;
     private readonly Func<Socket, CancellationToken, ValueTask<Socket>> _accept;
+    private readonly Func<int, CancellationToken, Task> _waitForRetry;
     private readonly ConcurrentDictionary<Socket, byte> _open = new();
     private readonly ConcurrentDictionary<Socket, ProxyPeer> _clients = new();
     private readonly HashSet<string> _missed = new(StringComparer.Ordinal);
@@ -81,13 +82,20 @@ public sealed class LocalProxyServer : IDisposable
         IProxyOutbound outbound,
         Action<string> log,
         Func<Socket, CancellationToken, ValueTask<Socket>> accept,
-        IDatagramOutbound? datagrams = null)
+        IDatagramOutbound? datagrams = null,
+        Func<int, CancellationToken, Task>? waitForRetry = null)
     {
         _datagrams = datagrams;
         _outbound = outbound;
         _log = log;
         _accept = accept;
+        _waitForRetry = waitForRetry ?? Task.Delay;
     }
+
+    /// <summary>
+    /// Keeps listening through extended network interruptions.
+    /// </summary>
+    public bool RetryTransientAcceptErrors { get; init; }
 
     /// <summary>
     /// Whether the listener is up.
@@ -404,6 +412,18 @@ public sealed class LocalProxyServer : IDisposable
         }
     }
 
+    private bool CanRetryAccept(int failures, SocketError error)
+    {
+        if (failures < AcceptRetries)
+        {
+            return true;
+        }
+
+        return RetryTransientAcceptErrors && error is SocketError.NetworkDown or SocketError.NetworkReset
+            or SocketError.NetworkUnreachable or SocketError.ConnectionAborted or SocketError.ConnectionReset
+            or SocketError.Interrupted or SocketError.TimedOut or SocketError.HostDown or SocketError.HostUnreachable;
+    }
+
     private async Task<Socket?> AcceptWithRetryAsync(Socket listener, int port, CancellationToken ct)
     {
         var failures = 0;
@@ -415,16 +435,17 @@ public sealed class LocalProxyServer : IDisposable
                 {
                     return await _accept(listener, ct).ConfigureAwait(false);
                 }
-                catch (SocketException ex) when (!ct.IsCancellationRequested && failures < AcceptRetries)
+                catch (SocketException ex) when (!ct.IsCancellationRequested && CanRetryAccept(failures, ex.SocketErrorCode))
                 {
                     if (failures == 0)
                     {
                         _log($"proxy: accepting connections on port {port} failed ({ex.SocketErrorCode}); retrying: {ex}");
                     }
 
-                    var delayMs = AcceptRetryMs << failures;
-                    failures++;
-                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    var retry = Math.Min(failures, AcceptRetries - 1);
+                    var delayMs = AcceptRetryMs << retry;
+                    failures = retry + 1;
+                    await _waitForRetry(delayMs, ct).ConfigureAwait(false);
                 }
             }
         }

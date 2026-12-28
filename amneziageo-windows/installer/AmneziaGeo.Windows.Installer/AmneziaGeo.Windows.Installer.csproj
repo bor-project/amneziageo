@@ -27,7 +27,7 @@
   <ItemGroup>
     <!-- The single SDK package for managed BAs since WiX v5 (replaces v4's WixToolset.Mba.Core +
          WixToolset.BalUtil); carries mbanative.dll as a runtime asset. -->
-    <PackageReference Include="WixToolset.BootstrapperApplicationApi" Version="7.0.0" />
+    <PackageReference Include="WixToolset.BootstrapperApplicationApi" Version="7.0.1" />
   </ItemGroup>
 
   <ItemGroup>

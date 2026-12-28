@@ -773,16 +773,122 @@ public sealed class LocalProxyServerTests : IDisposable
     }
 
     [Fact]
-    public async Task StoppingDuringAnAcceptRetry_CancelsTheRetry()
+    public async Task RepeatedNetworkErrors_KeepBothProxyPortsAndTheOpenSession()
+    {
+        var options = Options();
+        var interrupt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var outbound = new TestOutbound(_destination);
+        var delays = new List<int>();
+        var server = new LocalProxyServer(outbound, _ => { }, Accept, waitForRetry: WaitForRetry)
+        {
+            RetryTransientAcceptErrors = true
+        };
+        _servers.Add(server);
+        server.ListenerFailed += _ => resumed.TrySetResult(false);
+        var started = server.Apply(options);
+        Assert.True(started);
+
+        var first = await HttpTunnelAsync(options.HttpPort).ConfigureAwait(true);
+        interrupt.SetResult();
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        var recovered = await resumed.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        Assert.True(recovered, server.Error);
+        Assert.Equal([250, 500, 1000, 2000, 4000, 4000], delays);
+
+        var ping = "ping"u8.ToArray();
+        await first.SendAsync(ping, SocketFlags.None, ct).ConfigureAwait(true);
+        var echo = await ReadAsync(first, ping.Length).ConfigureAwait(true);
+        Assert.Equal(ping, echo);
+        await HttpTunnelAsync(options.HttpPort).ConfigureAwait(true);
+        var reply = await AskAsync(options.SocksPort, "example.test", 443).ConfigureAwait(true);
+        Assert.Equal(0, reply);
+        Assert.True(server.Running);
+        Assert.Empty(server.Error);
+
+        Task WaitForRetry(int delayMs, CancellationToken token)
+        {
+            delays.Add(delayMs);
+            return Task.CompletedTask;
+        }
+
+        async ValueTask<Socket> Accept(Socket listener, CancellationToken token)
+        {
+            if (listener.LocalEndPoint is IPEndPoint endpoint && endpoint.Port == options.HttpPort)
+            {
+                var attempt = Interlocked.Increment(ref attempts);
+                if (attempt is >= 2 and <= 7)
+                {
+                    await interrupt.Task.WaitAsync(token).ConfigureAwait(false);
+                    var error = (int)SocketError.NetworkDown;
+                    throw new SocketException(error);
+                }
+
+                if (attempt == 8)
+                {
+                    resumed.TrySetResult(true);
+                }
+            }
+
+            return await listener.AcceptAsync(token).ConfigureAwait(false);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, SocketError.NetworkDown)]
+    [InlineData(true, SocketError.AccessDenied)]
+    public async Task LimitedAcceptRetries_StopAfterSixFailures(bool retryTransientErrors, SocketError error)
+    {
+        var port = FreePort();
+        var options = new LocalProxyOptions { Enabled = true, SocksPort = port, HttpPort = port };
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var outbound = new TestOutbound(_destination);
+        var server = new LocalProxyServer(outbound, _ => { }, Accept, waitForRetry: (_, _) => Task.CompletedTask)
+        {
+            RetryTransientAcceptErrors = retryTransientErrors
+        };
+        _servers.Add(server);
+        server.ListenerFailed += _ => failed.TrySetResult();
+        var started = server.Apply(options);
+        Assert.True(started);
+
+        var timeout = TimeSpan.FromSeconds(5);
+        var ct = TestContext.Current.CancellationToken;
+        await failed.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
+        Assert.Equal(6, attempts);
+        Assert.False(server.Running);
+        var reason = error.ToString();
+        Assert.Contains(reason, server.Error, StringComparison.Ordinal);
+
+        ValueTask<Socket> Accept(Socket listener, CancellationToken token)
+        {
+            if (++attempts <= 6)
+            {
+                var code = (int)error;
+                throw new SocketException(code);
+            }
+
+            return listener.AcceptAsync(token);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppingDuringAnAcceptRetry_CancelsTheRetry(bool retryTransientErrors)
     {
         var port = FreePort();
         var options = new LocalProxyOptions { Enabled = true, AllowAnonymous = true, SocksPort = port, HttpPort = port };
         var failure = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = 0;
         var outbound = new TestOutbound(_destination);
-        var server = new LocalProxyServer(outbound, _ => { }, Accept);
+        var server = new LocalProxyServer(outbound, _ => { }, Accept) { RetryTransientAcceptErrors = retryTransientErrors };
         _servers.Add(server);
-        Assert.True(server.Apply(options));
+        var started = server.Apply(options);
+        Assert.True(started);
         var timeout = TimeSpan.FromSeconds(5);
         var ct = TestContext.Current.CancellationToken;
         var token = await failure.Task.WaitAsync(timeout, ct).ConfigureAwait(true);
@@ -792,7 +898,8 @@ public sealed class LocalProxyServerTests : IDisposable
         var delay = TimeSpan.FromMilliseconds(500);
         await Task.Delay(delay, ct).ConfigureAwait(true);
         Assert.True(token.IsCancellationRequested);
-        Assert.Equal(1, Volatile.Read(ref attempts));
+        var total = Volatile.Read(ref attempts);
+        Assert.Equal(1, total);
         Assert.False(server.Running);
         Assert.Empty(server.Error);
 
@@ -800,7 +907,8 @@ public sealed class LocalProxyServerTests : IDisposable
         {
             Interlocked.Increment(ref attempts);
             failure.TrySetResult(ct);
-            throw new SocketException((int)SocketError.ConnectionAborted);
+            var error = (int)SocketError.ConnectionAborted;
+            throw new SocketException(error);
         }
     }
 

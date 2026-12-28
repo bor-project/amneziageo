@@ -149,7 +149,7 @@ internal sealed class PersonalFeedClient
     internal Task<bool> WaitAsync(CancellationToken ct)
     {
         var tag = Cached?.Etag ?? throw new InvalidOperationException("configuration-update-invalid");
-        return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct);
+        return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct, index: true);
     }
 
     internal Task<byte[]> FileAsync(PersonalItem item, CancellationToken ct) =>
@@ -189,6 +189,10 @@ internal sealed class PersonalFeedClient
             {
                 _http.ReportPersonalFailure(ex);
                 failure = ex.Message;
+            }
+            catch (InvalidOperationException ex) when (index && ex.Message == "personal-http-404")
+            {
+                _http.ReportPersonalFailure(ex);
             }
             catch (InvalidOperationException ex) when (ex.Message is SubscriptionEntry.ConnectionInterrupted or "personal-http-503")
             {

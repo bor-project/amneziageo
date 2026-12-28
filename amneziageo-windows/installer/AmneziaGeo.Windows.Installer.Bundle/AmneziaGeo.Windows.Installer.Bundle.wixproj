@@ -1,7 +1,7 @@
 <!-- Burn bundle (WiX v7). Built by build-installer.ps1, which supplies the BA exe path, the MSI path
      and the 4-field bundle version, and writes BaPayloads.generated.wxs (auto-included alongside
      Bundle.wxs). Produces AmneziaGeoSetup.exe. -->
-<Project Sdk="WixToolset.Sdk/7.0.0">
+<Project Sdk="WixToolset.Sdk/7.0.1">
 
   <PropertyGroup>
     <AcceptEula>wix7</AcceptEula>
@@ -20,7 +20,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="7.0.0" />
+    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="7.0.1" />
   </ItemGroup>
 
   <Target Name="EnsureBundleInputs" BeforeTargets="Build"

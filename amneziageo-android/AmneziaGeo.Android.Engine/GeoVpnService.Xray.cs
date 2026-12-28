@@ -101,10 +101,7 @@ public sealed partial class GeoVpnService
         {
             ct.ThrowIfCancellationRequested();
             var outbound = new AndroidTunnelProxyOutbound(this, addressesForTun);
-            var proxy = new LocalProxyServer(outbound, Report);
-            proxy.ListenerFailed += ProxyListenerFailed;
-            _proxy = proxy;
-            ApplyProxy();
+            StartProxy(outbound);
 
             var reports = new CancellationTokenSource();
             _reports = reports;

@@ -262,6 +262,40 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task PersonalMirrorReplacesRemovedOriginAndConfirmsChangesAfterRestart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel { AdvertiseOrigin = true, OfferMirror = true };
+        using var http = SubscriptionHttp.For(panel);
+        var service = PersonalService(http);
+        var first = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(first.Ack.Ok, first.Ack.Message);
+
+        panel.OriginRemoved = true;
+        panel.AdvertiseOrigin = false;
+        panel.Xray.File = Alternate;
+        panel.Version++;
+        var result = await service.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(result.Ack.Ok, result.Ack.Message);
+        var current = _library.Text("North");
+        Assert.Equal(Alternate, current);
+        Assert.Equal(2, panel.Xray.Requests);
+        Assert.Equal(1, panel.Awg.Requests);
+
+        var reopened = await ReopenPersonalAsync(http, ct).ConfigureAwait(false);
+        panel.Awg.Present = false;
+        panel.Awg.Withdrawn = 1;
+        panel.Version++;
+        var updated = await reopened.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(updated.Ack.Ok, updated.Ack.Message);
+        var dropped = Assert.Single(updated.Dropped);
+        Assert.Equal("Office", dropped);
+        var reports = new[] { 1L, 2L, 3L };
+        Assert.Equal(reports, panel.Reports);
+        Assert.Equal(1, panel.Registrations);
+    }
+
+    [Fact]
     public async Task PersonalMirrorCannotRestoreAnOlderSignedSnapshotAfterRestart()
     {
         var ct = TestContext.Current.CancellationToken;

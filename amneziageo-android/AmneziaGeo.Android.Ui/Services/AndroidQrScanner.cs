@@ -61,8 +61,15 @@ internal sealed class AndroidQrScanner : IQrCameraScanner
             return;
         }
 
+        var executor = Executors.NewSingleThreadExecutor();
+        if (executor is null)
+        {
+            var message = Loc.Instance.Get("QrScanner_StartFailed");
+            throw new InvalidOperationException(message);
+        }
+
         _provider = provider;
-        _executor = Executors.NewSingleThreadExecutor();
+        _executor = executor;
 
         var builder = new ImageAnalysis.Builder();
         builder.SetBackpressureStrategy(ImageAnalysis.StrategyKeepOnlyLatest);
@@ -70,7 +77,7 @@ internal sealed class AndroidQrScanner : IQrCameraScanner
         var analysis = builder.Build()!;
         _analysis = analysis;
         var analyzer = new FrameAnalyzer(_onPreview, _onDecoded, () => _disposed);
-        analysis.SetAnalyzer(_executor, analyzer);
+        analysis.SetAnalyzer(executor, analyzer);
 
         var lifecycle = new ScannerLifecycleOwner();
         _lifecycle = lifecycle;

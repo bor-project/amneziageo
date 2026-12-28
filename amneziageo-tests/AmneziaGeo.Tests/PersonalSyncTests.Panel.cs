@@ -83,9 +83,11 @@ public sealed partial class SubscriptionRefreshTests
         public Guid Device { get; } = Guid.NewGuid();
         public long Version { get; set; } = 1;
         public string State { get; set; } = "allowed";
+        public bool AdvertiseOrigin { get; set; }
         public bool OfferMirror { get; set; }
         public bool OfferSecondMirror { get; set; }
         public bool Offline { get; set; }
+        public bool OriginRemoved { get; set; }
         public long? MirrorVersion { get; set; }
         public bool LoseReport { get; set; }
         public string? Hwid { get; private set; }
@@ -130,6 +132,10 @@ public sealed partial class SubscriptionRefreshTests
             else if (uri.Host == SecondAlias)
             {
                 SecondMirrorRequests++;
+            }
+            else if (OriginRemoved)
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
             }
             else if (Offline)
             {
@@ -260,6 +266,11 @@ public sealed partial class SubscriptionRefreshTests
             var secondary = $"https://{SecondAlias}{_root}?format=mixed";
             var mirrors = State != "allowed" || !OfferMirror ? Array.Empty<string>()
                 : OfferSecondMirror ? new[] { alias, secondary } : new[] { alias };
+            if (AdvertiseOrigin && State == "allowed")
+            {
+                mirrors = [Endpoint, .. mirrors];
+            }
+
             var profiles = items.ToArray();
             var withdrawals = revoked.ToArray();
             var manifest = new PersonalManifest(

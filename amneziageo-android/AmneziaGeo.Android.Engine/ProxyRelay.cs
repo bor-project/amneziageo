@@ -48,6 +48,8 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
     private readonly Channel<byte> _sweepWake = Channel.CreateBounded<byte>(1);
     private readonly Func<int, bool> _protect;
     private readonly Action<string> _log;
+    private readonly Action<string, Exception> _logError;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
     private readonly Func<IPEndPoint, IPEndPoint, int> _caller;
     private readonly int _self;
     private readonly Func<IPEndPoint, IPEndPoint, string?>? _owner;
@@ -70,7 +72,16 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
     /// <summary>
     /// ctor
     /// </summary>
-    public ProxyRelay(GeoRoutingPlan plan, Func<int, bool> protect, Action<string> log, Func<IPEndPoint, IPEndPoint, int> caller, Func<IPEndPoint, IPEndPoint, string?>? owner, Action<IPAddress>? refuse = null)
+    public ProxyRelay(
+        GeoRoutingPlan plan,
+        Func<int, bool> protect,
+        Action<string> log,
+        Action<string, Exception> logError,
+        int self,
+        Func<IPEndPoint, IPEndPoint, int> caller,
+        Func<IPEndPoint, IPEndPoint, string?>? owner,
+        Action<IPAddress>? refuse,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolve)
     {
         _names = new NameRules(plan.ProxyDomains, plan.DirectDomains, plan.BlockDomains);
         _proxyRanges = GeoIpRanges.Build(plan.ProxyRoutes);
@@ -87,7 +98,9 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
         _protect = protect;
         _log = log;
         _caller = caller;
-        _self = global::Android.OS.Process.MyUid();
+        _self = self;
+        _logError = logError;
+        _resolve = resolve;
         _owner = owner;
         _refuse = refuse;
     }
@@ -133,7 +146,7 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
         }
         catch (SocketException ex)
         {
-            global::Android.Util.Log.Error("ProxyRelay", "listener did not bind: " + ex);
+            _logError("listener did not bind", ex);
             return 0;
         }
     }
@@ -363,7 +376,7 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
             }
             catch (SocketException ex)
             {
-                global::Android.Util.Log.Warn("ProxyRelay", "accept failed: " + ex);
+                _logError("accept failed", ex);
             }
         }
     }
@@ -434,7 +447,7 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Warn("ProxyRelay", "relay failed: " + ex);
+            _logError("relay failed", ex);
         }
         finally
         {
@@ -486,83 +499,154 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
         }
     }
 
-    // Opens the destination: a direct one on a protected socket, everything else on one the tun captures. An
-    // undecided destination keeps that state in its entry and is opened the way the application asking for it says.
-    private async Task<Socket?> ConnectAsync(Entry entry, int port, string app, CancellationToken ct)
+    private async Task<Socket?> ConnectAsync(
+        Entry entry,
+        int port,
+        string app,
+        CancellationToken ct)
     {
-        var addresses = await ResolveAsync(entry, ct).ConfigureAwait(false);
+        var addresses = entry.Addresses;
+        var cached = addresses.Count > 0;
+        if (!cached)
+        {
+            addresses = await ResolveAsync(entry, addresses, ct).ConfigureAwait(false);
+        }
+
+        var attempted = Array.Empty<IPAddress>();
+        var first = await TryAddressesAsync(entry, port, app, addresses, attempted, ct).ConfigureAwait(false);
+        if (!cached || entry.Literal || !first.Exhausted || ct.IsCancellationRequested || _cts.IsCancellationRequested)
+        {
+            return first.Socket;
+        }
+
+        var updated = await ResolveAsync(entry, addresses, ct).ConfigureAwait(false);
+        var retry = await TryAddressesAsync(entry, port, app, updated, addresses, ct).ConfigureAwait(false);
+        if (retry.Socket is not null)
+        {
+            _log("relay: connected after refreshing DNS");
+        }
+
+        return retry.Socket;
+    }
+
+    private async Task<(Socket? Socket, bool Exhausted)> TryAddressesAsync(
+        Entry entry,
+        int port,
+        string app,
+        IReadOnlyList<IPAddress> addresses,
+        IReadOnlyList<IPAddress> attempted,
+        CancellationToken ct)
+    {
+        var preferred = Volatile.Read(ref entry.Preferred);
+        var exhausted = addresses.Count > 0;
         for (var step = 0; step < addresses.Count; step++)
         {
-            // The address that answered last is tried first: a name whose leading address is a black hole otherwise
-            // costs every connection to it the whole connect timeout before the working one is reached.
-            var index = (Volatile.Read(ref entry.Preferred) + step) % addresses.Count;
+            if (ct.IsCancellationRequested || _cts.IsCancellationRequested)
+            {
+                return (null, false);
+            }
+
+            var index = (preferred + step) % addresses.Count;
             var address = addresses[index];
-            var verdict = Classify(entry.Verdict, address);
+            if (attempted.Contains(address))
+            {
+                continue;
+            }
+
+            var verdict = Classify(entry.ByName, address);
             var way = Effective(verdict, app);
             if (way == RouteVerdict.Block)
             {
                 entry.Verdict = RouteVerdict.Block;
-                return null;
+                return (null, false);
             }
 
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             Hold(socket);
             if (way == RouteVerdict.Direct)
             {
-                _protect(socket.Handle.ToInt32());
+                var handle = socket.Handle.ToInt32();
+                _protect(handle);
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(ConnectTimeoutMs);
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(address, port), timeout.Token).ConfigureAwait(false);
-                entry.Verdict = verdict;
-                Volatile.Write(ref entry.Preferred, index);
-                return socket;
+                var endpoint = new IPEndPoint(address, port);
+                await socket.ConnectAsync(endpoint, timeout.Token).ConfigureAwait(false);
+                if (ReferenceEquals(addresses, entry.Addresses))
+                {
+                    entry.Verdict = verdict;
+                    Volatile.Write(ref entry.Preferred, index);
+                }
+
+                return (socket, false);
             }
-            catch (Exception)
+            catch (SocketException ex)
             {
-                Close(socket);
+                exhausted &= ex.SocketErrorCode is SocketError.ConnectionRefused or SocketError.TimedOut
+                    or SocketError.HostUnreachable or SocketError.HostDown or SocketError.NetworkUnreachable
+                    or SocketError.ConnectionReset or SocketError.ConnectionAborted;
             }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                exhausted &= !ct.IsCancellationRequested;
+            }
+            catch (Exception ex)
+            {
+                exhausted = false;
+                _logError("connect failed", ex);
+            }
+
+            Close(socket);
         }
 
-        return null;
+        return (null, exhausted);
     }
 
-    // Resolves the name once per idle window; the addresses ride along with the decision they earned.
-    private async Task<IReadOnlyList<IPAddress>> ResolveAsync(Entry entry, CancellationToken ct)
+    // Shares a DNS lookup across concurrent connections.
+    private async Task<IReadOnlyList<IPAddress>> ResolveAsync(
+        Entry entry,
+        IReadOnlyList<IPAddress> previous,
+        CancellationToken ct)
     {
-        var known = entry.Addresses;
-        if (known.Count > 0)
-        {
-            return known;
-        }
-
         try
         {
-            if (IPAddress.TryParse(entry.Host, out var literal))
+            await entry.Lookup.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                IReadOnlyList<IPAddress> single = [literal];
-                entry.Addresses = single;
-                return single;
-            }
-
-            var resolved = await Dns.GetHostAddressesAsync(entry.Host, ct).ConfigureAwait(false);
-            var v4 = new List<IPAddress>(resolved.Length);
-            foreach (var address in resolved)
-            {
-                if (address.AddressFamily == AddressFamily.InterNetwork)
+                var current = entry.Addresses;
+                if (!ReferenceEquals(current, previous))
                 {
-                    v4.Add(address);
+                    return current;
                 }
-            }
 
-            entry.Addresses = v4;
-            return v4;
+                var resolved = await _resolve(entry.Host, ct).ConfigureAwait(false);
+                var addresses = new List<IPAddress>(resolved.Length);
+                foreach (var address in resolved)
+                {
+                    if (address.AddressFamily == AddressFamily.InterNetwork && !addresses.Contains(address))
+                    {
+                        addresses.Add(address);
+                    }
+                }
+
+                entry.Addresses = addresses;
+                return addresses;
+            }
+            finally
+            {
+                entry.Lookup.Release();
+            }
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            return [];
+        }
+        catch (Exception ex)
+        {
+            _logError("name resolution failed", ex);
             return [];
         }
     }
@@ -620,7 +704,8 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
     private Entry Decide(string host)
     {
         var started = Environment.TickCount64;
-        var fresh = new Entry(host) { Verdict = ByName(host), LastTouch = started, Since = started, ReportedAt = started };
+        var byName = ByName(host);
+        var fresh = new Entry(host, byName) { LastTouch = started, Since = started, ReportedAt = started };
         _log($"relay: {host} -> {Word(fresh.Verdict)}");
         return fresh;
     }
@@ -648,7 +733,9 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
     // Keeps what a dropped destination carried in the total.
     private void Retire(Entry entry)
     {
-        Interlocked.Add(ref _retired, Volatile.Read(ref entry.Bytes));
+        var bytes = Volatile.Read(ref entry.Bytes);
+        Interlocked.Add(ref _retired, bytes);
+        entry.Lookup.Dispose();
     }
 
     private async Task SweepAsync(CancellationToken ct)
@@ -913,9 +1000,27 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
     /// <summary>
     /// What one destination decided and when it was last used.
     /// </summary>
-    private sealed class Entry(string host)
+    private sealed class Entry
     {
-        public string Host { get; } = host;
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public Entry(string host, RouteVerdict byName)
+        {
+            Host = host;
+            ByName = byName;
+            Verdict = byName;
+            if (IPAddress.TryParse(host, out var address))
+            {
+                Literal = true;
+                Addresses = [address];
+            }
+        }
+
+        public string Host { get; }
+        public RouteVerdict ByName { get; }
+        public bool Literal { get; }
+        public SemaphoreSlim Lookup { get; } = new(1, 1);
 
         public RouteVerdict Verdict;
         public long LastTouch;
@@ -926,7 +1031,7 @@ internal sealed class ProxyRelay : IProxyOutbound, IDisposable
         public int Live;
         public int Preferred;
         public string App = string.Empty;
-        public IReadOnlyList<IPAddress> Addresses = [];
+        public volatile IReadOnlyList<IPAddress> Addresses = [];
     }
 
     /// <inheritdoc/>

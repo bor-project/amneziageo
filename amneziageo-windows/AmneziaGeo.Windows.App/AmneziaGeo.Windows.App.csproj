@@ -27,15 +27,15 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Native.Quic.MsQuic.OpenSSL" Version="2.6.5" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.13" />
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.13" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="10.0.0" />
-    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2" />
     <!-- WMI (Win32_NetworkAdapterConfiguration.SetDNSServerSearchOrder) is the only reliable
          in-process way to set per-NIC DNS on this OS: SetInterfaceDnsSettings is a no-op here and
          a bare registry write isn't honored without the WMI/CIM notify. Needs built-in COM. -->
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
-    <PackageReference Include="System.Management" Version="10.0.13" />
+    <PackageReference Include="System.Management" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
@@ -135,7 +135,7 @@
   <Target Name="StageXrayCore" BeforeTargets="AssignTargetPaths"
           Condition="'$(DesignTimeBuild)' != 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
     <PropertyGroup>
-      <XrayRuntimeDirectory Condition="'$(XrayRuntimeDirectory)' == ''">$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)xray/$(TunnelArch)</XrayRuntimeDirectory>
+      <XrayRuntimeDirectory Condition="'$(XrayRuntimeDirectory)' == ''">$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'xray', '$(TunnelArch)'))</XrayRuntimeDirectory>
     </PropertyGroup>
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)/../tools/get-xray.ps1&quot; -Arch $(TunnelArch) -Destination &quot;$(XrayRuntimeDirectory)&quot;" />
     <ItemGroup>

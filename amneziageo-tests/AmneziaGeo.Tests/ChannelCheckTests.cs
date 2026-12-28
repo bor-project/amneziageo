@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 
+using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
@@ -20,21 +21,21 @@ public sealed class ChannelCheckTests
     [InlineData("type=xhttp&security=reality", 443)]
     [InlineData("type=grpc", 443)]
     [InlineData("type=kcp", 0)]
-    public void XrayLink_UsesTheEndpointAndItsTransport(string query, int port)
+    public async Task XrayLink_UsesTheEndpointAndItsTransport(string query, int port)
     {
         var text = $"vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@vpn.example:443/?{query}";
-        var profile = XrayClientProfile.Read(text);
-        Assert.NotNull(profile);
+        var store = NewProbeStore();
 
-        var carrier = CheckService.XrayCarrier(profile);
+        var carrier = await ServerProbe.EndpointAsync(store, "probe", text, null, CancellationToken.None).ConfigureAwait(false);
 
-        Assert.Equal(("vpn.example", port), carrier);
+        var expected = ("vpn.example", port);
+        Assert.Equal(expected, carrier);
     }
 
     [Fact]
-    public void XrayJson_ProbesTheConfiguredEndpoint()
+    public async Task XrayJson_ProbesTheConfiguredEndpoint()
     {
-        const string text = """
+        var text = """
             {
               "outbounds": [
                 {
@@ -45,12 +46,59 @@ public sealed class ChannelCheckTests
               ]
             }
             """;
-        var profile = XrayClientProfile.Read(text);
-        Assert.NotNull(profile);
+        var store = NewProbeStore();
 
-        var carrier = CheckService.XrayCarrier(profile);
+        var carrier = await ServerProbe.EndpointAsync(store, "probe", text, null, CancellationToken.None).ConfigureAwait(false);
 
-        Assert.Equal(("vpn.example", 8443), carrier);
+        var expected = ("vpn.example", 8443);
+        Assert.Equal(expected, carrier);
+    }
+
+    [Fact]
+    public async Task XrayIpv6_UsesTheLiteralWithoutBrackets()
+    {
+        var text = "vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@[2001:db8::1]:9443/?type=tcp";
+        var store = NewProbeStore();
+
+        var carrier = await ServerProbe.EndpointAsync(store, "probe", text, null, CancellationToken.None).ConfigureAwait(false);
+
+        var expected = ("2001:db8::1", 9443);
+        Assert.Equal(expected, carrier);
+    }
+
+    [Fact]
+    public async Task XrayRealityCard_MeasuresTheListeningTcpPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = (IPEndPoint)listener.LocalEndpoint;
+        var text = $"vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@127.0.0.1:{endpoint.Port}/?type=xhttp&security=reality";
+        var store = NewProbeStore();
+        var timeout = TimeSpan.FromSeconds(10);
+        using var budget = new CancellationTokenSource(timeout);
+        var carrier = await ServerProbe.EndpointAsync(store, "probe", text, null, budget.Token).ConfigureAwait(false);
+        var server = new SweepServer("probe", carrier.Host, carrier.Port);
+        var servers = new[] { server };
+
+        var accepted = listener.AcceptTcpClientAsync(budget.Token);
+        var response = await CardProbe.RunAsync(servers, false, null, budget.Token).ConfigureAwait(false);
+        using var connection = await accepted.ConfigureAwait(false);
+
+        var lines = response.Split('\n');
+        Assert.Equal(2, lines.Length);
+        var row = SweepRow.TryParse(lines[1]);
+        Assert.NotNull(row);
+        Assert.Equal("probe", row.Config);
+        Assert.Equal(LegState.Ok, row.State);
+        Assert.True(row.RttMs >= 0);
+        Assert.Equal(endpoint, connection.Client.LocalEndPoint);
+    }
+
+    private static SqliteStateStore NewProbeStore()
+    {
+        var name = $"probe-{Guid.NewGuid():N}.db";
+        var path = Path.Combine(TestStorage.Root, name);
+        return new SqliteStateStore(path);
     }
 
     [Fact]

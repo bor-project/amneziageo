@@ -2053,7 +2053,7 @@ internal sealed class LinuxAgent : IDisposable
             var config = _boundTarget ?? string.Empty;
             var text = await _store.GetConfigTextAsync(config, CancellationToken.None).ConfigureAwait(false) ?? string.Empty;
             var transport = await _store.GetConfigTransportAsync(config, CancellationToken.None).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(_store, config, Carrier(text, transport, await _offers.OfferAsync(config, text, CancellationToken.None).ConfigureAwait(false)), CancellationToken.None).ConfigureAwait(false);
+            var carrier = await ServerProbe.EndpointAsync(_store, config, text, transport, CancellationToken.None).ConfigureAwait(false);
             var device = await _tunnel.PhysicalDeviceAsync(CancellationToken.None).ConfigureAwait(false);
             var options = new LinkCauseOptions(
                 device is not null,
@@ -4001,7 +4001,7 @@ internal sealed class LinuxAgent : IDisposable
 
         var text = await _store.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
         var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-        var carrier = await ServerOffers.ProbeEndpointAsync(_store, config, Carrier(text, transport, await _offers.OfferAsync(config, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+        var carrier = await ServerProbe.EndpointAsync(_store, config, text, transport, ct).ConfigureAwait(false);
         var speed = await _offers.SpeedAsync(config, text, ct).ConfigureAwait(false);
         var peer = _tunnel.Running ? await _tunnel.PeerCountersAsync(ct).ConfigureAwait(false) : null;
         var options = new ChannelProbeOptions(
@@ -4050,7 +4050,7 @@ internal sealed class LinuxAgent : IDisposable
         {
             var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
             var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(_store, name, Carrier(text, transport, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+            var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -4075,7 +4075,7 @@ internal sealed class LinuxAgent : IDisposable
         {
             var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
             var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(_store, name, Carrier(text, transport, await _offers.OfferAsync(name, text, ct).ConfigureAwait(false)), ct).ConfigureAwait(false);
+            var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -4249,13 +4249,6 @@ internal sealed class LinuxAgent : IDisposable
 
         _log.Info("check", closing);
     }
-
-    // The host the tunnel dials and the port to knock on: a websocket carrier stands at its front, and the
-    // endpoint in the config is only what the server hands the tunnel to behind it.
-    private static (string Host, int Port) Carrier(string text, ConfigTransport? transport, ServerOffer offer) =>
-        transport?.UseWebSocket == true && WsEndpoint.Of(text, offer, transport) is { } front
-            ? (front.Host, front.Port)
-            : (ConfigServices.Host(text), 0);
 
     // Every stored configuration with its text, for their servers to be asked what they offer.
     private async Task<IReadOnlyList<(string Config, string? Text)>> OfferTargetsAsync(CancellationToken ct)

@@ -596,6 +596,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _gateway.Clear();
         _others.Clear();
         _otherServers.Clear();
+        _peerTransports.Clear();
         _offTunnel.Clear();
         _signalFilters.Clear();
         _inboundLuid = 0;

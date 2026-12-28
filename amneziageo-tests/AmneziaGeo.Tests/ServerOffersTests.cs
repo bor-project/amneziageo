@@ -46,6 +46,36 @@ public sealed class ServerOffersTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task XrayProbeIgnoresAStoredWebSocketProxy()
+    {
+        var text = "vless://cda26884-b9cd-4ce2-9188-34ebb59560ab@node.example:443/?type=xhttp&security=reality";
+        var transport = new ConfigTransport("one", true, WebSocketHost: "old-proxy.example", WebSocketPort: 8443);
+        var ct = CancellationToken.None;
+        await _store.SetConfigTransportAsync(transport, ct).ConfigureAwait(false);
+        var saved = await _store.GetConfigTransportAsync("one", ct).ConfigureAwait(false);
+        var proxyEnabled = await ServerOffers.UsesProxyAsync(_store, "one", ct).ConfigureAwait(false);
+        Assert.True(proxyEnabled);
+
+        var endpoint = await ServerProbe.EndpointAsync(_store, "one", text, saved, ct).ConfigureAwait(false);
+
+        var expected = ("node.example", 443);
+        Assert.Equal(expected, endpoint);
+    }
+
+    [Fact]
+    public async Task DirectAmneziaWgProbeUsesEchoInsteadOfTheTunnelPort()
+    {
+        var transport = new ConfigTransport("one", false);
+        var ct = CancellationToken.None;
+        await _store.SetConfigTransportAsync(transport, ct).ConfigureAwait(false);
+
+        var endpoint = await ServerProbe.EndpointAsync(_store, "one", Text, transport, ct).ConfigureAwait(false);
+
+        var expected = ("vpn.example", 0);
+        Assert.Equal(expected, endpoint);
+    }
+
+    [Fact]
     public async Task OnlySuccessfulHelloNotifiesTheOwningTunnel()
     {
         var events = new List<string>();

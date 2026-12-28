@@ -603,6 +603,7 @@ internal sealed partial class TunnelRunner(
 
         // Probe for the underlay hop. Read from the endpoint because it keeps an explicit off-tunnel route, so the
         // lookup still answers with the physical gateway after the tunnel's default halves are installed.
+        var peerTransports = "null";
         var xrayEndpointRoutes = new List<string>();
         if (_xray is { } engine)
         {
@@ -632,6 +633,11 @@ internal sealed partial class TunnelRunner(
             }
 
             await engine.PrepareAsync(servers, allowedIps, tunnelResolver, routes, logger, ct).ConfigureAwait(false);
+            peerTransports = PeerTransports.DescribeXray(servers);
+        }
+        else if (directAddress is not null && directEndpoint is { } direct)
+        {
+            peerTransports = PeerTransports.DescribeAmnezia(directAddress, direct.Port);
         }
 
         var underlayProbe = wsServerIp ?? directAddress;
@@ -947,6 +953,11 @@ internal sealed partial class TunnelRunner(
             {
                 var requireGuard = op == RuntimeSnapshotPipe.OpGuardedVpnPeer;
                 return ReportVpnPeerAsync(requireGuard, ct);
+            }
+
+            if (op == RuntimeSnapshotPipe.OpPeerTransports)
+            {
+                return Task.FromResult(peerTransports);
             }
 
             if (op == RuntimeSnapshotPipe.OpXrayState)
@@ -2311,6 +2322,7 @@ internal sealed partial class TunnelRunner(
 
     // What this tunnel is on the hook for, and the names the ones standing alongside carry.
     private TunnelDuties _duties = TunnelDuties.Sole;
+    private readonly SemaphoreSlim _peerUpdates = new(1, 1);
     // Столько раз спрашиваем движок, прежде чем оставить приложения с тем, что объявили правила.
     private const int CarryEverythingTries = 15;
     private const int CarryEverythingWaitMs = 2000;
@@ -2429,9 +2441,11 @@ internal sealed partial class TunnelRunner(
             return true;
         }
 
+        await _peerUpdates.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var alongside = new List<uint>();
+            var active = new List<string>();
             var key = TunnelPaths.AdapterPeersKey(name);
             var adapters = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
             var peers = TunnelPaths.Peers(adapters);
@@ -2440,10 +2454,13 @@ internal sealed partial class TunnelRunner(
                 if (!string.Equals(peer, name, StringComparison.Ordinal) && routes.FindTunnelIndex(peer) is { } sibling)
                 {
                     alongside.Add(sibling);
+                    active.Add(peer);
                 }
             }
 
             var (added, removed) = firewall.PermitAlongside(alongside);
+            var endpoints = await PeerTransports.ReadAsync(active, ReadTransportsAsync, ct).ConfigureAwait(false);
+            firewall.PermitPeerTransports(endpoints);
             if (added > 0 || removed > 0)
             {
                 logger.LogInformation("{Name}: the set changed, so {Added} tunnel(s) of it are now let through its leak protection and {Removed} no longer are", name, added, removed);
@@ -2451,11 +2468,22 @@ internal sealed partial class TunnelRunner(
 
             return true;
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Name}: the leak protection could not be squared with the tunnels standing alongside, so what a rule sends to one of them stays blocked until the next connect", name);
             return false;
         }
+        finally
+        {
+            _peerUpdates.Release();
+        }
+
+        Task<PeerTransports?> ReadTransportsAsync(string peer, CancellationToken token) =>
+            RuntimeSnapshotPipe.ReadPeerTransportsAsync(peer, logger, token);
     }
 
     private async Task<bool> AdoptLentAsync(string name, CancellationToken ct)
@@ -2813,6 +2841,10 @@ internal sealed partial class TunnelRunner(
                 routing?.Reinstall();
                 KeepOffTunnel(name);
                 otherVpns?.Square();
+                if (killSwitch && peers.Count > 0)
+                {
+                    await AdoptPeersAsync(name, ct).ConfigureAwait(false);
+                }
 
                 // A destination dropped before its verdict exists is announced by the drop itself; nothing else
                 // sees it, because the send that would raise a connect or datagram event never happens.

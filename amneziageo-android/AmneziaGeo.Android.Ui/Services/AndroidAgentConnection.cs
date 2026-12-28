@@ -5116,7 +5116,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var text = _configs.GetValueOrDefault(config, string.Empty);
         var running = VpnBridge.IsRunning(Application.Context);
         var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-        var carrier = await ServerOffers.ProbeEndpointAsync(_store, config, Carrier(text, transport, _offered.GetValueOrDefault(config)), ct).ConfigureAwait(false);
+        var cachedOffer = _offered.GetValueOrDefault(config);
+        var carrier = await ServerProbe.EndpointAsync(_store, config, text, transport, ct, cachedOffer).ConfigureAwait(false);
         var speed = await _offers.SpeedAsync(config, text, ct).ConfigureAwait(false);
         var options = new ChannelProbeOptions(
             config,
@@ -5206,7 +5207,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             var text = _configs.GetValueOrDefault(name, string.Empty);
             var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(_store, name, Carrier(text, transport, _offered.GetValueOrDefault(name)), ct).ConfigureAwait(false);
+            var cachedOffer = _offered.GetValueOrDefault(name);
+            var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct, cachedOffer).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -5240,7 +5242,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             var text = _configs.GetValueOrDefault(name, string.Empty);
             var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
-            var carrier = await ServerOffers.ProbeEndpointAsync(_store, name, Carrier(text, transport, _offered.GetValueOrDefault(name)), ct).ConfigureAwait(false);
+            var cachedOffer = _offered.GetValueOrDefault(name);
+            var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct, cachedOffer).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
@@ -5395,13 +5398,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         _log.Info("check", closing);
     }
-
-    // The host the tunnel dials and the port to knock on: a websocket carrier stands at its front, and the
-    // endpoint in the config is only what the server hands the tunnel to behind it.
-    private static (string Host, int Port) Carrier(string text, ConfigTransport? transport, ServerOffer? offer) =>
-        transport?.UseWebSocket == true && WsEndpoint.Of(text, offer, transport) is { } front
-            ? (front.Host, front.Port)
-            : (ConfigServices.Host(text), 0);
 
     // One address for a host, as the tunnel resolves it.
     private static async Task<string?> ResolveAsync(string host, CancellationToken ct)

@@ -20,6 +20,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpProtection = "protection";
     public const string OpDnsListener = "dns-listener";
     public const string OpLogSettings = "log-settings";
+    internal const string OpPeerTransports = "peer-transports";
     public const string OpVpnPeer = "vpn-peer";
     public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
@@ -160,7 +161,7 @@ internal static class RuntimeSnapshotPipe
     }
 
     private static bool IsServiceOperation(string operation) =>
-        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer;
+        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer or OpPeerTransports;
 
     private static async Task AnswerAsync(
         NamedPipeServerStream server,
@@ -261,6 +262,22 @@ internal static class RuntimeSnapshotPipe
         ILogger logger,
         CancellationToken ct) =>
         ReadAsync<ProtectionSignal>(tunnel, OpProtection, logger, ct);
+
+    internal static Task<PeerTransports?> ReadPeerTransportsAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        var name = TunnelPaths.ServiceName(tunnel);
+        using var watch = new ServiceStatusWatch(name);
+        var service = watch.Read();
+        if (service?.RunningPid is not > 0)
+        {
+            return Task.FromResult<PeerTransports?>(null);
+        }
+
+        return ReadAsync<PeerTransports>(tunnel, OpPeerTransports, logger, ct, service.Value.RunningPid);
+    }
 
     internal static Task<string?> RefreshPeerAdaptersAsync(string tunnel, ILogger logger, CancellationToken ct) =>
         ReadAsync<string>(tunnel, OpPeers, logger, ct, parse: static reply => reply);

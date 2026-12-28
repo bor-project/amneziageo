@@ -7,7 +7,7 @@ public sealed partial class SubscriptionRefresher
 {
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IStateStore, SemaphoreSlim> Gates = new();
 
-    private async Task<SubscriptionResult> LockedAsync(Func<Task<SubscriptionResult>> action, CancellationToken ct)
+    private async Task<T> LockedAsync<T>(Func<Task<T>> action, CancellationToken ct)
     {
         var gate = Gates.GetValue(store, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct).ConfigureAwait(false);

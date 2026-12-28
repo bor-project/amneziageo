@@ -3492,6 +3492,39 @@
   <data name="Routing_FilterInvalid" xml:space="preserve">
     <value>Проверьте порт назначения и выберите приложение или IP-адрес. Чтобы применить фильтр ко всему трафику, оставьте адрес пустым.</value>
   </data>
+  <data name="Personal_Details" xml:space="preserve">
+    <value>Подробнее</value>
+  </data>
+  <data name="Personal_DetailsTitle" xml:space="preserve">
+    <value>Подписка</value>
+  </data>
+  <data name="Personal_UsageTitle" xml:space="preserve">
+    <value>Трафик за всё время</value>
+  </data>
+  <data name="Personal_UsageAt" xml:space="preserve">
+    <value>Данные на {0}</value>
+  </data>
+  <data name="Personal_UsagePartial" xml:space="preserve">
+    <value>Неполные данные</value>
+  </data>
+  <data name="Personal_UsageStale" xml:space="preserve">
+    <value>Последние доступные данные</value>
+  </data>
+  <data name="Personal_UsageStalePartial" xml:space="preserve">
+    <value>Последние доступные данные неполные</value>
+  </data>
+  <data name="Personal_UsageTotal" xml:space="preserve">
+    <value>Вся подписка</value>
+  </data>
+  <data name="Personal_UsageCurrent" xml:space="preserve">
+    <value>Это устройство</value>
+  </data>
+  <data name="Personal_UsageUnits" xml:space="preserve">
+    <value>Б|КБ|МБ|ГБ|ТБ|ПБ|ЭБ</value>
+  </data>
+  <data name="Personal_UsageDirections" xml:space="preserve">
+    <value>↓ {0}    ↑ {1}</value>
+  </data>
   <data name="Personal_History" xml:space="preserve">
     <value>История</value>
   </data>

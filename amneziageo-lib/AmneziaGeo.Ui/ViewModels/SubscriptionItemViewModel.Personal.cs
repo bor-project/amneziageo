@@ -131,6 +131,7 @@ internal sealed partial class SubscriptionItemViewModel
             }
         }
 
+        RefreshUsage();
         OnPropertyChanged(nameof(Personal));
         OnPropertyChanged(nameof(IsPersonal));
         OnPropertyChanged(nameof(Versions));

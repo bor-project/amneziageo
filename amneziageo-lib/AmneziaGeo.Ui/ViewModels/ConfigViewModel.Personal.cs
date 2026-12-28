@@ -39,6 +39,11 @@ internal partial class ConfigViewModel
         if (IsSectionCatalogue && source is { IsPersonal: true } && Subscriptions.Contains(source))
         {
             History = source;
+            if (source.Personal?.State == "allowed")
+            {
+                var arguments = new[] { IpcContract.SubscriptionUsage, source.Name, source.Offered };
+                _ = ReadSubscriptionsAsync(arguments);
+            }
         }
     }
 

@@ -324,12 +324,16 @@ internal partial class ConfigViewModel : ViewModelBase
     public bool ShowOpenXray => ConfigTransport is XrayTransportViewModel;
     public bool CanEditConfigText => ConfigTransport?.CanEditSource == true;
     public string XrayDetailsCaption => Loc.Instance.Get(ShowXrayDetails ? "Main_HideButton" : "Config_XrayDetails");
-    public string SectionTitle => ShowHistory ? Loc.Instance.Get("Personal_HistoryTitle") : Loc.Instance.Get(ManageSection switch
-    {
-        ConfigSection.Source when IsSectionSource => "Main_ConfigTextLabel",
-        ConfigSection.Tun when IsSectionTun => "Config_XrayTun",
-        _ => "Main_ConfigSection",
-    });
+    public string SectionTitle => Loc.Instance.Get(SectionTitleKey);
+
+    private string SectionTitleKey => ShowHistory
+        ? (History?.HasUsage == true ? "Personal_DetailsTitle" : "Personal_HistoryTitle")
+        : ManageSection switch
+        {
+            ConfigSection.Source when IsSectionSource => "Main_ConfigTextLabel",
+            ConfigSection.Tun when IsSectionTun => "Config_XrayTun",
+            _ => "Main_ConfigSection",
+        };
 
     /// <summary>
     /// Стоит ли на экране каталог карточек: нажатие по карточке открывает настройки конфигурации, «назад»
@@ -1133,7 +1137,9 @@ internal partial class ConfigViewModel : ViewModelBase
     /// <summary>
     /// Перечитывает список подписок у агента и сводит с ним строки каталога.
     /// </summary>
-    public async Task LoadSubscriptionsAsync()
+    public Task LoadSubscriptionsAsync() => ReadSubscriptionsAsync([]);
+
+    private async Task ReadSubscriptionsAsync(IReadOnlyList<string> arguments)
     {
         if (!_subscriptionReadsEnabled)
         {
@@ -1143,7 +1149,7 @@ internal partial class ConfigViewModel : ViewModelBase
         var version = ++_subscriptionsReadVersion;
         _subscriptionsReadAt = Clock.GetTimestamp();
         ScheduleStaleRead();
-        var command = new IpcCommand(IpcContract.OpListSubscriptions, []);
+        var command = new IpcCommand(IpcContract.OpListSubscriptions, arguments);
         var ack = await Ask(command);
         if (version != _subscriptionsReadVersion || ack is not { Ok: true })
         {
@@ -1182,7 +1188,12 @@ internal partial class ConfigViewModel : ViewModelBase
             existing.Offered = entry.Offered;
             existing.Fault = entry.Fault;
             existing.FaultDetail = entry.FaultDetail;
+            var hadUsage = existing.HasUsage;
             existing.ApplyPersonal(entry, RunProfileAsync);
+            if (History == existing && existing.HasUsage != hadUsage)
+            {
+                OnPropertyChanged(nameof(SectionTitle));
+            }
         }
 
         _subscriptionNames = [.. entries.Select(entry => entry.Name)];

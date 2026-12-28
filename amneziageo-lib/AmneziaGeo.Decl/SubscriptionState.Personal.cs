@@ -16,6 +16,8 @@ public sealed record PersonalSubscriptionState(
     public string? FirstName { get; init; }
     public string ItemErrors { get; init; } = "{}";
     public bool Retry { get; init; }
+    public string UsageEnvelope { get; init; } = string.Empty;
+    public bool UsageStale { get; init; }
     public string Withdrawals { get; init; } = "{}";
 
     public override string ToString() => State;

@@ -22,6 +22,32 @@ internal static class PersonalStatus
         return new PersonalSnapshot(prior, data.Envelope, held.Offered);
     }
 
+    internal static PersonalUsage? RestoreUsage(PersonalSubscriptionState state, PersonalManifest manifest)
+    {
+        if (state.UsageEnvelope is not { Length: > 0 and <= PersonalUsage.Limit } || manifest.State != "allowed")
+        {
+            return null;
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(state.UsageEnvelope);
+        return PersonalUsage.Read(manifest, bytes);
+    }
+
+    private static PersonalUsageEntry? Usage(
+        Subscription source,
+        PersonalSubscriptionState state,
+        PersonalManifest manifest)
+    {
+        if (RestoreUsage(state, manifest) is not { } usage)
+        {
+            return null;
+        }
+
+        var profiles = usage.Profiles.ToDictionary(row => row.Id, row => new PersonalTraffic(row.Download, row.Upload));
+        var stale = state.UsageStale || source.LastError == SubscriptionEntry.ConnectionInterrupted;
+        return new PersonalUsageEntry(usage.AsOfUtc, usage.Complete, stale, usage.Total, usage.Current, profiles);
+    }
+
     internal static PersonalSubscriptionEntry? Read(Subscription source, IReadOnlyList<SubscriptionMember> members)
     {
         if (source.Personal is not { } state)
@@ -34,12 +60,14 @@ internal static class PersonalStatus
         var applied = state.AppliedAt?.ToUnixTimeSeconds() ?? 0;
         var profiles = Profiles(source.Name, state, snapshot.Manifest, members);
         var history = PersonalHistory.Read(state);
+        var usage = Usage(source, state, snapshot.Manifest);
         var success = PersonalHistory.LastSuccess(source);
         return new PersonalSubscriptionEntry(
             state.State, state.Version, state.AppliedVersion, state.ReportedVersion, applied, profiles)
         {
             LastSuccessAt = success?.ToUnixTimeSeconds() ?? 0,
             History = history,
+            Usage = usage,
         };
     }
 

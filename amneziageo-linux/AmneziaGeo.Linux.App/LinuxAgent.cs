@@ -1360,7 +1360,7 @@ internal sealed class LinuxAgent : IDisposable
                 return await AskNewServersAsync(await AddSubscriptionAsync(args, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
 
             case IpcContract.OpListSubscriptions:
-                return await Subscriptions().ListAsync(ct).ConfigureAwait(false);
+                return await Subscriptions().ListAsync(args, ct).ConfigureAwait(false);
 
             case IpcContract.OpResetHelloCache:
                 return await ResetHelloCacheAsync(args, ct).ConfigureAwait(false);

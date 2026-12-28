@@ -87,6 +87,12 @@ public sealed partial class SubscriptionRefreshTests
         public bool OfferMirror { get; set; }
         public bool OfferSecondMirror { get; set; }
         public bool Offline { get; set; }
+        public Func<PersonalUsage, PersonalUsage>? Usage { get; set; }
+        public Func<byte[], byte[]>? ChangeUsageSignature { get; set; }
+        public HttpStatusCode? UsageFailure { get; set; }
+        public TaskCompletionSource? PauseUsage { get; set; }
+        public TaskCompletionSource? ReadingUsage { get; set; }
+        public int UsageRequests { get; private set; }
         public bool OriginRemoved { get; set; }
         public long? MirrorVersion { get; set; }
         public bool LoseReport { get; set; }
@@ -113,7 +119,22 @@ public sealed partial class SubscriptionRefreshTests
         {
             ct.ThrowIfCancellationRequested();
             var response = Handle(request);
+            if (request.RequestUri!.AbsolutePath == _root + "/usage" && PauseUsage is { } paused)
+            {
+                ReadingUsage?.TrySetResult();
+                return ResumeAsync(response, paused.Task, ct);
+            }
+
             return Task.FromResult(response);
+        }
+
+        private static async Task<HttpResponseMessage> ResumeAsync(
+            HttpResponseMessage response,
+            Task paused,
+            CancellationToken ct)
+        {
+            await paused.WaitAsync(ct).ConfigureAwait(false);
+            return response;
         }
 
         private HttpResponseMessage Handle(HttpRequestMessage request)
@@ -143,6 +164,15 @@ public sealed partial class SubscriptionRefreshTests
             }
 
             var version = mirror ? MirrorVersion ?? Version : Version;
+            if (uri.AbsolutePath == _root + "/usage")
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.False(request.Headers.Contains("X-AmneziaGeo-Device-Name"));
+                Assert.Empty(request.Headers.IfNoneMatch);
+                UsageRequests++;
+                return UsageResponse(version);
+            }
+
             var snapshot = Snapshot(version);
             var quoted = $"\"{snapshot.Etag}\"";
             if (request.Method == HttpMethod.Post)
@@ -275,17 +305,51 @@ public sealed partial class SubscriptionRefreshTests
             var withdrawals = revoked.ToArray();
             var manifest = new PersonalManifest(
                 _issuer, _key, _subscription, Device, version, State, title, mirrors, profiles, withdrawals);
-            var body = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
+            var envelope = Sign(manifest);
+            var digest = SubscriptionCodec.Digest(envelope);
+            var snapshot = (envelope, digest[..32]);
+            _snapshots.Add(version, snapshot);
+            return snapshot;
+        }
+
+        private HttpResponseMessage UsageResponse(long version)
+        {
+            if (UsageFailure is { } failure)
+            {
+                return new HttpResponseMessage(failure);
+            }
+
+            if (Usage is null)
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            var at = DateTimeOffset.FromUnixTimeSeconds(1760000000);
+            const long two = 2 * GiB;
+            const long four = 4 * GiB;
+            const long five = 5 * GiB;
+            var total = new PersonalTraffic(five, GiB);
+            var current = new PersonalTraffic(four, GiB);
+            var office = new PersonalProfileUsage(Awg.Id, two, GiB);
+            var north = new PersonalProfileUsage(Xray.Id, two, 0);
+            var profiles = new[] { office, north };
+            var sample = new PersonalUsage(
+                "personal-usage-v1", _issuer, _subscription, Device, version, at, true, total, current, profiles);
+            var report = Usage(sample);
+            var signed = Sign(report);
+            var result = ChangeUsageSignature?.Invoke(signed) ?? signed;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(result) };
+        }
+
+        private byte[] Sign<T>(T document)
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(document, JsonSerializerOptions.Web);
             var format = DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
             var proof = _signer.SignData(body, HashAlgorithmName.SHA256, format);
             var payload = Base64Url.EncodeToString(body);
             var signature = Base64Url.EncodeToString(proof);
             var message = new { senderId = _issuer, payload, signature };
-            var envelope = JsonSerializer.SerializeToUtf8Bytes(message);
-            var digest = SubscriptionCodec.Digest(envelope);
-            var snapshot = (envelope, digest[..32]);
-            _snapshots.Add(version, snapshot);
-            return snapshot;
+            return JsonSerializer.SerializeToUtf8Bytes(message);
         }
     }
 }

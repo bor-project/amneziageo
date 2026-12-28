@@ -98,6 +98,15 @@ internal sealed class PersonalTransport
         return result.Envelope ?? throw InvalidResponse();
     }
 
+    internal async Task<byte[]> UsageAsync(Uri endpoint, CancellationToken ct)
+    {
+        CheckEndpoint(endpoint);
+        var address = endpoint.GetLeftPart(UriPartial.Path) + "/usage?format=mixed";
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        var response = await SendAsync(request, string.Empty, null, ct, usage: true).ConfigureAwait(false);
+        return response.Envelope ?? throw InvalidResponse();
+    }
+
     internal async Task ConfirmAsync(
         Uri endpoint,
         string etag,
@@ -169,7 +178,8 @@ internal sealed class PersonalTransport
         HttpRequestMessage request,
         string known,
         string? revision,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool usage = false)
     {
         var hwid = await XrayOrigin.HwidAsync(_store, ct).ConfigureAwait(false);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _invitation.Token);
@@ -185,13 +195,18 @@ internal sealed class PersonalTransport
                 return new PersonalIndexResponse(null, string.Empty);
             }
 
+            if (usage && response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized or HttpStatusCode.Gone)
+            {
+                throw new InvalidOperationException("personal-usage-denied");
+            }
+
             if (request.Method == HttpMethod.Post || response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.NotModified))
             {
                 throw StatusError(response.StatusCode);
             }
 
             var size = revision is null ? 32 : 64;
-            var tag = ReadTag(response, size);
+            var tag = usage ? string.Empty : ReadTag(response, size);
             if (response.StatusCode == HttpStatusCode.NotModified)
             {
                 return tag == known ? new PersonalIndexResponse(null, tag) : throw InvalidResponse();
@@ -202,16 +217,17 @@ internal sealed class PersonalTransport
                 return new PersonalIndexResponse(null, tag);
             }
 
+            var limit = usage ? PersonalUsage.Limit : PersonalCodec.MaxFeedBytes;
             if (response.Content.Headers.ContentRange is not null
-                || response.Content.Headers.ContentLength > PersonalCodec.MaxFeedBytes
+                || response.Content.Headers.ContentLength > limit
                 || revision is not null && revision != tag)
             {
                 throw InvalidResponse();
             }
 
-            await response.Content.LoadIntoBufferAsync(PersonalCodec.MaxFeedBytes, ct).ConfigureAwait(false);
+            await response.Content.LoadIntoBufferAsync(limit, ct).ConfigureAwait(false);
             var body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-            if (body.Length is 0 or > PersonalCodec.MaxFeedBytes
+            if (body.Length == 0 || body.Length > limit
                 || revision is not null && SubscriptionCodec.Digest(body) != revision)
             {
                 throw InvalidResponse();

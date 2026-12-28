@@ -15,6 +15,14 @@ internal sealed record PersonalSnapshot(PersonalManifest Manifest, string Envelo
 /// </summary>
 internal sealed class PersonalFeedClient
 {
+    private enum RequestKind
+    {
+        Profile,
+        Index,
+        Usage,
+    }
+
+    private static readonly TimeSpan UsageBudget = TimeSpan.FromSeconds(4);
     private readonly GeoHttp _http;
     private readonly IStateStore _store;
     private readonly PersonalInvitation _invitation;
@@ -119,7 +127,7 @@ internal sealed class PersonalFeedClient
         return addresses.ToArray();
     }
 
-    internal Task<PersonalSnapshot> ReadAsync(CancellationToken ct) => AttemptAsync(ReadIndexAsync, ct, index: true);
+    internal Task<PersonalSnapshot> ReadAsync(CancellationToken ct) => AttemptAsync(ReadIndexAsync, ct, RequestKind.Index);
 
     private async Task<PersonalSnapshot> ReadIndexAsync(Uri endpoint, CancellationToken ct)
     {
@@ -146,10 +154,59 @@ internal sealed class PersonalFeedClient
         return snapshot;
     }
 
+    internal async Task<PersonalSubscriptionState> UsageAsync(
+        PersonalManifest manifest,
+        PersonalSubscriptionState state,
+        CancellationToken ct)
+    {
+        if (manifest.State != "allowed")
+        {
+            return state with { UsageEnvelope = string.Empty, UsageStale = false };
+        }
+
+        var prior = PersonalStatus.RestoreUsage(state, manifest);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(UsageBudget);
+        try
+        {
+            return await AttemptAsync(ReadAsync, limit.Token, RequestKind.Usage).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "personal-usage-denied")
+        {
+            _http.ReportPersonalFailure(ex);
+            return state with { UsageEnvelope = string.Empty, UsageStale = false };
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException)
+        {
+            _http.ReportPersonalFailure(ex);
+            ct.ThrowIfCancellationRequested();
+            return state with { UsageStale = prior is not null };
+        }
+
+        async Task<PersonalSubscriptionState> ReadAsync(Uri endpoint, CancellationToken token)
+        {
+            var bytes = await _transport.UsageAsync(endpoint, token).ConfigureAwait(false);
+            var usage = PersonalUsage.Read(manifest, bytes);
+            if (usage is null || prior?.AsOfUtc is { } last && (usage.AsOfUtc is not { } at || at < last))
+            {
+                throw new InvalidOperationException("configuration-update-invalid");
+            }
+
+            if (prior is not null && usage.AsOfUtc == prior.AsOfUtc && usage.Complete == prior.Complete
+                && usage.Total == prior.Total && usage.Current == prior.Current && usage.Profiles.SequenceEqual(prior.Profiles))
+            {
+                return state with { UsageStale = false };
+            }
+
+            var envelope = Encoding.UTF8.GetString(bytes);
+            return state with { UsageEnvelope = envelope, UsageStale = false };
+        }
+    }
+
     internal Task<bool> WaitAsync(CancellationToken ct)
     {
         var tag = Cached?.Etag ?? throw new InvalidOperationException("configuration-update-invalid");
-        return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct, index: true);
+        return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct, RequestKind.Index);
     }
 
     internal Task<byte[]> FileAsync(PersonalItem item, CancellationToken ct) =>
@@ -169,14 +226,26 @@ internal sealed class PersonalFeedClient
     private async Task<T> AttemptAsync<T>(
         Func<Uri, CancellationToken, Task<T>> request,
         CancellationToken ct,
-        bool index = false)
+        RequestKind kind = RequestKind.Profile)
     {
+        var readIndex = kind is RequestKind.Index or RequestKind.Usage;
+        var perEndpoint = _timeout;
+        if (kind == RequestKind.Usage)
+        {
+            var slice = UsageBudget / _addresses.Length;
+            if (slice < perEndpoint)
+            {
+                perEndpoint = slice;
+            }
+        }
+
+        var denied = 0;
         var failure = SubscriptionEntry.ConnectionInterrupted;
         foreach (var endpoint in _addresses)
         {
             ct.ThrowIfCancellationRequested();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(_timeout);
+            timeout.CancelAfter(perEndpoint);
             try
             {
                 return await request(endpoint, timeout.Token).ConfigureAwait(false);
@@ -185,19 +254,25 @@ internal sealed class PersonalFeedClient
             {
                 _http.ReportPersonalFailure(ex);
             }
-            catch (InvalidOperationException ex) when (index && ex.Message is "configuration-update-stale" or "configuration-update-invalid")
+            catch (InvalidOperationException ex) when (readIndex && ex.Message is "configuration-update-stale" or "configuration-update-invalid")
             {
                 _http.ReportPersonalFailure(ex);
                 failure = ex.Message;
             }
-            catch (InvalidOperationException ex) when (index && ex.Message == "personal-http-404")
+            catch (InvalidOperationException ex) when (readIndex && ex.Message is "personal-http-404" or "personal-usage-denied")
             {
+                denied++;
                 _http.ReportPersonalFailure(ex);
             }
             catch (InvalidOperationException ex) when (ex.Message is SubscriptionEntry.ConnectionInterrupted or "personal-http-503")
             {
                 _http.ReportPersonalFailure(ex);
             }
+        }
+
+        if (kind == RequestKind.Usage && denied == _addresses.Length)
+        {
+            throw new InvalidOperationException("personal-usage-denied");
         }
 
         throw new InvalidOperationException(failure);

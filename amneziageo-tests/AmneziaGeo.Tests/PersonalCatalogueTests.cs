@@ -248,6 +248,46 @@ public sealed class PersonalCatalogueTests
         Assert.Equal(Fallback, catalogue.Groups[0].Cards[0].Name);
     }
 
+    [Fact]
+    public void DetailsRefreshUsageWithoutReplacingTheActiveProfileOrHistory()
+    {
+        using var agent = new Panel();
+        var catalogue = Create(agent);
+        var card = Card();
+        Show(catalogue, 1, card);
+        var source = Assert.Single(catalogue.Subscriptions);
+        var profile = source.Profiles[0];
+        var history = source.Changes;
+        Assert.False(source.HasUsage);
+        var total = new PersonalTraffic(6144, 0);
+        var current = new PersonalTraffic(1024, 0);
+        var rows = new Dictionary<Guid, PersonalTraffic> { [OfficeId] = current };
+        var usage = new PersonalUsageEntry(null, true, false, total, current, rows);
+        agent.Data = agent.Data with { Usage = usage };
+        catalogue.OpenHistoryCommand.Execute(source);
+        Assert.Same(source, catalogue.History);
+        Assert.Same(profile, source.Profiles[0]);
+        Assert.Same(history, source.Changes);
+        var query = Assert.Single(agent.UsageRequests);
+        Assert.Equal([IpcContract.SubscriptionUsage, Source, source.Offered], query);
+        Assert.True(source.HasUsage);
+        var traffic = source.Traffic;
+        Assert.Equal(4, traffic.Count);
+        Assert.Equal(Name, traffic[2].Name);
+        Assert.Equal("—", traffic[3].Volume);
+        Show(catalogue, 2, card);
+        Assert.Same(traffic, source.Traffic);
+        agent.Data = agent.Data with { Usage = null };
+        Show(catalogue, 3, card);
+        Assert.Same(source, catalogue.History);
+        Assert.False(source.HasUsage);
+        Assert.Empty(source.Traffic);
+        Assert.Same(profile, source.Profiles[0]);
+        agent.HasSource = false;
+        Show(catalogue, 4);
+        Assert.Null(catalogue.History);
+    }
+
     private static ConfigViewModel Create(Panel panel)
     {
         var preferences = new UiPreferences(false);
@@ -292,6 +332,7 @@ public sealed class PersonalCatalogueTests
         public PersonalSubscriptionEntry Data { get; set; } = PersonalCatalogueTests.Data();
         public bool HasSource { get; set; } = true;
         public List<IpcCommand> Actions { get; } = [];
+        public List<IReadOnlyList<string>> UsageRequests { get; } = [];
         public string Text { get; set; } = FileText;
         public TaskCompletionSource<IpcAck>? CommandResult { get; set; }
 
@@ -299,6 +340,11 @@ public sealed class PersonalCatalogueTests
         {
             if (command.Op == IpcContract.OpListSubscriptions)
             {
+                if (command.Args.Count > 0)
+                {
+                    UsageRequests.Add(command.Args);
+                }
+
                 var source = new SubscriptionEntry(Source, Link, "Home", 0, 0, 0, 0, 0, 0, "", 1, 0) { Personal = Data };
                 var entries = HasSource ? new[] { source } : [];
                 var json = JsonSerializer.Serialize(entries, IpcJson.Options);

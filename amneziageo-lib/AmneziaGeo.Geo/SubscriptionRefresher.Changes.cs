@@ -18,6 +18,7 @@ public sealed partial class SubscriptionRefresher
         public int Listening;
         public int Next;
         public readonly Dictionary<string, DateTimeOffset> Retry = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Offline = new(StringComparer.Ordinal);
     }
 
     private sealed record Listener(
@@ -53,6 +54,12 @@ public sealed partial class SubscriptionRefresher
             }
 
             var listeners = await ListenersAsync(ct).ConfigureAwait(false);
+            if (state.Offline.Count > 0)
+            {
+                var current = listeners.Select(RetryKey);
+                state.Offline.IntersectWith(current);
+            }
+
             if (listeners.Count == 0)
             {
                 return null;
@@ -97,7 +104,17 @@ public sealed partial class SubscriptionRefresher
                     jobs.RemoveAt(index);
                     try
                     {
-                        if (await job.ConfigureAwait(false) is { } notice && !changed.IsCancellationRequested)
+                        var notice = await job.ConfigureAwait(false);
+                        if (!changed.IsCancellationRequested && item.Subscription.Personal is { State: "allowed" } personal)
+                        {
+                            var key = RetryKey(item);
+                            if (state.Offline.Remove(key))
+                            {
+                                notice ??= new Notice(item, item.Known, personal.Version);
+                            }
+                        }
+
+                        if (notice is not null && !changed.IsCancellationRequested)
                         {
                             signals.Add(notice);
                             if (signals.Count == 1)
@@ -128,6 +145,11 @@ public sealed partial class SubscriptionRefresher
                         }
 
                         var key = RetryKey(item);
+                        if (item.Subscription.Personal?.State == "allowed")
+                        {
+                            state.Offline.Add(key);
+                        }
+
                         var unsupported = ex is HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed };
                         state.Retry[key] = DateTimeOffset.UtcNow.AddSeconds(unsupported ? 300 : 25);
                     }

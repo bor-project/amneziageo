@@ -44,6 +44,30 @@ public sealed partial class SubscriptionRefresher
         };
     }
 
+    internal async Task RefreshUsageAsync(Subscription held, CancellationToken ct)
+    {
+        if (held.Personal is not { State: "allowed" } state)
+        {
+            return;
+        }
+
+        var invitation = PersonalInvitation.Parse(state.Invitation);
+        var client = await PersonalFeedClient.OpenAsync(http, store, invitation, held, _fetchTimeout, ct).ConfigureAwait(false);
+        var manifest = client.Cached!.Manifest;
+        var updated = await client.UsageAsync(manifest, state, ct).ConfigureAwait(false);
+        if (updated != state)
+        {
+            await LockedAsync(SaveUsageAsync, ct).ConfigureAwait(false);
+        }
+
+        async Task<bool> SaveUsageAsync()
+        {
+            var members = await store.ListSubscriptionMembersAsync(held.Name, ct).ConfigureAwait(false);
+            var next = held with { Personal = updated };
+            return await SubscriptionBatch.ReplaceAsync(store, held, next, members, members, ct).ConfigureAwait(false);
+        }
+    }
+
     internal Task<SubscriptionResult> RetryProfileAsync(
         Subscription source,
         Guid id,
@@ -99,6 +123,8 @@ public sealed partial class SubscriptionRefresher
             var before = await store.ListSubscriptionMembersAsync(initial.Name, ct).ConfigureAwait(false);
             var withdrawn = CheckGenerations(held?.Personal, manifest, before);
             RestoreProfileErrors(run, manifest);
+            var priorUsage = manifest.State == "allowed" && snapshot.Etag == held?.Offered
+                ? held.Personal : null;
             var data = new PersonalSubscriptionState(link, manifest.Device, manifest.Version, manifest.State, snapshot.Envelope)
             {
                 AppliedVersion = held?.Personal?.AppliedVersion ?? 0,
@@ -107,6 +133,8 @@ public sealed partial class SubscriptionRefresher
                 AppliedAt = held?.Personal?.AppliedAt,
                 LastSuccessAt = PersonalHistory.LastSuccess(initial),
                 History = held?.Personal?.History ?? "[]",
+                UsageEnvelope = priorUsage?.UsageEnvelope ?? string.Empty,
+                UsageStale = priorUsage?.UsageStale ?? false,
                 Withdrawals = JsonSerializer.Serialize(withdrawn),
                 ItemErrors = JsonSerializer.Serialize(run.Errors),
                 Retry = true,
@@ -247,6 +275,11 @@ public sealed partial class SubscriptionRefresher
         var confirm = ready && state.ReportedVersion != state.Version;
         var errors = JsonSerializer.Serialize(run.Errors);
         state = state with { Retry = confirm || run.Error.Length > 0 || run.Errors.Count > 0, ItemErrors = errors };
+        if (!run.Request.Selective && !run.Request.Preview)
+        {
+            state = await run.Client.UsageAsync(snapshot.Manifest, state, ct).ConfigureAwait(false);
+        }
+
         var saved = await RecordPersonalAsync(run, state, ct).ConfigureAwait(false);
         if (saved && confirm)
         {

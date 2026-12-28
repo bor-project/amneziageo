@@ -18,6 +18,34 @@
         <SelectableTextBlock Classes="muted" FontSize="12" Text="{Binding Address}" TextWrapping="Wrap" />
       </StackPanel>
     </Border>
+    <Border Classes="sect" IsVisible="{Binding HasUsage}">
+      <StackPanel Spacing="6">
+        <TextBlock FontWeight="SemiBold" Text="{l:Tr Personal_UsageTitle}" TextWrapping="Wrap" />
+        <TextBlock Classes="muted" FontSize="12" Text="{Binding UsageTime}" TextWrapping="Wrap"
+                   IsVisible="{Binding UsageTime, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <TextBlock Classes="fieldwarn" FontSize="12" TextWrapping="Wrap" Text="{Binding UsageStatus}"
+                   IsVisible="{Binding UsageStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+        <ItemsControl ItemsSource="{Binding Traffic}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:SubscriptionTrafficRow">
+              <StackPanel Spacing="4" Margin="0,6,0,2">
+                <Border Classes="rowsep" Margin="0,0,0,4" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                  <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1" Text="{Binding Volume}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+                  <controls:CardTags Tags="{Binding Tags}" IsVisible="{Binding Profile}" />
+                  <TextBlock Grid.Column="1" Classes="muted" FontSize="12" Text="{Binding Directions}"
+                             HorizontalAlignment="Right" VerticalAlignment="Center" TextWrapping="Wrap" />
+                </Grid>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+    </Border>
+    <TextBlock Text="{l:Tr Personal_HistoryTitle}" FontWeight="SemiBold" IsVisible="{Binding HasUsage}" />
     <TextBlock Classes="muted" Text="{l:Tr Personal_Empty}" IsVisible="{Binding !HasChanges}" />
     <Border Classes="sect" IsVisible="{Binding HasChanges}">
       <ItemsControl ItemsSource="{Binding Changes}">

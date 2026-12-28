@@ -176,6 +176,25 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     }
 
     /// <summary>
+    /// Обновляет расход открытой персональной подписки.
+    /// </summary>
+    public async Task<IpcAck> ListAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        if (args is [IpcContract.SubscriptionUsage, var name, var offered])
+        {
+            var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+            var held = subscriptions.SingleOrDefault(item => item.Name == name && item.Offered == offered);
+            if (held is { Personal.State: "allowed", Fault.Length: 0 })
+            {
+                var refresher = Refresher();
+                await refresher.RefreshUsageAsync(held, ct).ConfigureAwait(false);
+            }
+        }
+
+        return await ListAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Отдаёт подписки списком записей в JSON.
     /// </summary>
     public async Task<IpcAck> ListAsync(CancellationToken ct)

@@ -189,7 +189,7 @@
                               CommandParameter="{Binding}">
                         <StackPanel Spacing="6" Orientation="Horizontal">
                           <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13" />
-                          <TextBlock Text="{l:Tr Personal_History}" />
+                          <TextBlock Text="{Binding DetailsLabel}" />
                         </StackPanel>
                       </Button>
                     </Grid>

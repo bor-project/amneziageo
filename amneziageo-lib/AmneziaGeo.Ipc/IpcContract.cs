@@ -235,6 +235,11 @@ public static class IpcContract
     public const string OpListSubscriptions = "list-subscriptions";
 
     /// <summary>
+    /// Requests usage for the named subscription and its offered revision.
+    /// </summary>
+    public const string SubscriptionUsage = "usage";
+
+    /// <summary>
     /// Re-reads one subscription by name, or every one of them when none is named.
     /// </summary>
     public const string OpRefreshSubscription = "refresh-subscription";

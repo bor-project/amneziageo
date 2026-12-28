@@ -38,6 +38,8 @@ public static class SubscriptionStamp
                 stamp.Add(state.LastSuccessAt);
                 stamp.Add(state.ItemErrors);
                 stamp.Add(state.History);
+                stamp.Add(state.UsageEnvelope);
+                stamp.Add(state.UsageStale);
             }
         }
 

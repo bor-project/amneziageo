@@ -583,7 +583,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 return await AskNewServersAsync(await AddSubscriptionAsync(args).ConfigureAwait(false)).ConfigureAwait(false);
 
             case IpcContract.OpListSubscriptions:
-                return await ListSubscriptionsAsync().ConfigureAwait(false);
+                return await ListSubscriptionsAsync(args).ConfigureAwait(false);
 
             case IpcContract.OpListVpnNodes:
             case IpcContract.OpPrioritizeVpnNode:
@@ -5784,10 +5784,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         return outcome.Ack;
     }
 
-    private async Task<IpcAck> ListSubscriptionsAsync()
+    private async Task<IpcAck> ListSubscriptionsAsync(IReadOnlyList<string> args)
     {
         await EnsureInitAsync().ConfigureAwait(false);
-        return await Subscriptions().ListAsync(CancellationToken.None).ConfigureAwait(false);
+        var subscriptions = Subscriptions();
+        return await subscriptions.ListAsync(args, _geoChecks.Token).ConfigureAwait(false);
     }
 
     private async Task<IpcAck> ApplyConfigurationUpdateAsync(IReadOnlyList<string> args)

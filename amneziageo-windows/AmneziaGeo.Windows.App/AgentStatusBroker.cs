@@ -477,7 +477,7 @@ internal partial class AgentStatusBroker(
                 IpcContract.OpSetSetting => await SetSettingAsync(command.Args, ct),
                 IpcContract.OpSelectConfig => await SelectConfigAsync(command.Args, ct),
                 IpcContract.OpAddSubscription => await AskNewServersAsync(await AddSubscriptionAsync(command.Args, ct), ct),
-                IpcContract.OpListSubscriptions => await ListSubscriptionsAsync(ct),
+                IpcContract.OpListSubscriptions => await Subscriptions().ListAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpApplyConfigUpdate => await ApplyConfigurationUpdateAsync(command.Args, ct),
                 IpcContract.OpListVpnNodes or IpcContract.OpPrioritizeVpnNode =>
                     await VpnPriorityCommands.ExecuteAsync(store, command, ct).ConfigureAwait(false),
@@ -722,11 +722,6 @@ internal partial class AgentStatusBroker(
         }
 
         return outcome.Ack;
-    }
-
-    private async Task<IpcAck> ListSubscriptionsAsync(CancellationToken ct)
-    {
-        return await Subscriptions().ListAsync(ct);
     }
 
     private async Task<IpcAck> RefreshSubscriptionAsync(IpcCommand command, CancellationToken ct)

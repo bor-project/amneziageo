@@ -3492,6 +3492,39 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Routing_FilterInvalid" xml:space="preserve">
     <value>Check the destination port and select an application or an IP address. Leave the address empty to match all traffic.</value>
   </data>
+  <data name="Personal_Details" xml:space="preserve">
+    <value>Details</value>
+  </data>
+  <data name="Personal_DetailsTitle" xml:space="preserve">
+    <value>Subscription</value>
+  </data>
+  <data name="Personal_UsageTitle" xml:space="preserve">
+    <value>All-time data usage</value>
+  </data>
+  <data name="Personal_UsageAt" xml:space="preserve">
+    <value>As of {0}</value>
+  </data>
+  <data name="Personal_UsagePartial" xml:space="preserve">
+    <value>Partial data</value>
+  </data>
+  <data name="Personal_UsageStale" xml:space="preserve">
+    <value>Last available data</value>
+  </data>
+  <data name="Personal_UsageStalePartial" xml:space="preserve">
+    <value>Last available data is incomplete</value>
+  </data>
+  <data name="Personal_UsageTotal" xml:space="preserve">
+    <value>Subscription total</value>
+  </data>
+  <data name="Personal_UsageCurrent" xml:space="preserve">
+    <value>This device</value>
+  </data>
+  <data name="Personal_UsageUnits" xml:space="preserve">
+    <value>B|KB|MB|GB|TB|PB|EB</value>
+  </data>
+  <data name="Personal_UsageDirections" xml:space="preserve">
+    <value>↓ {0}    ↑ {1}</value>
+  </data>
   <data name="Personal_History" xml:space="preserve">
     <value>History</value>
   </data>

@@ -11,8 +11,19 @@ public sealed record PersonalSubscriptionEntry(
     IReadOnlyList<PersonalProfileEntry> Profiles)
 {
     public long LastSuccessAt { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PersonalUsageEntry? Usage { get; init; }
     public IReadOnlyList<PersonalHistoryEntry> History { get; init; } = [];
 }
+
+public sealed record PersonalUsageEntry(
+    DateTimeOffset? AsOfUtc,
+    bool Complete,
+    bool Stale,
+    PersonalTraffic Total,
+    PersonalTraffic Current,
+    IReadOnlyDictionary<Guid, PersonalTraffic> Profiles);
 
 public sealed record PersonalHistoryEntry(
     long At,

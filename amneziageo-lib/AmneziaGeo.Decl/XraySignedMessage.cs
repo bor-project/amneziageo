@@ -27,9 +27,9 @@ internal static class XraySignedMessage
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record Envelope(Guid SenderId, string Payload, string Signature);
 
-    internal static JsonElement? Document(ReadOnlyMemory<byte> body)
+    internal static JsonElement? Document(ReadOnlyMemory<byte> body, int limit = 704 * 1024)
     {
-        if (body.Length is 0 or > 704 * 1024)
+        if (body.Length == 0 || body.Length > limit)
         {
             return null;
         }
@@ -77,7 +77,7 @@ internal static class XraySignedMessage
             return null;
         }
 
-        var document = Document(payload);
+        var document = Document(payload, limit);
         if (document is not { } value)
         {
             return null;

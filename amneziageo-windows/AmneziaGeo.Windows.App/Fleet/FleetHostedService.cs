@@ -31,6 +31,7 @@ internal sealed class FleetHostedService(
     private HashSet<string> _appliedMembers = new(StringComparer.Ordinal);
     private bool _retryRules;
     private WindowsFirewall? _handoff;
+    private WindowsFirewall? _withdrawalGuard;
     private readonly HashSet<IPAddress> _held = [];
 
     /// <inheritdoc/>
@@ -44,6 +45,8 @@ internal sealed class FleetHostedService(
     {
         _handoff?.Dispose();
         _handoff = null;
+        _withdrawalGuard?.Dispose();
+        _withdrawalGuard = null;
         _held.Clear();
         live.SetHandoff(false);
     }
@@ -106,6 +109,33 @@ internal sealed class FleetHostedService(
                 await FleetHandoff.CollectKnownAsync(store, name, addresses, logger, ct).ConfigureAwait(false);
             }
 
+            if (changingCarrier && fleet.HoldingWithdrawal && _withdrawalGuard is null)
+            {
+                foreach (var name in changing)
+                {
+                    if (RunningDuties(name)?.CarriesDefault != true)
+                    {
+                        continue;
+                    }
+
+                    var serviceName = TunnelPaths.ServiceName(name);
+                    using var service = new ServiceStatusWatch(serviceName);
+                    var pid = service.Read()?.RunningPid ?? 0;
+                    var peer = pid == 0 ? null
+                        : await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, false, logger, ct).ConfigureAwait(false);
+                    if (peer is not { Split: true })
+                    {
+                        _withdrawalGuard = WindowsFirewall.HoldAcrossDial(firewallLog);
+                        if (_withdrawalGuard is null)
+                        {
+                            return false;
+                        }
+                    }
+
+                    break;
+                }
+            }
+
             if (addresses.Count > _held.Count)
             {
                 var network = XrayTunConfiguration.AdapterNetwork;
@@ -116,7 +146,7 @@ internal sealed class FleetHostedService(
                 logger.LogDebug("Holding {Count} destinations during VPN handoff", _held.Count);
             }
 
-            if (changingCarrier && _handoff is not null)
+            if (changingCarrier && (_handoff is not null || _withdrawalGuard is not null))
             {
                 live.SetHandoff(true);
                 selected.SignalStatus();
@@ -307,7 +337,7 @@ internal sealed class FleetHostedService(
     // for the set as a whole, and the snapshot answers for each server on its own.
     private void Mirror()
     {
-        var up = fleet.Wanted.Count > 0;
+        var up = fleet.Wanted.Count > 0 || fleet.HoldingWithdrawal;
         if (up != selected.Running)
         {
             selected.SetRunning(up);
@@ -332,7 +362,7 @@ internal sealed class FleetHostedService(
         var leaving = Ordered([.. _members.Keys.Where(running => !wanted.Contains(running))]);
         leaving.Reverse();
         var moved = leaving.Count > 0;
-        if (wanted.Count == 0)
+        if (wanted.Count == 0 && !fleet.HoldingWithdrawal)
         {
             await Task.WhenAll(leaving.Select(StopAsync).ToArray());
         }
@@ -423,10 +453,10 @@ internal sealed class FleetHostedService(
             }
         }
 
-        if (_handoff is not null && !change.IsCancellationRequested)
+        if ((_handoff is not null || _withdrawalGuard is not null || fleet.HoldingWithdrawal) && !change.IsCancellationRequested)
         {
             var carrier = fleet.Carrier;
-            if (wanted.Count == 0 || (carrier is null && receivers.Length > 0))
+            if (!fleet.HoldingWithdrawal && (wanted.Count == 0 || carrier is null && receivers.Length > 0))
             {
                 ReleaseHandoff();
             }
@@ -435,6 +465,7 @@ internal sealed class FleetHostedService(
                 var guarded = await GuardedAsync(carrier, ct).ConfigureAwait(false);
                 if (!change.IsCancellationRequested && guarded && live.ConnectedCarrier(carrier) is not null)
                 {
+                    fleet.ReplacementReady();
                     ReleaseHandoff();
                     selected.SignalStatus();
                 }

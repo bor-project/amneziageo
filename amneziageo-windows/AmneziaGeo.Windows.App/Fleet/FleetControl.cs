@@ -8,7 +8,7 @@ namespace AmneziaGeo.Windows.App.Fleet;
 /// The tunnels a machine is asked to keep up at once, what each of them is for, and which one carries what no
 /// rule sends elsewhere.
 /// </summary>
-internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
+internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
 {
     private readonly Lock _gate = new();
     private readonly List<string> _order = [];
@@ -186,11 +186,12 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     {
         lock (_gate)
         {
-            if (_wanted.Count == 0)
+            if (_wanted.Count == 0 && !_holdingWithdrawal)
             {
                 return false;
             }
 
+            _holdingWithdrawal = false;
             _resume.Clear();
             _resume.AddRange(_wanted);
             _wanted.Clear();
@@ -246,11 +247,17 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
     {
         lock (_gate)
         {
+            var withdrawing = _holdingWithdrawal && CarrierLocked() == name;
             var dropped = _wanted.Remove(name);
             dropped |= _resume.Remove(name);
             if (!dropped)
             {
                 return false;
+            }
+
+            if (withdrawing && CarrierLocked() is null)
+            {
+                _holdingWithdrawal = false;
             }
 
             TouchLocked();
@@ -455,6 +462,7 @@ internal sealed class FleetControl(FleetLive live) : TunnelDutyRoster
             _best = string.Empty;
             _quiet = 0;
             _renamed.Clear();
+            _holdingWithdrawal = false;
             _stamp++;
             _revision++;
             _moved = false;

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using AmneziaGeo.Decl;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -176,6 +177,11 @@ internal static class InstallerMaintenance
             var names = new List<string>();
             foreach (var key in ScopedStateStore.MachineKeys)
             {
+                if (key is XrayOrigin.InstallationKey or PersonalSubscriptionState.InstallationKey)
+                {
+                    continue;
+                }
+
                 var name = $"$k{names.Count}";
                 names.Add(name);
                 command.Parameters.AddWithValue(name, key);

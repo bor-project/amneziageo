@@ -6,7 +6,7 @@ namespace AmneziaGeo.Windows.App;
 /// Composite state store: routes shared geo assets and machine settings to the machine store, and the user
 /// library (configs, routing, projections, resolutions, per-user settings) to a per-user store.
 /// </summary>
-internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : IStateStore, ISubscriptionBatchStore
+internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : IStateStore, ISubscriptionBatchStore, IPersonalProfileStore
 {
     // Settings keys owned by the machine store: the tunable app settings plus the internal geo counters.
     private static readonly HashSet<string> MachineSettingKeys = BuildMachineSettingKeys();
@@ -18,6 +18,7 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
         var keys = new HashSet<string>(SettingsStore.Keys(), StringComparer.Ordinal)
         {
             XrayOrigin.InstallationKey,
+            PersonalSubscriptionState.InstallationKey,
             GatewayDiagnostics.IncidentKey,
             "geo-last-refresh",
             "geo-resolve-epoch",
@@ -275,6 +276,18 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     public Task RenameConfigAsync(string oldName, string newName, CancellationToken ct = default)
     {
         var write = user.RenameConfigAsync(oldName, newName, ct);
+        return SignalAfterWriteAsync(write);
+    }
+
+    /// <inheritdoc/>
+    public Task WithdrawConfigAsync(string name, CancellationToken ct)
+    {
+        if (user is not IPersonalProfileStore profiles)
+        {
+            throw new InvalidOperationException("Personal profile storage unavailable");
+        }
+
+        var write = profiles.WithdrawConfigAsync(name, ct);
         return SignalAfterWriteAsync(write);
     }
 

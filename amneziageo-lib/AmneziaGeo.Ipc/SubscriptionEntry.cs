@@ -1,4 +1,22 @@
+using AmneziaGeo.Decl;
+
 namespace AmneziaGeo.Ipc;
+
+public sealed record PersonalSubscriptionEntry(
+    string State,
+    long Version,
+    long AppliedVersion,
+    long ReportedVersion,
+    long AppliedAt,
+    IReadOnlyList<PersonalProfileEntry> Profiles);
+
+public sealed record PersonalProfileEntry(
+    Guid Id,
+    string Name,
+    string Protocol,
+    string State,
+    int? Priority,
+    string Error);
 
 /// <summary>
 /// A subscription and what the panel last reported about it, as the agent sees it.
@@ -25,12 +43,16 @@ public sealed record SubscriptionEntry(
     string Fault = "",
     string FaultDetail = "")
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PersonalSubscriptionEntry? Personal { get; init; }
+
     public const string NeedsOriginal = "configuration-needs-original";
 
     public const string ConnectionInterrupted = "subscription-connection-interrupted";
 
     public static string ErrorMessage(string error) => error switch
     {
+        XrayLinkCodec.ImportUnavailableMessageKey => IpcMessage.Key(XrayLinkCodec.ImportUnavailableMessageKey),
         NeedsOriginal => IpcMessage.Key("Agent_SubscriptionOriginalRequired"),
         ConnectionInterrupted => IpcMessage.Key("Agent_SubscriptionConnectionInterrupted"),
         _ => error,

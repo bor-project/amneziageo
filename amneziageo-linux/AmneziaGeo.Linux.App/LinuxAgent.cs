@@ -94,6 +94,7 @@ internal sealed class LinuxAgent : IDisposable
     private string? _selectedTarget;
     private string? _boundTarget;
     private readonly VpnHandoff _handoff;
+    private (Guid Issuer, Guid Subscription)? _awaitingBackup;
     private string? _activeVpn;
     private string? _failedVpn;
     private string _boundStatus = ConnectionStatus.Disconnected;
@@ -669,6 +670,11 @@ internal sealed class LinuxAgent : IDisposable
                 return LookAtLink();
             }
 
+            if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription or IpcContract.OpApplyConfigUpdate)
+            {
+                return await RunAsync(command, ct, retry).ConfigureAwait(false);
+            }
+
             return DownloadsSources(command.Op)
                 ? await RefreshSourcesAsync(SourceNamed(command), ct).ConfigureAwait(false)
                 : await GatedAsync(() => RunAsync(command, ct, retry), ct).ConfigureAwait(false);
@@ -781,12 +787,13 @@ internal sealed class LinuxAgent : IDisposable
 
         var dnsFailure = _boundStatus == ConnectionStatus.Connected && _tunnel.Running ? _tunnel.DnsFailure : null;
         var updateCompleted = _updater.OperationCompleted;
+        var active = _tunnel.Running || _handoff.Active;
         return new StatusSnapshot(
             AgentVersion: AgentBuild.Version,
             BoundTarget: _boundTarget,
             Configs: await ConfigurationUpdates.DescribeAsync(_store, configs, ct).ConfigureAwait(false),
             RoutingLists: routingLists,
-            Active: _tunnel.Running,
+            Active: active,
             BoundStatus: _boundStatus,
             RestartRequired: _restartRequired,
             SelectedTarget: _selectedTarget ?? string.Empty,
@@ -1561,6 +1568,7 @@ internal sealed class LinuxAgent : IDisposable
 
     private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null, bool retry = false)
     {
+        _awaitingBackup = null;
         if (desired != "connect")
         {
             if (desired == "disconnect")
@@ -1636,14 +1644,25 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<IpcAck> ChangeConnectionAsync(string desired, CancellationToken ct, string? target = null)
+    private async Task<IpcAck> ChangeConnectionAsync(
+        string desired,
+        CancellationToken ct,
+        string? target = null,
+        bool keepGuard = false)
     {
         if (desired == "disconnect")
         {
             _activeVpn = null;
             _failedVpn = null;
-            await _handoff.EndAsync().ConfigureAwait(false);
-            _hold.Released();
+            if (keepGuard)
+            {
+                _hold.Stalled();
+            }
+            else
+            {
+                await _handoff.EndAsync().ConfigureAwait(false);
+                _hold.Released();
+            }
             _recovery.Held = false;
             _heldUnanswered = false;
             _desiredConnected = false;
@@ -1656,7 +1675,7 @@ internal sealed class LinuxAgent : IDisposable
             StopLossProbe();
             _session.Closed();
             _boundTarget = null;
-            _boundStatus = ConnectionStatus.Disconnected;
+            _boundStatus = keepGuard ? ConnectionStatus.Connecting : ConnectionStatus.Disconnected;
             await PushAsync(ct).ConfigureAwait(false);
             return Ok();
         }
@@ -2085,7 +2104,7 @@ internal sealed class LinuxAgent : IDisposable
         if (_selectedTarget is null
             && await Subscriptions().MembersAsync(outcome.Name, ct).ConfigureAwait(false) is [var first, ..])
         {
-            await StoreSelectedTargetAsync(first, ct).ConfigureAwait(false);
+            await GatedAsync(() => _selectedTarget is null ? StoreSelectedTargetAsync(first, ct) : Task.CompletedTask, ct).ConfigureAwait(false);
         }
 
         await PushAsync(ct).ConfigureAwait(false);
@@ -2095,7 +2114,7 @@ internal sealed class LinuxAgent : IDisposable
     private async Task<IpcAck> ApplyConfigurationUpdateAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
         var outcome = await Subscriptions().ApplyAsync(args, ct).ConfigureAwait(false);
-        await FlagRewrittenAsync(outcome, ct).ConfigureAwait(false);
+        await GatedAsync(() => FlagRewrittenAsync(outcome, ct), ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
         return outcome.Ack;
     }
@@ -2120,7 +2139,7 @@ internal sealed class LinuxAgent : IDisposable
         var targets = await Subscriptions().HelloTargetsAsync(args, every, ct).ConfigureAwait(false);
         await _offers.AskEachAsync(targets, OfferChangedAsync, ct).ConfigureAwait(false);
         var outcome = await Subscriptions().RefreshAsync(args, ct).ConfigureAwait(false);
-        await FlagRewrittenAsync(outcome, ct).ConfigureAwait(false);
+        await GatedAsync(() => FlagRewrittenAsync(outcome, ct), ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
         return outcome.Ack;
     }
@@ -2276,9 +2295,141 @@ internal sealed class LinuxAgent : IDisposable
         return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = LinuxXrayProcess.Available };
     }
 
-    // The configuration library as a subscription sees it: this agent keeps its configurations in the state store.
-    private sealed class StoreLibrary(LinuxAgent agent) : ISubscriptionLibrary
+    private async Task WithdrawProfilesAsync(
+        (Guid Issuer, Guid Subscription) source,
+        IReadOnlyList<string> names,
+        IReadOnlyList<(string Name, int? Priority)> backups)
     {
+        var token = CancellationToken.None;
+        var active = _boundTarget is { } bound && names.Contains(bound) && (_desiredConnected || _tunnel.Running);
+        if (active)
+        {
+            _connectionPreparation.Cancel();
+            var protect = _handoff.Active || _hold.Active && await _handoff.BeginAsync().ConfigureAwait(false);
+            await ChangeConnectionAsync("disconnect", token, keepGuard: protect).ConfigureAwait(false);
+            _awaitingBackup = protect ? source : null;
+        }
+
+        foreach (var name in names)
+        {
+            await _store.WithdrawConfigAsync(name, token).ConfigureAwait(false);
+        }
+
+        if (_selectedTarget is { } selected && names.Contains(selected))
+        {
+            await StoreSelectedTargetAsync(null, token).ConfigureAwait(false);
+        }
+
+        if (active)
+        {
+            await ResumeProfileAsync(source, backups, immediate: true).ConfigureAwait(false);
+            if (_handoff.Active)
+            {
+                await AllowPublisherAsync(source, names).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task AllowPublisherAsync(
+        (Guid Issuer, Guid Subscription) source,
+        IReadOnlyList<string> names)
+    {
+        var timeout = TimeSpan.FromSeconds(4);
+        using var limit = new CancellationTokenSource(timeout);
+        var ct = limit.Token;
+        try
+        {
+            var members = await _store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false);
+            var owner = members.FirstOrDefault(member => member.Present && names.Contains(member.ConfigName));
+            var sources = await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+            var held = sources.FirstOrDefault(item => item.Name == owner?.Subscription);
+            if (held?.Personal is not { } state)
+            {
+                return;
+            }
+
+            var invitation = PersonalInvitation.Parse(state.Invitation);
+            if (invitation.Issuer != source.Issuer || invitation.Subscription != source.Subscription)
+            {
+                return;
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(state.Envelope);
+            var verified = PersonalCodec.Verify(invitation, bytes, held.Offered, state.Device, state.Version, held.Offered);
+            var addresses = verified.Mirrors.Prepend(invitation.Endpoint.AbsoluteUri).Distinct(StringComparer.Ordinal);
+            foreach (var address in addresses)
+            {
+                var endpoint = new Uri(address);
+                await _handoff.AllowAsync(endpoint.IdnHost, endpoint.Port, ct, httpsOnly: true).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException ex) when (limit.IsCancellationRequested)
+        {
+            _log.Error("sub", "publisher lookup timed out during VPN handoff", ex);
+        }
+    }
+
+    private async Task ResumeProfileAsync(
+        (Guid Issuer, Guid Subscription) source,
+        IReadOnlyList<(string Name, int? Priority)> backups,
+        bool immediate = false)
+    {
+        if (!immediate && (_awaitingBackup != source || !_handoff.Active || _desiredConnected || _tunnel.Running))
+        {
+            return;
+        }
+
+        var token = CancellationToken.None;
+        foreach (var backup in backups.Where(item => item.Priority.HasValue).OrderBy(item => item.Priority))
+        {
+            var text = await _store.GetConfigTextAsync(backup.Name, token).ConfigureAwait(false);
+            if (text is null || !LinuxXrayProcess.Available && XrayClientProfile.IsConfig(text))
+            {
+                continue;
+            }
+
+            if (_selectedTarget is null)
+            {
+                await StoreSelectedTargetAsync(backup.Name, token).ConfigureAwait(false);
+            }
+
+            await SetConnectionAsync("connect", token, backup.Name).ConfigureAwait(false);
+            return;
+        }
+    }
+
+    private sealed class StoreLibrary : ISubscriptionLibrary, IPersonalRuntime, IPersonalRecovery
+    {
+        private readonly LinuxAgent agent;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public StoreLibrary(LinuxAgent owner)
+        {
+            agent = owner;
+        }
+
+        public bool IsRunning(string name) =>
+            (agent._desiredConnected || agent._tunnel.Running) && agent._boundTarget == name;
+
+        public Task WithdrawAsync(
+            (Guid Issuer, Guid Subscription) source,
+            IReadOnlyList<string> names,
+            IReadOnlyList<(string Name, int? Priority)> backups,
+            CancellationToken ct)
+        {
+            return agent.GatedAsync(() => agent.WithdrawProfilesAsync(source, names, backups), ct);
+        }
+
+        public Task ResumeAsync(
+            (Guid Issuer, Guid Subscription) source,
+            IReadOnlyList<(string Name, int? Priority)> backups,
+            CancellationToken ct)
+        {
+            return agent.GatedAsync(() => agent.ResumeProfileAsync(source, backups), ct);
+        }
+
         public async Task<IReadOnlyCollection<string>> NamesAsync(CancellationToken ct)
         {
             return await agent._store.ListConfigNamesAsync(ct).ConfigureAwait(false);
@@ -3426,6 +3577,9 @@ internal sealed class LinuxAgent : IDisposable
                 // Another source or channel is read at once, so the window shows what it offers.
                 _updater.Recheck();
                 break;
+            case XrayOrigin.InstallationKey:
+            case PersonalSubscriptionState.InstallationKey:
+                return Fail();
             default:
                 await _store.SetSettingAsync(args[0], args[1], ct).ConfigureAwait(false);
                 break;

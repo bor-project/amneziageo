@@ -47,6 +47,12 @@ public sealed partial class SubscriptionRefresher
             return new(0, 0, 0, [], subscription?.Fault ?? string.Empty);
         }
 
+        if (subscription.Personal is not null)
+        {
+            var request = new PersonalRequest(subscription);
+            return await SyncPersonalAsync(request, ct).ConfigureAwait(false);
+        }
+
         var rewritten = new List<string>();
         try
         {
@@ -176,6 +182,11 @@ public sealed partial class SubscriptionRefresher
     }
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
     {
+        if (subscription.Personal is not null)
+        {
+            return await CheckCoreAsync(subscription, ct, config).ConfigureAwait(false);
+        }
+
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
         var target = await XrayOrigin.TargetAsync(store, config, text, ct).ConfigureAwait(false);
         var (kept, linkedTargetChanged) = target is not null
@@ -230,6 +241,12 @@ public sealed partial class SubscriptionRefresher
 
     private async Task<SubscriptionResult> CheckCoreAsync(Subscription subscription, CancellationToken ct, string? onlyConfig = null)
     {
+        if (subscription.Personal is not null)
+        {
+            var request = new PersonalRequest(subscription, Preview: true);
+            return await SyncPersonalAsync(request, ct).ConfigureAwait(false);
+        }
+
         if (subscription.Fault.Length > 0)
         {
             return new(0, 0, 0, [], subscription.Fault);
@@ -347,6 +364,12 @@ public sealed partial class SubscriptionRefresher
                 var checkedUpdate = await CheckCoreAsync(subscription, ct).ConfigureAwait(false);
                 return checkedUpdate.Ok ? checkedUpdate with { Error = "configuration-update-stale" } : checkedUpdate;
             }
+            if (subscription.Personal is not null)
+            {
+                var request = new PersonalRequest(subscription, Apply: config, Expected: pending);
+                return await SyncPersonalAsync(request, ct).ConfigureAwait(false);
+            }
+
             var fetched = await FetchOriginAsync(subscription, ct).ConfigureAwait(false);
             if (fetched.Native)
             {

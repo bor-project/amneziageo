@@ -33,6 +33,7 @@ public sealed record SubscriptionResult(int Added, int Updated, int Gone, IReadO
     /// Прошло ли обновление без ошибки.
     /// </summary>
     public bool Ok => Error.Length == 0;
+    internal string? PersonalName { get; init; }
 
     /// <summary>
     /// Конфигурации, которые подписка сняла.
@@ -215,6 +216,12 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     {
         var known = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
         var persisted = known.FirstOrDefault(one => one.Name == subscription.Name);
+        if (first && previous is null && PersonalInvitation.LooksLike(subscription.Url))
+        {
+            var enrollment = new PersonalRequest(subscription, soleName, AllowXray: allowXrayImport);
+            return await SyncPersonalAsync(enrollment, ct).ConfigureAwait(false);
+        }
+
         if (first && persisted != previous)
         {
             return Stale();
@@ -230,6 +237,17 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
 
             subscription = persisted;
         }
+        if (subscription.Personal is not null || PersonalInvitation.LooksLike(subscription.Url))
+        {
+            if (previous is not null || persisted is null && !first)
+            {
+                return Stale();
+            }
+
+            var request = new PersonalRequest(subscription, soleName, AllowXray: allowXrayImport);
+            return await SyncPersonalAsync(request, ct).ConfigureAwait(false);
+        }
+
         var snapshot = default(SubscriptionSnapshot);
         try
         {

@@ -1,0 +1,280 @@
+using System.Buffers.Text;
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using AmneziaGeo.Decl;
+using Xunit;
+
+namespace AmneziaGeo.Tests;
+
+public sealed partial class SubscriptionRefreshTests
+{
+    private sealed class PersonalNode
+    {
+        public Guid Id { get; } = Guid.NewGuid();
+        public required Guid Server { get; init; }
+        public required string Protocol { get; init; }
+        public required string Name { get; set; }
+        public required string File { get; set; }
+        public int? Priority { get; set; }
+        public long Generation { get; set; } = 1;
+        public bool Present { get; set; } = true;
+        public bool Pending { get; set; }
+        public long? Withdrawn { get; set; }
+        public bool Fail { get; set; }
+        public int Requests { get; set; }
+
+        public string Path(string root)
+        {
+            var revision = HashText(File);
+            var generation = Generation.ToString(CultureInfo.InvariantCulture);
+            return $"{root}/{Id:D}/{generation}/{revision}";
+        }
+
+        public PersonalItem Item(string root, int order)
+        {
+            var state = Pending ? "pending" : "ready";
+            var name = Pending ? string.Empty : Name;
+            var revision = Pending ? null : HashText(File);
+            var url = Pending ? null : Path(root) + "?format=mixed";
+            return new PersonalItem(Id, Server, Protocol, Generation, order, Priority, state, name, revision, url);
+        }
+    }
+
+    private sealed class PersonalPanel : HttpMessageHandler
+    {
+        private const string IssuerHost = "issuer.example";
+        private const string Alias = "mirror.example";
+        private const string SecondAlias = "second.example";
+        private readonly ECDsa _signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        private readonly Dictionary<long, (byte[] Bytes, string Etag)> _snapshots = [];
+        private readonly Guid _issuer = Guid.NewGuid();
+        private readonly Guid _subscription = Guid.NewGuid();
+        private readonly string _key;
+        private readonly string _root;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public PersonalPanel()
+        {
+            var publicKey = _signer.ExportSubjectPublicKeyInfo();
+            _key = Base64Url.EncodeToString(publicKey);
+            _root = $"/sub/personal/{_subscription:D}";
+            var bytes = RandomNumberGenerator.GetBytes(32);
+            Token = Convert.ToHexStringLower(bytes);
+            Endpoint = $"https://{IssuerHost}{_root}?format=mixed";
+            Invitation = $"{Endpoint}#ag2.{_issuer:D}.{_key}.{Token}";
+            var awg = Config("Office");
+            var link = Link(awg);
+            Awg = new PersonalNode { Server = _issuer, Name = "Office", Protocol = "awg", File = link, Priority = 0 };
+            var server = Guid.NewGuid();
+            Xray = new PersonalNode { Server = server, Name = "North", Protocol = "xray", File = Vless, Priority = 1 };
+        }
+
+        public PersonalNode Awg { get; }
+        public PersonalNode Xray { get; }
+        public string Token { get; }
+        public string Endpoint { get; }
+        public string Invitation { get; }
+        public Guid Device { get; } = Guid.NewGuid();
+        public long Version { get; set; } = 1;
+        public string State { get; set; } = "allowed";
+        public bool OfferMirror { get; set; }
+        public bool OfferSecondMirror { get; set; }
+        public bool Offline { get; set; }
+        public long? MirrorVersion { get; set; }
+        public bool LoseReport { get; set; }
+        public string? Hwid { get; private set; }
+        public string? Installation { get; private set; }
+        public int Registrations { get; private set; }
+        public int NotModified { get; private set; }
+        public int Heads { get; private set; }
+        public int MirrorRequests { get; private set; }
+        public int SecondMirrorRequests { get; private set; }
+        public List<long> Reports { get; } = [];
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _signer.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var response = Handle(request);
+            return Task.FromResult(response);
+        }
+
+        private HttpResponseMessage Handle(HttpRequestMessage request)
+        {
+            var uri = request.RequestUri!;
+            Assert.True(uri.Host is IssuerHost or Alias or SecondAlias);
+            Assert.Equal("https", uri.Scheme);
+            Assert.Equal("?format=mixed", uri.Query);
+            Assert.Empty(uri.Fragment);
+            CheckIdentity(request);
+            var mirror = uri.Host == Alias;
+            if (mirror)
+            {
+                MirrorRequests++;
+            }
+            else if (uri.Host == SecondAlias)
+            {
+                SecondMirrorRequests++;
+            }
+            else if (Offline)
+            {
+                throw new HttpRequestException("offline");
+            }
+
+            var version = mirror ? MirrorVersion ?? Version : Version;
+            var snapshot = Snapshot(version);
+            var quoted = $"\"{snapshot.Etag}\"";
+            if (request.Method == HttpMethod.Post)
+            {
+                var confirm = _root + "/applied";
+                Assert.Equal(confirm, uri.AbsolutePath);
+                var condition = Assert.Single(request.Headers.IfMatch);
+                Assert.Equal(quoted, condition.Tag);
+                var expected = version.ToString(CultureInfo.InvariantCulture);
+                var actual = Header(request, "X-AmneziaGeo-Version");
+                Assert.Equal(expected, actual);
+                Reports.Add(version);
+                if (LoseReport)
+                {
+                    throw new HttpRequestException("response lost");
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+
+            if (uri.AbsolutePath == _root)
+            {
+                Assert.True(request.Method == HttpMethod.Get || request.Method == HttpMethod.Head);
+                if (request.Method == HttpMethod.Head)
+                {
+                    Heads++;
+                }
+
+                var matches = request.Headers.IfNoneMatch.Any(header => header.Tag == quoted);
+                if (matches)
+                {
+                    NotModified++;
+                    return Reply(HttpStatusCode.NotModified, snapshot.Etag, []);
+                }
+
+                return Reply(HttpStatusCode.OK, snapshot.Etag, snapshot.Bytes);
+            }
+
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var node = Awg.Path(_root) == uri.AbsolutePath ? Awg : Xray;
+            var path = node.Path(_root);
+            Assert.Equal(path, uri.AbsolutePath);
+            Assert.True(node.Present && !node.Pending && State == "allowed");
+            node.Requests++;
+            if (node.Fail)
+            {
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            }
+
+            var bytes = Encoding.UTF8.GetBytes(node.File);
+            var tag = SubscriptionCodec.Digest(bytes);
+            return Reply(HttpStatusCode.OK, tag, bytes);
+        }
+
+        private static string Header(HttpRequestMessage request, string key)
+        {
+            var values = request.Headers.GetValues(key);
+            return Assert.Single(values);
+        }
+
+        private void CheckIdentity(HttpRequestMessage request)
+        {
+            var authorization = Header(request, "Authorization");
+            var expected = $"Bearer {Token}";
+            Assert.Equal(expected, authorization);
+            var hwid = Header(request, "X-Hwid");
+            var installation = Header(request, "X-AmneziaGeo-Installation");
+            Assert.NotEmpty(hwid);
+            Assert.Equal(64, installation.Length);
+            Assert.NotEqual(Token, installation);
+            Assert.NotEqual(hwid, installation);
+            Hwid ??= hwid;
+            Installation ??= installation;
+            Assert.Equal(Hwid, hwid);
+            Assert.Equal(Installation, installation);
+            if (request.Headers.Contains("X-AmneziaGeo-Device-Name"))
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal(_root, request.RequestUri!.AbsolutePath);
+                var value = Header(request, "X-AmneziaGeo-Device-Name");
+                var name = Base64Url.DecodeFromChars(value);
+                Assert.NotEmpty(name);
+                Registrations++;
+            }
+        }
+
+        private static HttpResponseMessage Reply(HttpStatusCode status, string tag, byte[] bytes)
+        {
+            var response = new HttpResponseMessage(status) { Content = new ByteArrayContent(bytes) };
+            var quoted = $"\"{tag}\"";
+            response.Headers.ETag = new EntityTagHeaderValue(quoted);
+            return response;
+        }
+
+        private (byte[] Bytes, string Etag) Snapshot(long version)
+        {
+            if (_snapshots.TryGetValue(version, out var saved))
+            {
+                return saved;
+            }
+
+            var items = new List<PersonalItem>();
+            var revoked = new List<PersonalWithdrawal>();
+            foreach (var node in new[] { Awg, Xray })
+            {
+                if (State == "allowed" && node.Present)
+                {
+                    var item = node.Item(_root, items.Count);
+                    items.Add(item);
+                }
+
+                if (node.Withdrawn is { } generation)
+                {
+                    var withdrawal = new PersonalWithdrawal(node.Id, generation);
+                    revoked.Add(withdrawal);
+                }
+            }
+
+            var title = State == "allowed" ? "My profiles" : string.Empty;
+            var alias = $"https://{Alias}{_root}?format=mixed";
+            var secondary = $"https://{SecondAlias}{_root}?format=mixed";
+            var mirrors = State != "allowed" || !OfferMirror ? Array.Empty<string>()
+                : OfferSecondMirror ? new[] { alias, secondary } : new[] { alias };
+            var profiles = items.ToArray();
+            var withdrawals = revoked.ToArray();
+            var manifest = new PersonalManifest(
+                _issuer, _key, _subscription, Device, version, State, title, mirrors, profiles, withdrawals);
+            var body = JsonSerializer.SerializeToUtf8Bytes(manifest, JsonSerializerOptions.Web);
+            var format = DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
+            var proof = _signer.SignData(body, HashAlgorithmName.SHA256, format);
+            var payload = Base64Url.EncodeToString(body);
+            var signature = Base64Url.EncodeToString(proof);
+            var message = new { senderId = _issuer, payload, signature };
+            var envelope = JsonSerializer.SerializeToUtf8Bytes(message);
+            var digest = SubscriptionCodec.Digest(envelope);
+            var snapshot = (envelope, digest[..32]);
+            _snapshots.Add(version, snapshot);
+            return snapshot;
+        }
+    }
+}

@@ -47,7 +47,10 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     private static readonly Regex CredentialFlag =
         new(@"(?i)(--http-upgrade-credentials[=\s]+)\S+");
     private static readonly Regex CredentialLabel =
-        new(@"(?i)(\b(?:credentials?|password|passwd|(?:access[_ -]?|refresh[_ -]?)?token|uuid|(?:vless|vmess)[_ -]?(?:id|user)|ag-hello|x-hwid|ticket|originlink)\s*[=:]\s*)\S+");
+        new(@"(?i)(\b(?:credentials?|password|passwd|(?:access[_ -]?|refresh[_ -]?)?token|uuid|(?:vless|vmess)[_ -]?(?:id|user)|ag-hello|ticket|originlink)\s*[=:]\s*)\S+");
+    private static readonly Regex DeviceCredential = new(
+        """(\b(?:x-hwid|x-amneziageo-(?:installation|device-name)|(?:personal|xray)-installation)"?\s*[:=]\s*(?:\[\s*)?"?)[a-z0-9._~+/=\-]+""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex Authorization =
         new(@"(?i)(\bauthorization\s*:\s*(?:bearer|basic)\s+|\bbearer\s+|authorization\.bearer\.)[a-z0-9._~+/=\-]+");
     private static readonly Regex JsonStringProperty =
@@ -56,6 +59,7 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
     {
         "credential", "credentials", "password", "passwd", "privateKey", "private_key", "presharedKey", "preshared_key",
         "identityKey", "upstreamCredential", "token", "accessToken", "access_token", "refreshToken", "refresh_token", "authorization", "uuid",
+        "x-amneziageo-installation", "x-amneziageo-device-name", PersonalSubscriptionState.InstallationKey, XrayOrigin.InstallationKey,
         "ag-hello", "x-hwid", "hwid", "ticket", "signature", "payload", "pass", "originLink", "export", "subscriptionUrl",
     };
 
@@ -183,6 +187,7 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         text = WsUrlPathToken.Replace(text, "$1/[REDACTED]");
         text = CredentialFlag.Replace(text, "$1[REDACTED]");
         text = CredentialLabel.Replace(text, "$1[REDACTED]");
+        text = DeviceCredential.Replace(text, "$1[REDACTED]");
         text = Authorization.Replace(text, "$1[REDACTED]");
         return text;
     }

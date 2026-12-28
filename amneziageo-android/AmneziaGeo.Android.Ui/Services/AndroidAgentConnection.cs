@@ -26,6 +26,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 {
     private readonly Dictionary<string, string> _configs = new(StringComparer.Ordinal);
     private readonly ConfigNameClaims _configNames;
+    private sealed record AwaitingBackup((Guid Issuer, Guid Subscription) Source);
+    private AwaitingBackup? _awaitingBackup;
     private readonly object _saveGate = new();
 
     // The order the list is shown in; the store file keeps it as the order its config map is written in.
@@ -836,6 +838,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     private async Task<IpcAck> SetConnectionAsync(string desired, string? target = null)
     {
+        Interlocked.Exchange(ref _awaitingBackup, null);
         if (desired == "disconnect")
         {
             _connectionPreparation.Cancel();
@@ -1369,7 +1372,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         _active = true;
         _watch.Heard();
         _boundStatus = told.Stage == VpnStage.Connected ? ConnectionStatus.Connected : ConnectionStatus.Connecting;
-        _boundTarget = told.Detail.Length > 0 ? told.Detail : _selectedTarget;
+        _boundTarget = told.Detail.Length > 0 ? told.Detail : null;
         RestoreRestartRequirement();
         global::Android.Util.Log.Info("AndroidAgent", $"the head comes up on the stage the tunnel wrote: {told.Stage} {_boundTarget}");
     }
@@ -1724,7 +1727,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         // The session name comes back from the tunnel, so a head that started after it still names what runs.
-        var session = string.IsNullOrEmpty(detail) ? _selectedTarget : detail;
+        var session = string.IsNullOrEmpty(detail) && stage != VpnStage.Connecting ? _selectedTarget : detail;
         var again = stage == VpnStage.Connecting && retry > _retryAttempt;
         _retryAttempt = stage == VpnStage.Connecting ? retry : 0;
         _retryPathIssue = stage == VpnStage.Connecting ? retryPathIssue : DialPathIssue.None;
@@ -5775,6 +5778,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
+        await RefreshTransportsAsync().ConfigureAwait(false);
         Save();
         PushSnapshot();
         return outcome.Ack;
@@ -5825,6 +5829,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var outcome = await Subscriptions().RefreshAsync(args, CancellationToken.None).ConfigureAwait(false);
         DropRunningIfGone();
         FlagRewritten(outcome);
+        await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
         await RefreshTransportsAsync().ConfigureAwait(false);
         Save();
         PushSnapshot();
@@ -5918,6 +5923,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
+        await RefreshTransportsAsync().ConfigureAwait(false);
         PushSnapshot();
     }
 
@@ -6049,9 +6055,165 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = AndroidXrayEngine.Available };
     }
 
-    // The configuration library as a subscription sees it: this head keeps its configurations in one map.
-    private sealed class MapLibrary(AndroidAgentConnection agent) : ISubscriptionLibrary
+    private async Task WithdrawProfilesAsync(
+        (Guid Issuer, Guid Subscription) source,
+        IReadOnlyList<string> names,
+        IReadOnlyList<(string Name, int? Priority)> backups,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        var taking = names.ToArray();
+        var running = _boundTarget;
+        var replace = running is not null && names.Contains(running) && (_active || _dialWanted);
+        if (replace)
+        {
+            _connectionPreparation.Cancel();
+        }
+
+        using var claimed = ClaimConfigNamesOrThrow(taking);
+        var stored = VpnBridge.ReadRequest();
+        var session = stored?.Name == running ? stored?.SessionId ?? string.Empty : string.Empty;
+        foreach (var name in names)
+        {
+            DropLocalConfig(claimed, name, keepRouting: true);
+        }
+
+        var saved = TrySave();
+        if (replace)
+        {
+            await ReplaceWithdrawnAsync(source, running!, session, backups).ConfigureAwait(false);
+        }
+
+        if (!saved && !TrySave())
+        {
+            throw new IOException("configuration-withdrawal-write-failed");
+        }
+    }
+
+    private async Task ReplaceWithdrawnAsync(
+        (Guid Issuer, Guid Subscription) source,
+        string name,
+        string session,
+        IReadOnlyList<(string Name, int? Priority)> backups)
+    {
+        var pending = new AwaitingBackup(source);
+        Interlocked.Exchange(ref _awaitingBackup, pending);
+        var context = Application.Context;
+        var reply = "stopped";
+        if (VpnBridge.IsRunning(context))
+        {
+            var request = new[] { name, session };
+            reply = await VpnBridge.SendCommandAsync(context, VpnBridge.ActionStop, request, RestartWait, CancellationToken.None)
+                .ConfigureAwait(false);
+            if (reply is null && VpnBridge.IsRunning(context))
+            {
+                throw new IOException("configuration-withdrawal-not-confirmed");
+            }
+        }
+
+        var current = Volatile.Read(ref _awaitingBackup);
+        if (reply == "changed" || _boundTarget is { Length: > 0 } bound && bound != name
+            || !ReferenceEquals(current, pending))
+        {
+            Interlocked.CompareExchange(ref _awaitingBackup, null, pending);
+            return;
+        }
+
+        var held = reply == "held";
+        _active = held;
+        _boundTarget = null;
+        _boundStatus = held ? ConnectionStatus.Connecting : ConnectionStatus.Disconnected;
+        _dialWanted = held;
+        _restartRequired = false;
+        _raiseOwed = false;
+        _watch.Dropped();
+        Save();
+        PushSnapshot();
+
+        await ResumeProfileAsync(source, backups, CancellationToken.None, immediate: true).ConfigureAwait(false);
+        if (!held)
+        {
+            Interlocked.CompareExchange(ref _awaitingBackup, null, pending);
+        }
+    }
+
+    private async Task ResumeProfileAsync(
+        (Guid Issuer, Guid Subscription) source,
+        IReadOnlyList<(string Name, int? Priority)> backups,
+        CancellationToken ct,
+        bool immediate = false)
+    {
+        var pending = Volatile.Read(ref _awaitingBackup);
+        if (pending is null || pending.Source != source || _boundTarget is not null)
+        {
+            return;
+        }
+
+        if (!immediate && (!_active || !_dialWanted || _boundStatus != ConnectionStatus.Connecting
+            || !VpnBridge.IsRunning(Application.Context) || VpnBridge.ReadStage() is not { Stage: VpnStage.Connecting, Detail.Length: 0 }))
+        {
+            Interlocked.CompareExchange(ref _awaitingBackup, null, pending);
+            return;
+        }
+
+        foreach (var backup in backups.Where(item => item.Priority.HasValue).OrderBy(item => item.Priority))
+        {
+            ct.ThrowIfCancellationRequested();
+            var text = _configNames.Read(backup.Name);
+            if (text is null || !AndroidXrayEngine.Available && XrayClientProfile.IsConfig(text))
+            {
+                continue;
+            }
+
+            await RefreshTransportsAsync().ConfigureAwait(false);
+            var held = Interlocked.CompareExchange(ref _awaitingBackup, null, pending);
+            if (!ReferenceEquals(held, pending))
+            {
+                return;
+            }
+
+            if (_selectedTarget is null)
+            {
+                SelectTarget(backup.Name);
+            }
+
+            await SetConnectionAsync("connect", backup.Name).ConfigureAwait(false);
+            return;
+        }
+    }
+
+    private sealed class MapLibrary : ISubscriptionLibrary, IPersonalRuntime, IPersonalRecovery
+    {
+        private readonly AndroidAgentConnection agent;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public MapLibrary(AndroidAgentConnection owner)
+        {
+            agent = owner;
+        }
+
+        public bool IsRunning(string name) =>
+            (agent._active || agent._dialWanted) && agent._boundTarget == name;
+
+        public Task WithdrawAsync(
+            (Guid Issuer, Guid Subscription) source,
+            IReadOnlyList<string> names,
+            IReadOnlyList<(string Name, int? Priority)> backups,
+            CancellationToken ct)
+        {
+            return agent.WithdrawProfilesAsync(source, names, backups, ct);
+        }
+
+        public Task ResumeAsync(
+            (Guid Issuer, Guid Subscription) source,
+            IReadOnlyList<(string Name, int? Priority)> backups,
+            CancellationToken ct)
+        {
+            return agent.ResumeProfileAsync(source, backups, ct);
+        }
+
         public Task<IReadOnlyCollection<string>> NamesAsync(CancellationToken ct)
         {
             agent.EnsureLoaded();
@@ -6070,6 +6232,12 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             if (!claimed.Write(name, confText, true))
             {
                 throw new InvalidOperationException(Loc.Instance.Get("Agent_NameTaken", name));
+            }
+
+            if (!agent.TrySave())
+            {
+                claimed.Drop(name, () => { });
+                throw new IOException("configuration-add-write-failed");
             }
 
             return Task.CompletedTask;
@@ -6098,6 +6266,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         {
             using var claimed = agent.ClaimConfigNamesOrThrow(name);
             agent.DropLocalConfig(claimed, name);
+            if (!agent.TrySave())
+            {
+                throw new IOException("configuration-drop-write-failed");
+            }
+
             return Task.CompletedTask;
         }
 
@@ -6140,7 +6313,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         return Ok();
     }
 
-    private void DropLocalConfig(ConfigNameClaims.Lease claimed, string name)
+    private void DropLocalConfig(
+        ConfigNameClaims.Lease claimed,
+        string name,
+        bool keepRouting = false)
     {
         if (!claimed.Drop(name, () =>
         {
@@ -6149,7 +6325,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 SelectTarget(null);
             }
 
-            _routingChoices.Choices.Remove(name);
+            if (!keepRouting)
+            {
+                _routingChoices.Choices.Remove(name);
+            }
         }))
         {
             throw new InvalidOperationException("The configuration removal claim is no longer valid.");

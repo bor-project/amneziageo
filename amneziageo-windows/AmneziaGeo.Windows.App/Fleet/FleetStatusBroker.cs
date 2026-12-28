@@ -12,7 +12,7 @@ namespace AmneziaGeo.Windows.App.Fleet;
 /// Answers the window while the machine keeps several tunnels up: the set rides the snapshot, and the requests
 /// that move it are the mode's own. With the flag off it is the broker below it, to the line.
 /// </summary>
-internal sealed class FleetStatusBroker(
+internal sealed partial class FleetStatusBroker(
     GeoFileUpdater geoFileUpdater,
     GeoUpdateChecker geoUpdateChecker,
     AgentControl control,
@@ -85,7 +85,7 @@ internal sealed class FleetStatusBroker(
             SelectedTarget = selected,
             BoundTarget = selected,
             BoundStatus = SetStatus(states),
-            Active = fleet.Wanted.Count > 0,
+            Active = fleet.Wanted.Count > 0 || fleet.HoldingWithdrawal,
             ConnectFailed = standing?.ConnectFailed ?? false,
             DisconnectFailed = standing?.DisconnectFailed ?? false,
         };
@@ -148,7 +148,7 @@ internal sealed class FleetStatusBroker(
             // shows: one selected server standing idle beside a live set would otherwise leave it saying
             // "connecting" for as long as the set is up.
             BoundStatus = SetStatus(states),
-            Active = fleet.Wanted.Count > 0,
+            Active = fleet.Wanted.Count > 0 || fleet.HoldingWithdrawal,
             // The mark of a pending reconnect reads every tunnel of the set.
             RestartRequired = live.RestartRequired,
             ConnectFailed = standing?.ConnectFailed ?? false,
@@ -363,6 +363,14 @@ internal sealed class FleetStatusBroker(
     private async Task EditStoredSetAsync(Func<FleetControl, bool> edit, CancellationToken ct)
     {
         var store = CurrentScope.Store;
+        await EditStoredSetAsync(store, edit, ct).ConfigureAwait(false);
+    }
+
+    private static async Task EditStoredSetAsync(
+        IStateStore store,
+        Func<FleetControl, bool> edit,
+        CancellationToken ct)
+    {
         var written = new Dictionary<string, string>(StringComparer.Ordinal);
         var stored = new FleetControl(new FleetLive());
         stored.Restore(await FleetStore.ReadAsync(store, written, ct).ConfigureAwait(false));
@@ -565,7 +573,9 @@ internal sealed class FleetStatusBroker(
             return new IpcAck(false, $"unknown config: {name}");
         }
 
-        if (fleet.SetRole(name, role, out var revision))
+        var changed = fleet.SetRole(name, role, out var revision);
+        await RememberPriorityAsync([name], ct).ConfigureAwait(false);
+        if (changed)
         {
             log.LogInformation("'{Name}' is the {Role} server from now on", name, TunnelRoles.Of(role));
             if (!await SettledAsync(revision, ct).ConfigureAwait(false))
@@ -665,7 +675,9 @@ internal sealed class FleetStatusBroker(
             return new IpcAck(false, $"unknown config: {name}");
         }
 
-        if (fleet.Place(name, slot, out var revision))
+        var changed = fleet.Place(name, slot, out var revision);
+        await RememberPriorityAsync([name], ct).ConfigureAwait(false);
+        if (changed)
         {
             log.LogInformation("'{Name}' stands at place {Slot} of the set from now on", name, slot);
             if (!await SettledAsync(revision, ct).ConfigureAwait(false))
@@ -694,6 +706,7 @@ internal sealed class FleetStatusBroker(
         }
 
         fleet.SetOrder([.. names]);
+        await RememberPriorityAsync(names, ct).ConfigureAwait(false);
         return new IpcAck(true, "reordered");
     }
 
@@ -738,6 +751,11 @@ internal sealed class FleetStatusBroker(
     // none does: what the machine sends goes through it. Each server writes its own state on its own card.
     private string SetStatus(IReadOnlyList<TunnelState> states)
     {
+        if (fleet.HoldingWithdrawal)
+        {
+            return ConnectionStatus.Connecting;
+        }
+
         var wanted = fleet.Wanted;
         if (wanted.Count == 0)
         {

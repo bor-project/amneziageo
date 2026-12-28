@@ -111,14 +111,22 @@ public sealed partial class SubscriptionRefresher
                         ct.ThrowIfCancellationRequested();
                     }
                     catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException
-                        or JsonException or CryptographicException or FormatException or ArgumentException or InvalidDataException)
+                        or JsonException or CryptographicException or FormatException or ArgumentException or InvalidDataException or InvalidOperationException)
                     {
                         if (changed.IsCancellationRequested)
                         {
                             continue;
                         }
 
-                        http.ReportChangeFailure(ex);
+                        if (item.Subscription.Personal is null)
+                        {
+                            http.ReportChangeFailure(ex);
+                        }
+                        else
+                        {
+                            http.ReportPersonalFailure(ex);
+                        }
+
                         var key = RetryKey(item);
                         var unsupported = ex is HttpRequestException { StatusCode: HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed };
                         state.Retry[key] = DateTimeOffset.UtcNow.AddSeconds(unsupported ? 300 : 25);
@@ -141,7 +149,7 @@ public sealed partial class SubscriptionRefresher
                 var subscription = batch.Key;
                 var notices = batch.ToArray();
                 var result = await LockedAsync(() => ApplyNoticesAsync(subscription, notices, enabled, ct), ct).ConfigureAwait(false);
-                if (result.Updated > 0 || result.Added > 0 || result.Gone > 0)
+                if (subscription.Personal is not null || result.Updated > 0 || result.Added > 0 || result.Gone > 0)
                 {
                     await applied(result, subscription.Name).ConfigureAwait(false);
                 }
@@ -199,6 +207,13 @@ public sealed partial class SubscriptionRefresher
         {
             if (subscription.Fault.Length != 0 || subscription.Expires <= DateTimeOffset.UtcNow)
             {
+                continue;
+            }
+
+            if (subscription.Personal is not null)
+            {
+                var personal = new Listener(subscription, subscription.Offered);
+                listeners.Add(personal);
                 continue;
             }
 
@@ -309,6 +324,15 @@ public sealed partial class SubscriptionRefresher
         if (listener.Source is not { } source || listener.Entry is not { } entry)
         {
             var subscription = listener.Subscription;
+            if (subscription.Personal is { } personal)
+            {
+                var invitation = PersonalInvitation.Parse(personal.Invitation);
+                var timeout = TimeSpan.FromSeconds(31);
+                var client = await PersonalFeedClient.OpenAsync(http, store, invitation, subscription, timeout, ct).ConfigureAwait(false);
+                var updated = personal.Retry || await client.WaitAsync(ct).ConfigureAwait(false);
+                return updated ? new Notice(listener, listener.Known, personal.Version) : null;
+            }
+
             using var head = new HttpRequestMessage(HttpMethod.Head, subscription.Url);
             var feed = await SourceAsync(subscription, ct).ConfigureAwait(false);
             if (feed is null || listener.Baseline is not { } baseline || !baseline.Members.SequenceEqual(feed.Members))
@@ -371,6 +395,12 @@ public sealed partial class SubscriptionRefresher
             || !await enabled(ct).ConfigureAwait(false))
         {
             return Stale();
+        }
+
+        if (subscription.Personal is not null)
+        {
+            var request = new PersonalRequest(subscription);
+            return await SyncPersonalAsync(request, ct).ConfigureAwait(false);
         }
 
         var full = notices.FirstOrDefault(one => one.Listener.Source is null);

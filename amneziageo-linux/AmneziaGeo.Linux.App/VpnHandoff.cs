@@ -9,6 +9,7 @@ internal sealed class VpnHandoff(AgentLog log, string device)
 {
     private const string Table = "amneziageo_handoff";
     private readonly HashSet<IPEndPoint> _destinations = [];
+    private readonly HashSet<IPEndPoint> _httpsOnly = [];
 
     public bool Active { get; private set; }
 
@@ -25,11 +26,16 @@ internal sealed class VpnHandoff(AgentLog log, string device)
         }
 
         _destinations.Clear();
+        _httpsOnly.Clear();
         Active = await ApplyAsync().ConfigureAwait(false);
         return Active;
     }
 
-    public async Task AllowAsync(string host, int port, CancellationToken ct)
+    public async Task AllowAsync(
+        string host,
+        int port,
+        CancellationToken ct,
+        bool httpsOnly = false)
     {
         if (!Active || string.IsNullOrWhiteSpace(host) || port is < 1 or > 65535)
         {
@@ -46,7 +52,19 @@ internal sealed class VpnHandoff(AgentLog log, string device)
             {
                 if (!IPAddress.IsLoopback(ip) && !ip.IsIPv6LinkLocal)
                 {
-                    changed |= _destinations.Add(new IPEndPoint(ip, port));
+                    var endpoint = new IPEndPoint(ip, port);
+                    if (_destinations.Add(endpoint))
+                    {
+                        changed = true;
+                        if (httpsOnly)
+                        {
+                            _httpsOnly.Add(endpoint);
+                        }
+                    }
+                    else if (!httpsOnly)
+                    {
+                        changed |= _httpsOnly.Remove(endpoint);
+                    }
                 }
             }
 
@@ -67,9 +85,11 @@ internal sealed class VpnHandoff(AgentLog log, string device)
         foreach (var point in _destinations)
         {
             var family = point.AddressFamily == AddressFamily.InterNetworkV6 ? "ip6" : "ip";
-            var ip = new IPAddress(point.Address.GetAddressBytes());
+            var bytes = point.Address.GetAddressBytes();
+            var ip = new IPAddress(bytes);
+            var transport = _httpsOnly.Contains(point) ? "tcp" : "{ tcp, udp }";
             rules.AppendLine(CultureInfo.InvariantCulture,
-                $"meta skuid 0 {family} daddr {ip} meta l4proto {{ tcp, udp }} th dport {point.Port} accept");
+                $"meta skuid 0 {family} daddr {ip} meta l4proto {transport} th dport {point.Port} accept");
         }
 
         var script = $$"""
@@ -118,6 +138,7 @@ internal sealed class VpnHandoff(AgentLog log, string device)
         }
 
         _destinations.Clear();
+        _httpsOnly.Clear();
         Active = false;
     }
 }

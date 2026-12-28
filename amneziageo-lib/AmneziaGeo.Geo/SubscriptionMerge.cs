@@ -205,6 +205,18 @@ public static class SubscriptionMerge
         return map;
     }
 
+    internal static string PersonalIdentity(string text)
+    {
+        if (XrayLinkCodec.TryRead(text, out var endpoint))
+        {
+            var credential = XrayLinkCodec.Credential(endpoint);
+            var identity = $"{endpoint.Scheme}:{credential}";
+            return Digest(identity);
+        }
+
+        return KeyRemark(text);
+    }
+
     private static string XrayIdentity(Uri endpoint)
     {
         var query = System.Web.HttpUtility.ParseQueryString(endpoint.Query);

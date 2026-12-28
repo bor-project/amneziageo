@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using AmneziaGeo.Cli;
 using AmneziaGeo.Dal;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using Xunit;
@@ -61,6 +62,57 @@ public sealed class SubscriptionRedactionTests
         Assert.DoesNotContain(Secret, masked, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("X-Hwid")]
+    [InlineData("X-AmneziaGeo-Installation")]
+    [InlineData("x-amneziageo-device-name")]
+    [InlineData(PersonalSubscriptionState.InstallationKey)]
+    [InlineData(XrayOrigin.InstallationKey)]
+    public void PersonalIdentityIsHiddenFromBroadcastsAndDiagnostics(string name)
+    {
+        var header = $"request {name}: {Secret}";
+        var setting = $"stored {name}={Secret}";
+        var document = new Dictionary<string, string>
+        {
+            [name] = Secret,
+            ["line"] = header,
+            ["X-AmneziaGeo-Version"] = "47",
+        };
+        var json = JsonSerializer.Serialize(document);
+
+        foreach (var value in new[] { header, setting, json })
+        {
+            var masked = CliSecrets.Mask(value);
+            var redacted = DiagnosticsBundle.Redact(value);
+            Assert.DoesNotContain(Secret, masked, StringComparison.Ordinal);
+            Assert.DoesNotContain(Secret, redacted, StringComparison.Ordinal);
+            if (value == json)
+            {
+                AssertVersion(masked);
+                AssertVersion(redacted);
+            }
+        }
+
+        static void AssertVersion(string value)
+        {
+            using var parsed = JsonDocument.Parse(value);
+            var version = parsed.RootElement.GetProperty("X-AmneziaGeo-Version").GetString();
+            Assert.Equal("47", version);
+        }
+    }
+
+    [Theory]
+    [InlineData("Authorization: Bearer " + Secret)]
+    [InlineData("""{"X-AmneziaGeo-Installation":["hidden-feed-key"]}""")]
+    [InlineData("https://panel.example/sub/personal/id?format=mixed#ag2.issuer.key." + Secret)]
+    public void PersonalCredentialsAreNotDisclosed(string text)
+    {
+        var masked = CliSecrets.Mask(text);
+        var redacted = DiagnosticsBundle.Redact(text);
+        Assert.DoesNotContain(Secret, masked, StringComparison.Ordinal);
+        Assert.DoesNotContain(Secret, redacted, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BroadcastSubscriptionListKeepsCountsButNotTheFeedToken()
     {
@@ -90,6 +142,8 @@ public sealed class SubscriptionRedactionTests
             await logs.InitializeAsync().ConfigureAwait(false);
             var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             logs.AppendAgent(timestamp, 5, "subscription", Feed);
+            const string installation = "X-AmneziaGeo-Installation: " + Secret;
+            logs.AppendAgent(timestamp, 5, "subscription", installation);
             await logs.FlushAsync().ConfigureAwait(false);
             var bundle = new DiagnosticsBundle(store, logs);
             var sources = new BundleSources(Runtime: _ => Task.FromResult(Signed));

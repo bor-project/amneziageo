@@ -293,6 +293,12 @@ internal sealed class ConfigRepository(IStateStore store, ServiceManager service
     private async Task SeedIpv6DefaultAsync(string name, string text, CancellationToken ct)
     {
         await TransportProxyCatalog.For(store).EnsureSelectionAsync(name, ct).ConfigureAwait(false);
+        var existing = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            return;
+        }
+
         await store.SetConfigTransportAsync(new ConfigTransport(name, false, UseIpv6: Ipv6Plan.Available(text))
         {
             Ipv6Mode = Ipv6Mode.Auto,

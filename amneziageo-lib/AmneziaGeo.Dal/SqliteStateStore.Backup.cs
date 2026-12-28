@@ -11,6 +11,7 @@ public sealed partial class SqliteStateStore
         ("settings", "value"),
         ("configs", "text"),
         ("subscriptions", "url"),
+        ("subscriptions", "personal_state"),
         ("subscription_configs", "profile"),
     ];
 
@@ -69,7 +70,7 @@ public sealed partial class SqliteStateStore
         string path,
         CancellationToken ct)
     {
-        var id = await current.GetSettingAsync(XrayOrigin.InstallationKey, ct).ConfigureAwait(false);
+        string[] keys = [XrayOrigin.InstallationKey, PersonalSubscriptionState.InstallationKey];
         var options = new SqliteConnectionStringBuilder
         {
             DataSource = path,
@@ -89,20 +90,27 @@ public sealed partial class SqliteStateStore
                     PRAGMA journal_mode = DELETE;
                     DELETE FROM settings WHERE key = $device;
                     """;
-                command.Parameters.AddWithValue("$device", XrayOrigin.InstallationKey);
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                if (id is null)
-                {
-                    return;
-                }
-
+                var remove = command.CommandText;
                 var target = new PrivateValues(path);
-                var value = target.Seal(id);
-                var now = Timestamp();
-                command.CommandText = "INSERT INTO settings (key, value, updated_at) VALUES ($device, $value, $now);";
-                command.Parameters.AddWithValue("$value", value);
-                command.Parameters.AddWithValue("$now", now);
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                foreach (var key in keys)
+                {
+                    command.Parameters.Clear();
+                    command.CommandText = remove;
+                    command.Parameters.AddWithValue("$device", key);
+                    await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    var id = await current.GetSettingAsync(key, ct).ConfigureAwait(false);
+                    if (id is null)
+                    {
+                        continue;
+                    }
+
+                    var value = target.Seal(id);
+                    var now = Timestamp();
+                    command.CommandText = "INSERT INTO settings (key, value, updated_at) VALUES ($device, $value, $now);";
+                    command.Parameters.AddWithValue("$value", value);
+                    command.Parameters.AddWithValue("$now", now);
+                    await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
             }
         }
     }
@@ -118,9 +126,10 @@ public sealed partial class SqliteStateStore
             command.CommandText = """
                 PRAGMA journal_mode = DELETE;
                 PRAGMA secure_delete = ON;
-                DELETE FROM settings WHERE key = $device;
+                DELETE FROM settings WHERE key IN ($device, $personal);
                 """;
             command.Parameters.AddWithValue("$device", XrayOrigin.InstallationKey);
+            command.Parameters.AddWithValue("$personal", PersonalSubscriptionState.InstallationKey);
             await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 

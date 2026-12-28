@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Cli;
@@ -15,7 +16,12 @@ public static class CliSecrets
     private static readonly string[] _names =
         ["credential", "credentials", "password", "privatekey", "presharedkey", "proxycredentials",
          "ticket", "ag-hello", "x-hwid", "hwid", "originlink", "pass", "payload", "signature", "uuid", "outbounds",
+         "x-amneziageo-installation", "x-amneziageo-device-name", PersonalSubscriptionState.InstallationKey, XrayOrigin.InstallationKey,
          "authorization", "token", "accesstoken", "refreshtoken", "subscriptionurl"];
+
+    private static readonly Regex _deviceSecrets = new(
+        @"(\b(?:x-hwid|x-amneziageo-(?:installation|device-name)|(?:personal|xray)-installation)\s*[:=]\s*|\bbearer\s+)[a-z0-9._~+/=\-]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     private static readonly string[] _lines = ["PrivateKey", "PresharedKey"];
 
@@ -76,7 +82,7 @@ public static class CliSecrets
         }
         else if (node is JsonValue scalar && scalar.TryGetValue<string>(out var text))
         {
-            var clean = HasLink(text) ? Hidden : DiagnosticLinks.Redact(text);
+            var clean = HasLink(text) ? Hidden : HideText(text);
             if (clean != text)
             {
                 node.ReplaceWith(clean);
@@ -95,6 +101,13 @@ public static class CliSecrets
     }
 
     private static bool HasLink(string text) => _links.Any(scheme => text.Contains(scheme, StringComparison.OrdinalIgnoreCase));
+
+    private static string HideText(string text)
+    {
+        var redacted = DiagnosticLinks.Redact(text);
+        const string replacement = "$1" + Hidden;
+        return _deviceSecrets.Replace(redacted, replacement);
+    }
 
     private static string HideLines(string text)
     {
@@ -130,7 +143,7 @@ public static class CliSecrets
             return Hidden;
         }
 
-        line = DiagnosticLinks.Redact(line);
+        line = HideText(line);
         var equals = line.IndexOf('=');
         if (equals <= 0)
         {

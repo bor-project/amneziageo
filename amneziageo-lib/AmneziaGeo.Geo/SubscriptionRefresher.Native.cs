@@ -36,6 +36,11 @@ public sealed partial class SubscriptionRefresher
         CancellationToken ct,
         Subscription? previous = null)
     {
+        if (subscription.Personal is not null || PersonalInvitation.LooksLike(subscription.Url))
+        {
+            return null;
+        }
+
         var address = new Uri(subscription.Url);
         var format = SubscriptionCodec.Format(address);
         var members = await store.ListSubscriptionMembersAsync(subscription.Name, ct).ConfigureAwait(false);

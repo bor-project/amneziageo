@@ -33,20 +33,27 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
                     return false;
                 }
 
-                var command = connection.CreateCommand();
-                await using (command.ConfigureAwait(false))
+                if (next is null || !ReferenceEquals(before, after))
                 {
-                    command.Transaction = transaction;
-                    command.CommandText = next is null
-                        ? "DELETE FROM subscription_configs WHERE subscription = $name; DELETE FROM subscriptions WHERE name = $name;"
-                        : "DELETE FROM subscription_configs WHERE subscription = $name;";
-                    command.Parameters.AddWithValue("$name", name);
-                    await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    var command = connection.CreateCommand();
+                    await using (command.ConfigureAwait(false))
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = next is null
+                            ? "DELETE FROM subscription_configs WHERE subscription = $name; DELETE FROM subscriptions WHERE name = $name;"
+                            : "DELETE FROM subscription_configs WHERE subscription = $name;";
+                        command.Parameters.AddWithValue("$name", name);
+                        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    }
                 }
 
-                if (next is not null)
+                if (next is not null && next != expected)
                 {
                     await WriteSubscriptionAsync(connection, transaction, next, ct).ConfigureAwait(false);
+                }
+
+                if (next is not null && !ReferenceEquals(before, after))
+                {
                     foreach (var member in after)
                     {
                         await WriteMemberAsync(connection, transaction, member, ct).ConfigureAwait(false);
@@ -86,7 +93,7 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
             command.CommandText =
                 """
                 SELECT name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error,
-                       revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope
+                       revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope, personal_state
                 FROM subscriptions
                 ORDER BY name;
                 """;
@@ -117,10 +124,14 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
                     var appliedText = reader.GetString(16);
                     var applied = ReadMoment(appliedText);
                     var scope = reader.GetString(17);
+                    var raw = reader.GetString(18);
+                    var data = _privateValues.Open(raw);
+                    var personal = data.Length == 0 ? null
+                        : JsonSerializer.Deserialize<PersonalSubscriptionState>(data) ?? throw new InvalidDataException("Invalid subscription state.");
                     var url = _privateValues.Open(address);
                     var item = new Subscription(
                         name, url, title, hours, upload, download, total, expires, checkedAt, lastError,
-                        revision, offered, pin, fromHello, fault, detail, applied) { CacheScope = scope };
+                        revision, offered, pin, fromHello, fault, detail, applied) { CacheScope = scope, Personal = personal };
                     subscriptions.Add(item);
                 }
             }
@@ -141,8 +152,8 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
             command.Transaction = transaction;
             command.CommandText =
                 """
-                INSERT INTO subscriptions (name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error, revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope, created_at, updated_at)
-                VALUES ($name, $url, $title, $interval, $upload, $download, $total, $expires, $checked, $error, $revision, $offered, $pin, $hello, $fault, $faultDetail, $applied, $scope, $updated, $updated)
+                INSERT INTO subscriptions (name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error, revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope, personal_state, created_at, updated_at)
+                VALUES ($name, $url, $title, $interval, $upload, $download, $total, $expires, $checked, $error, $revision, $offered, $pin, $hello, $fault, $faultDetail, $applied, $scope, $personal, $updated, $updated)
                 ON CONFLICT(name) DO UPDATE SET
                     url            = excluded.url,
                     title          = excluded.title,
@@ -161,9 +172,13 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
                     fault_detail   = excluded.fault_detail,
                     linked_applied_at = excluded.linked_applied_at,
                     cache_scope    = excluded.cache_scope,
+                    personal_state = excluded.personal_state,
                     updated_at     = excluded.updated_at;
                 """;
             command.Parameters.AddWithValue("$name", subscription.Name);
+            var data = subscription.Personal is null ? string.Empty : JsonSerializer.Serialize(subscription.Personal);
+            var personal = _privateValues.Seal(data);
+            command.Parameters.AddWithValue("$personal", personal);
             var address = _privateValues.Seal(subscription.Url);
             command.Parameters.AddWithValue("$url", address);
             command.Parameters.AddWithValue("$scope", subscription.CacheScope);

@@ -1,5 +1,6 @@
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Windows.App.Fleet;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -94,6 +95,54 @@ public sealed class SubscriptionStoreTests : IAsyncLifetime
         var stored = Assert.Single(await _store.ListSubscriptionsAsync());
         Assert.Equal("https://host/sub/y", stored.Url);
         Assert.Equal(6, stored.IntervalHours);
+    }
+
+    [Fact]
+    public async Task WithdrawalRemovesOnlyTheCredentialAndKeepsLocalRouting()
+    {
+        var token = CancellationToken.None;
+        await _store.SaveConfigAsync("home", "previous", token).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "home", 17L, token).ConfigureAwait(false);
+        await _store.WithdrawConfigAsync("home", token).ConfigureAwait(false);
+        await _store.WithdrawConfigAsync("home", token).ConfigureAwait(false);
+
+        var removed = await _store.GetConfigTextAsync("home", token).ConfigureAwait(false);
+        Assert.Null(removed);
+
+        await _store.SaveConfigAsync("home", "replacement", token).ConfigureAwait(false);
+        var list = await ConfigRouting.SelectedListAsync(_store, "home", token).ConfigureAwait(false);
+        Assert.Equal(17L, list);
+    }
+
+    [Fact]
+    public async Task ManualPriorityBelongsToTheSourceAndMemberAcrossLocalRenames()
+    {
+        var token = CancellationToken.None;
+        var server = Guid.NewGuid();
+        var personal = new PersonalProfileState(server, "xray", 1, "v1", 1);
+        var profile = new SubscriptionProfile("member", 1)
+        {
+            Issuer = "panel",
+            SourceId = "source",
+            Personal = personal,
+        };
+        var first = new SubscriptionMember("personal", "edge", "home") { Profile = profile };
+        await _store.SaveSubscriptionMemberAsync(first, token).ConfigureAwait(false);
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        fleet.Place("home", 0);
+        await PersonalPriorities.RememberAsync(_store, fleet, ["home"], token).ConfigureAwait(false);
+        await _store.RenameSubscriptionMemberAsync("home", "renamed", token).ConfigureAwait(false);
+        var secondProfile = profile with { SourceId = "other" };
+        var second = new SubscriptionMember("another", "edge", "home") { Profile = secondProfile };
+        await _store.SaveSubscriptionMemberAsync(second, token).ConfigureAwait(false);
+
+        var slots = await PersonalPriorities.ResolveAsync(_store, [("renamed", 1), ("home", 2)], token)
+            .ConfigureAwait(false);
+
+        Assert.Equal(2, slots.Count);
+        Assert.Equal(0, slots[0].LocalSlot);
+        Assert.Null(slots[1].LocalSlot);
     }
 
     [Fact]

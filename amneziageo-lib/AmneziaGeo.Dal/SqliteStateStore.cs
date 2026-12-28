@@ -16,6 +16,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
 
     private static bool PrivateSetting(string key) =>
         key == XrayOrigin.InstallationKey || key.StartsWith(XrayOrigin.Prefix, StringComparison.Ordinal)
+        || key == PersonalSubscriptionState.InstallationKey
         || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal);
 
     private readonly string _connectionString = new SqliteConnectionStringBuilder
@@ -439,6 +440,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
             await AddColumnAsync(connection, schema, "subscriptions", "linked_applied_at", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscriptions", "fault_detail", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscriptions", "cache_scope", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
+            await AddColumnAsync(connection, schema, "subscriptions", "personal_state", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscription_configs", "profile", "TEXT NOT NULL DEFAULT ''", ct).ConfigureAwait(false);
             await AddColumnAsync(connection, schema, "subscription_configs", "position", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
 
@@ -2131,7 +2133,7 @@ public sealed partial class SqliteStateStore(string databasePath, bool legacyIpv
                 var protect = PrivateSetting(key) && (!key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal)
                     || value.Contains("\"xrayProfile\"", StringComparison.Ordinal));
                 var saved = protect ? _privateValues.Seal(value) : value;
-                if (key == XrayOrigin.InstallationKey)
+                if (key is XrayOrigin.InstallationKey or PersonalSubscriptionState.InstallationKey)
                 {
                     command.CommandText = "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ($key, $value, $updated);";
                 }

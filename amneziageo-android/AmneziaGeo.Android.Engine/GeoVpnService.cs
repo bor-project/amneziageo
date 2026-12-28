@@ -392,7 +392,7 @@ public sealed partial class GeoVpnService : VpnService
         _screenOn = (GetSystemService(PowerService) as PowerManager)?.IsInteractive ?? true;
         _queries = new VpnBridge.Listener { Handler = Answer };
         VpnBridge.Listen(this, _queries, VpnBridge.ActionQuery);
-        _stops = new VpnBridge.Listener { Handler = _ => Stop() };
+        _stops = new VpnBridge.Listener { Handler = HandleStop };
         VpnBridge.Listen(this, _stops, VpnBridge.ActionStop);
         _proxySettings = new VpnBridge.Listener { Handler = _ => ApplyProxy() };
         VpnBridge.Listen(this, _proxySettings, VpnBridge.ActionProxy);
@@ -876,8 +876,7 @@ public sealed partial class GeoVpnService : VpnService
         var refused = false;
         lock (_dialGate)
         {
-            if ((repair && _dialRequest is { } current && current.SessionId != request.SessionId)
-                || (onlyCurrent && _dialRequest?.SessionId != request.SessionId))
+            if ((repair || onlyCurrent) && _dialRequest?.SessionId != request.SessionId)
             {
                 refused = true;
             }
@@ -4780,6 +4779,28 @@ public sealed partial class GeoVpnService : VpnService
             AllowSignalDisconnect: intent.GetBooleanExtra(ExtraAllowSignalDisconnect, true));
     }
 
+    private void HandleStop(Intent intent)
+    {
+        if (intent.GetStringExtra(VpnBridge.ExtraCommandId) is not { } id)
+        {
+            Stop();
+            return;
+        }
+
+        var current = DialState().Request;
+        var requested = VpnBridge.ReadCommand<string[]>(id);
+        if (current is null || requested is not [var name, var session]
+            || current.Name != name || session.Length > 0 && current.SessionId != session)
+        {
+            VpnBridge.WriteCommandResult(id, "changed");
+            return;
+        }
+
+        Teardown(VpnStage.Disconnected, null, sessionId: current.SessionId, withdrawn: true);
+        var reply = _stage == VpnStage.Connecting ? "held" : "stopped";
+        VpnBridge.WriteCommandResult(id, reply);
+    }
+
     // The stop the user asked for: what it takes down must not come back with always-on or after a kill.
     private void Stop()
     {
@@ -4844,12 +4865,26 @@ public sealed partial class GeoVpnService : VpnService
         VpnBridge.PublishLink(this, handshake, reading);
     }
 
-    private void Teardown(VpnStage stage, string? detail, string? reason = null, string? sessionId = null)
+    private void Teardown(
+        VpnStage stage,
+        string? detail,
+        string? reason = null,
+        string? sessionId = null,
+        bool withdrawn = false)
     {
         var currentSession = DialState().Request?.SessionId;
         if (sessionId is not null && sessionId != currentSession)
         {
             return;
+        }
+
+        if (withdrawn)
+        {
+            lock (_dialGate)
+            {
+                _dialRequest = null;
+                _dialRepair = false;
+            }
         }
 
         VpnBridge.ClearRunningTransport(sessionId ?? currentSession);
@@ -4859,12 +4894,22 @@ public sealed partial class GeoVpnService : VpnService
         _unvalidatedSince = 0;
         _unvalidatedNoted = false;
         Release();
-        _hold.Released();
-        Unhold();
         _session.Closed();
         KeepMarks();
         _guard.RemoveCallbacksAndMessages(null);
         TunnelGuard.Disarm(this);
+        if (withdrawn && _hold.Active && _heldTun is not null)
+        {
+            _hold.Stalled();
+            _noticeName = "AmneziaGeo";
+            _retry = 0;
+            _retryPathIssue = DialPathIssue.None;
+            Publish(VpnStage.Connecting, null);
+            return;
+        }
+
+        _hold.Released();
+        Unhold();
         LeaveNotice(stage);
         Publish(stage, detail, reason);
         StopSelf();

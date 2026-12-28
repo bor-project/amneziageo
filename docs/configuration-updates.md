@@ -2,6 +2,31 @@
 
 Windows and Linux agents run scheduled checks at startup and while the agent is running, including with the window closed. Android checks when the activity enters the foreground and periodically while it remains there. The subscription auto-refresh setting and provider or local interval apply on all three platforms. The VPN can be disconnected. Apple clients have a separate lifecycle.
 
+## Personal subscriptions
+
+One AmneziaGeo invitation can supply both AmneziaWG and Xray profiles. Import the full invitation,
+including its fragment. Keep it private. The agent stores the invitation separately from the address
+shown in the subscription list. Importing it again on the same installation refreshes the same
+subscription. A device awaiting approval can receive its first profiles without another import.
+
+The agent checks the signed manifest against the publisher, subscription, device and previously
+accepted version. It uses only mirrors authorized in a verified manifest. A profile keeps its local
+name and preferences when its server name or position in the list changes. A transport change that
+needs confirmation remains staged until the user applies that revision.
+
+If one file fails to download or validate, other profiles can still update. The agent retries unfinished
+work even when the server reports an unchanged list. It records the version applied locally separately
+from the version acknowledged by the publisher. A lost acknowledgement does not require the files
+to be installed again.
+
+A missing or pending file alone does not remove a working profile. A signed withdrawal retires the
+specified generation. A blocked or revoked device loses access to all profiles from that subscription.
+If the active profile is withdrawn, the agent looks for an eligible backup. With traffic protection
+enabled, the agent can keep traffic on hold until a replacement is ready. A manual disconnect
+cancels the pending switch.
+
+## Other subscriptions
+
 Scheduled auto-refresh checks the installed members of each subscription. If fresh hello responses carry matching per-configuration revisions for every installed member, it records a successful check without fetching the subscription. Otherwise it fetches using the stored certificate settings, compares the revision against any fresh hello revision available for that member, validates changed files, and preserves local changes made during the check. A legacy provider without the per-configuration field uses the subscription download and normal comparison path.
 
 A successful rewrite of an installed file retains its name and separately stored routing, DNS and proxy preferences. The runtime reapplies the affected active profile. An inactive profile is updated without starting a VPN. Identical revisions do not restart the tunnel. A failed read or validation leaves the existing configuration available for a later check. Scheduled checks cover installed profiles. Use a manual refresh to reconcile the entire list, including removals.

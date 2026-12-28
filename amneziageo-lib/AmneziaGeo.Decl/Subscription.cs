@@ -33,7 +33,13 @@ public sealed record Subscription(
     /// <summary>
     /// Whether the server holds another revision than the one read last.
     /// </summary>
-    public bool Stale => Offered.Length > 0 && (Revision.Length > 0 || FromHello && SubscriptionCodec.IsRevision(Offered, 32)) && !string.Equals(Revision, Offered, StringComparison.Ordinal);
+    public bool Stale => Personal is not null
+        ? Personal.Version != Personal.AppliedVersion
+        : Offered.Length > 0 && (Revision.Length > 0 || FromHello && SubscriptionCodec.IsRevision(Offered, 32))
+            && !string.Equals(Revision, Offered, StringComparison.Ordinal);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PersonalSubscriptionState? Personal { get; init; }
 
     public string CacheScope { get; init; } = string.Empty;
 
@@ -63,6 +69,7 @@ public sealed record SubscriptionProfile(string Id, int Position)
     public string AnnouncedHash { get; init; } = string.Empty;
     public string InitialHash { get; init; } = string.Empty;
     public string AppliedHash { get; init; } = string.Empty;
+    public PersonalProfileState? Personal { get; init; }
     public string Allowed { get; init; } = string.Empty;
 
     public override string ToString() => Id;

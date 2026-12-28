@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Security;
+using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -106,10 +107,32 @@ public sealed class GeoHttp(
 
     internal HttpClient? SubscriptionTransport { get; init; }
 
-    internal Task<HttpResponseMessage> ReadSubscriptionAsync(HttpRequestMessage request, string pin, CancellationToken ct)
+    internal Task<HttpResponseMessage> ReadSubscriptionAsync(
+        HttpRequestMessage request,
+        string pin,
+        CancellationToken ct,
+        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
-        var client = SubscriptionTransport ?? _proven.GetOrAdd("subscription:" + pin, _ => CreateSubscriptionClient(pin));
-        return client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
+        var key = "subscription:" + pin;
+        var client = SubscriptionTransport ?? _proven.GetOrAdd(key, _ => CreateSubscriptionClient(pin));
+        return client.SendAsync(request, completion, ct);
+    }
+
+    internal void ReportPersonalFailure(Exception error)
+    {
+        if (!logger.IsEnabled(LogLevel.Debug))
+        {
+            return;
+        }
+
+        var type = error.GetType().Name;
+        var redacted = new HttpRequestException(type);
+        if (error.StackTrace is { } trace)
+        {
+            ExceptionDispatchInfo.SetRemoteStackTrace(redacted, trace);
+        }
+
+        logger.LogDebug(redacted, "Personal subscription request failed");
     }
 
     internal void ReportChangeFailure(Exception error) =>

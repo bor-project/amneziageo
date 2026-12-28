@@ -1,4 +1,5 @@
 using AmneziaGeo.Dal;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Windows.App;
 
 using Microsoft.Data.Sqlite;
@@ -54,6 +55,23 @@ public sealed class RuntimeDataWipeTests : IDisposable
     }
 
     [Fact]
+    public async Task Reset_KeepsTheDeviceIdentityForBothSubscriptionFormats()
+    {
+        await SeedAsync().ConfigureAwait(false);
+        var originalXray = Setting(XrayOrigin.InstallationKey);
+        var originalPersonal = Setting(PersonalSubscriptionState.InstallationKey);
+        Assert.NotNull(originalXray);
+        Assert.NotNull(originalPersonal);
+
+        InstallerMaintenance.WipeRuntimeData(User, Machine);
+
+        var keptXray = Setting(XrayOrigin.InstallationKey);
+        var keptPersonal = Setting(PersonalSubscriptionState.InstallationKey);
+        Assert.Equal(originalXray, keptXray);
+        Assert.Equal(originalPersonal, keptPersonal);
+    }
+
+    [Fact]
     public async Task Reset_KeepsTheGeoCacheTheLogsAndTheTunnelState()
     {
         await SeedAsync();
@@ -103,6 +121,8 @@ public sealed class RuntimeDataWipeTests : IDisposable
         await store.SetSettingAsync("log-level", "info");
         await store.SetSettingAsync("geo-last-refresh", "1");
         await store.SetSettingAsync("not-a-machine-key", "kept");
+        await store.SetSettingAsync(XrayOrigin.InstallationKey, "installed").ConfigureAwait(false);
+        await store.SetSettingAsync(PersonalSubscriptionState.InstallationKey, "device").ConfigureAwait(false);
         store.ClearPool();
 
         foreach (var name in new[] { "state.db.legacy", "machine.db.pre-profiles.bak", "machine.db.corrupt-20260801-134031", "dns-state-t.txt", "data-root" })

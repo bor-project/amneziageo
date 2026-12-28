@@ -101,6 +101,11 @@ public static partial class SubscriptionBinding
                 ? subscriptions.FirstOrDefault(item => item.Name == bound?.Subscription)
                     ?? subscriptions.FirstOrDefault(item => SubscriptionCodec.SameFeed(item.Url, source.Url))
                 : subscriptions.FirstOrDefault(item => item.Name == member.Subscription);
+            if (held?.Personal is not null)
+            {
+                return false;
+            }
+
             if (member is not null && (held is null || member.MemberId.Length > 0 && member.MemberId != ticket.Member
                 || member.Issuer.Length > 0 && (member.Issuer != issuer || member.SourceId != ticket.Subscription)))
             {
@@ -191,7 +196,7 @@ public static partial class SubscriptionBinding
 
             var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
             var held = subscriptions.SingleOrDefault(item => item.Name == member.Subscription);
-            if (held is null)
+            if (held is null || held.Personal is not null)
             {
                 return false;
             }

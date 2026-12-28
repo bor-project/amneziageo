@@ -1,0 +1,347 @@
+using System.Text;
+using AmneziaGeo.Decl;
+
+namespace AmneziaGeo.Geo;
+
+public sealed partial class SubscriptionRefresher
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private async Task<bool> ApplyPersonalAsync(PersonalRun run, PersonalManifest manifest, CancellationToken ct)
+    {
+        var complete = true;
+        foreach (var item in manifest.Items)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.State != "ready")
+            {
+                complete = false;
+                continue;
+            }
+
+            try
+            {
+                var applied = await SyncProfileAsync(run, manifest, item, ct).ConfigureAwait(false);
+                complete &= applied;
+            }
+            catch (Exception ex) when (PersonalFailure(ex))
+            {
+                http.ReportPersonalFailure(ex);
+                ct.ThrowIfCancellationRequested();
+                complete = false;
+                var reason = PersonalError(ex);
+                run.Errors[item.Id] = reason;
+                if (run.Error.Length == 0)
+                {
+                    run.Error = reason;
+                }
+
+                await RecordProfileErrorAsync(run.Current, item, reason, ct).ConfigureAwait(false);
+            }
+        }
+
+        if (manifest.State == "allowed" && !run.Request.Preview)
+        {
+            var members = await store.ListSubscriptionMembersAsync(run.Current.Name, ct).ConfigureAwait(false);
+            var profiles = await PersonalPrioritiesAsync(manifest, members, ct).ConfigureAwait(false);
+            if (library is IPersonalPriorities priorities)
+            {
+                await priorities.RecommendAsync(profiles, ct).ConfigureAwait(false);
+            }
+
+            if (library is IPersonalRecovery recovery && profiles.Count > 0)
+            {
+                var source = (manifest.Issuer, manifest.Subscription);
+                await recovery.ResumeAsync(source, profiles, ct).ConfigureAwait(false);
+            }
+        }
+
+        return complete;
+    }
+
+    private async Task<bool> SyncProfileAsync(
+        PersonalRun run,
+        PersonalManifest manifest,
+        PersonalItem item,
+        CancellationToken ct)
+    {
+        var source = run.Current;
+        var before = await store.ListSubscriptionMembersAsync(source.Name, ct).ConfigureAwait(false);
+        var key = item.Id.ToString("D");
+        var prior = before.SingleOrDefault(member => member.MemberId == key);
+        var profile = prior?.Profile;
+        var access = profile?.Personal;
+        var selected = run.Request.Apply;
+        var preview = run.Request.Preview || selected is not null && prior?.ConfigName != selected;
+        if (preview && prior is not { Present: true })
+        {
+            return false;
+        }
+
+        var name = prior?.ConfigName ?? await NewPersonalNameAsync(source, manifest, item, ct).ConfigureAwait(false);
+        var generation = ServerOfferStore.CacheGeneration(store, name);
+        var current = await library.TextAsync(name, ct).ConfigureAwait(false);
+        if (preview && current is null)
+        {
+            return false;
+        }
+
+        var available = prior is { Present: true } && current is not null;
+        var interrupted = current is not null && access is { InstallingHash.Length: > 0 }
+            && access.InstallingHash == ConfigurationRevision.Of(current);
+        if (!interrupted && current is not null
+            && (!available || profile is null || !MatchesBoundProfile(current, profile, true, string.Empty)))
+        {
+            throw StaleSnapshot();
+        }
+
+        if (access is not null && available && !interrupted
+            && access.Generation == item.Generation && access.Revision == item.Revision)
+        {
+            if (preview && (access.Priority != item.Priority || profile!.Position != item.Order))
+            {
+                return false;
+            }
+
+            var kept = access with
+            {
+                InstallingHash = string.Empty,
+                Priority = item.Priority,
+                PendingFile = string.Empty,
+                PendingRevision = string.Empty,
+                Error = string.Empty,
+            };
+            var updated = profile! with { Personal = kept, Position = item.Order };
+            if (updated != profile)
+            {
+                await SaveProfileAsync(source, before, name, updated, ct).ConfigureAwait(false);
+                await ConfigurationUpdates.ClearAsync(store, name, ct).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+
+        if (item.Protocol == "xray" && (!run.Request.AllowXray || !PersonalXrayEnabled))
+        {
+            throw new InvalidOperationException(XrayLinkCodec.ImportUnavailableMessageKey);
+        }
+
+        var file = await ReadPersonalFileAsync(run, item, access, ct).ConfigureAwait(false);
+        var text = DecodePersonalFile(item, file, current);
+        var needsEdit = !SubscriptionMerge.SameText(current, text);
+        var hash = ConfigurationRevision.Of(text);
+        if (name == selected)
+        {
+            var expected = run.Request.Expected;
+            if (current is null || expected is null || expected.Revision != hash
+                || expected.BaseRevision != ConfigurationRevision.Of(current))
+            {
+                throw StaleSnapshot();
+            }
+        }
+        else if (needsEdit && current is not null && (preview || RequiresReconnect(name, current, text)))
+        {
+            if (access is null || profile is null)
+            {
+                throw StaleSnapshot();
+            }
+
+            var draft = access with
+            {
+                PendingFile = file,
+                PendingRevision = item.Revision!,
+                Priority = item.Priority,
+                Error = string.Empty,
+            };
+            var staged = profile with { Personal = draft, Position = item.Order };
+            await SaveProfileAsync(source, before, name, staged, ct).ConfigureAwait(false);
+            await ConfigurationUpdates.SaveAsync(store, name, current, text, ct).ConfigureAwait(false);
+            return false;
+        }
+
+        var identity = SubscriptionMerge.PersonalIdentity(text);
+        var applied = new PersonalProfileState(item.Server, item.Protocol, item.Generation, item.Revision!, item.Priority)
+        {
+            CredentialHash = identity,
+        };
+        var replacement = new SubscriptionProfile(key, item.Order)
+        {
+            Issuer = manifest.Issuer.ToString("D"),
+            SourceId = manifest.Subscription.ToString("D"),
+            AppliedHash = hash,
+            Variants = item.Protocol == "xray" ? file : string.Empty,
+            Personal = applied,
+        };
+        if (needsEdit)
+        {
+            var reserved = prior ?? new SubscriptionMember(source.Name, key, name, false);
+            var pending = available && access is not null ? access : applied with { Revision = string.Empty };
+            var installing = pending with
+            {
+                InstallingHash = hash,
+                PendingRevision = item.Revision!,
+                PendingFile = file,
+            };
+            var reservation = profile ?? replacement with { AppliedHash = string.Empty, Variants = string.Empty };
+            var provisional = reservation with { Personal = installing };
+            var entry = reserved with { Profile = provisional };
+            var writing = before.Where(one => one.MemberId != key).Append(entry).ToArray();
+            if (!await SubscriptionBatch.ReplaceAsync(store, source, source, before, writing, ct).ConfigureAwait(false))
+            {
+                throw StaleSnapshot();
+            }
+
+            before = await store.ListSubscriptionMembersAsync(source.Name, ct).ConfigureAwait(false);
+            if (!before.Contains(entry))
+            {
+                throw StaleSnapshot();
+            }
+        }
+
+        var after = ReplaceMember(before, source.Name, name, replacement);
+        var snapshot = new SubscriptionSnapshot([], source.Title, 0, null) { Baseline = before };
+        snapshot.ConfigsBefore[name] = (generation, current);
+        var edits = new List<CatalogEdit>();
+        if (needsEdit)
+        {
+            var edit = new CatalogEdit(name, current, text);
+            edits.Add(edit);
+        }
+
+        var plan = new CatalogPlan(after, edits, [], true);
+        var result = await WriteNativeAsync(source, source, snapshot, plan, ct).ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            throw StaleSnapshot();
+        }
+
+        run.Added += result.Added;
+        run.Changed.AddRange(result.Rewritten);
+        run.AppliedRequested |= name == selected;
+        if (!needsEdit)
+        {
+            await ConfigurationUpdates.ClearAsync(store, name, ct).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    private bool RequiresReconnect(string name, string current, string next)
+    {
+        if (library is not IPersonalRuntime runtime || !runtime.IsRunning(name))
+        {
+            return false;
+        }
+
+        var fields = ConfigurationRevision.Fields(current, next);
+        return ConfigurationRevision.RequiresCoordination(fields);
+    }
+
+    private static async Task<string> ReadPersonalFileAsync(
+        PersonalRun run,
+        PersonalItem item,
+        PersonalProfileState? access,
+        CancellationToken ct)
+    {
+        if (access?.PendingRevision == item.Revision && access is { PendingFile.Length: > 0 })
+        {
+            var draft = StrictUtf8.GetBytes(access.PendingFile);
+            if (SubscriptionCodec.Digest(draft) == item.Revision)
+            {
+                return access.PendingFile;
+            }
+        }
+
+        var bytes = await run.Client.FileAsync(item, ct).ConfigureAwait(false);
+        run.Remaining -= bytes.Length;
+        if (run.Remaining < 0)
+        {
+            throw InvalidSnapshot();
+        }
+
+        return StrictUtf8.GetString(bytes);
+    }
+
+    private static string DecodePersonalFile(PersonalItem item, string file, string? current)
+    {
+        var xray = item.Protocol == "xray";
+        if (!xray && (!file.StartsWith("vpn://", StringComparison.Ordinal) || file.Any(char.IsWhiteSpace)))
+        {
+            throw InvalidSnapshot();
+        }
+
+        var selected = xray ? SelectVariant(file, current, string.Empty) : file;
+        var decoded = VpnLinkCodec.TryDecode(selected) ?? throw InvalidSnapshot();
+        if (XrayClientProfile.IsConfig(decoded.ConfText) != xray)
+        {
+            throw InvalidSnapshot();
+        }
+
+        ProfileImport.Validate(decoded.ConfText);
+        return decoded.ConfText;
+    }
+
+    private async Task<string> NewPersonalNameAsync(
+        Subscription source,
+        PersonalManifest manifest,
+        PersonalItem item,
+        CancellationToken ct)
+    {
+        var names = await library.NamesAsync(ct).ConfigureAwait(false);
+        var taken = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        var members = await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false);
+        foreach (var member in members)
+        {
+            taken.Add(member.ConfigName);
+        }
+
+        var preferred = manifest.Items.Length == 1 ? source.Personal?.FirstName : null;
+        var proposal = preferred ?? item.Name;
+        var fallback = item.Id.ToString("D");
+        var label = ProfileName(proposal, fallback);
+        return SubscriptionMerge.Unique(label, taken);
+    }
+
+    private static SubscriptionMember[] ReplaceMember(
+        IReadOnlyList<SubscriptionMember> before,
+        string source,
+        string name,
+        SubscriptionProfile profile)
+    {
+        var member = new SubscriptionMember(source, profile.Id, name) { Profile = profile };
+        return before.Where(one => one.MemberId != profile.Id).Append(member).ToArray();
+    }
+
+    private async Task SaveProfileAsync(
+        Subscription source,
+        IReadOnlyList<SubscriptionMember> before,
+        string name,
+        SubscriptionProfile profile,
+        CancellationToken ct)
+    {
+        var after = ReplaceMember(before, source.Name, name, profile);
+        if (!await SubscriptionBatch.ReplaceAsync(store, source, source, before, after, ct).ConfigureAwait(false))
+        {
+            throw StaleSnapshot();
+        }
+    }
+
+    private async Task RecordProfileErrorAsync(
+        Subscription source,
+        PersonalItem item,
+        string error,
+        CancellationToken ct)
+    {
+        var members = await store.ListSubscriptionMembersAsync(source.Name, ct).ConfigureAwait(false);
+        var key = item.Id.ToString("D");
+        var member = members.SingleOrDefault(one => one.MemberId == key);
+        if (member?.Profile?.Personal is { } access)
+        {
+            var failed = access with { Error = error };
+            var profile = member.Profile with { Personal = failed };
+            var updated = member with { Profile = profile };
+            var after = members.Select(one => one == member ? updated : one).ToArray();
+            await SubscriptionBatch.ReplaceAsync(store, source, source, members, after, ct).ConfigureAwait(false);
+        }
+    }
+}

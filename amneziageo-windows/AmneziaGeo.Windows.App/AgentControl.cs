@@ -15,6 +15,68 @@ internal sealed class AgentControl
 
     private readonly Lock _gate = new();
     private volatile bool _running;
+    private volatile string? _withdrawnTarget;
+    private volatile bool _stood;
+    private sealed record AwaitingBackup((Guid Issuer, Guid Subscription) Source);
+    private AwaitingBackup? _awaitingBackup;
+
+    internal bool HoldingWithdrawal => _running && _withdrawnTarget is not null && _runningTarget is null;
+
+    internal bool Withdrawing(string name) => name == _withdrawnTarget;
+
+    internal bool Resume((Guid Issuer, Guid Subscription) source, string backup)
+    {
+        var pending = Volatile.Read(ref _awaitingBackup);
+        if (pending is null || pending.Source != source || !HoldingWithdrawal)
+        {
+            return false;
+        }
+
+        var claimed = Interlocked.CompareExchange(ref _awaitingBackup, null, pending);
+        if (!ReferenceEquals(claimed, pending))
+        {
+            return false;
+        }
+
+        _target ??= backup;
+        _runningTarget = backup;
+        Signal();
+        SignalStatus();
+        return true;
+    }
+
+    internal void Withdraw(
+        string name,
+        string? backup,
+        bool hold,
+        (Guid Issuer, Guid Subscription) source = default)
+    {
+        if (!_running || _runningTarget != name)
+        {
+            return;
+        }
+
+        if (_target == name)
+        {
+            _target = backup;
+        }
+
+        if (backup is null && (!hold || !_stood))
+        {
+            SetRunning(false);
+            return;
+        }
+
+        _awaitingBackup = hold && backup is null ? new AwaitingBackup(source) : null;
+        _withdrawnTarget = hold ? name : null;
+        _runningTarget = backup;
+        _restartRequired = false;
+        _retryAttempt = 0;
+        SetConnected(false);
+        Signal();
+        SignalStatus();
+    }
+
     private volatile bool _connected;
     private volatile ActiveVpnPeer? _activeVpnPeer;
     private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
@@ -90,9 +152,20 @@ internal sealed class AgentControl
     /// </summary>
     public void SetConnected(bool value, string? config = null, VpnPriorityEntry? activeVpnNode = null)
     {
+        if (value && _withdrawnTarget is not null && (_runningTarget is null || config != _runningTarget))
+        {
+            return;
+        }
+
         _activeVpnPeer = value && config is not null && activeVpnNode is not null
             ? new ActiveVpnPeer(config, activeVpnNode) : null;
         _connected = value;
+        if (value)
+        {
+            _stood = true;
+            _withdrawnTarget = null;
+        }
+
         if (!value)
         {
             _dnsFailure = null;
@@ -323,6 +396,9 @@ internal sealed class AgentControl
     /// </summary>
     public void SetRunning(bool value)
     {
+        Interlocked.Exchange(ref _awaitingBackup, null);
+        _withdrawnTarget = null;
+        _stood = false;
         _running = value;
         Volatile.Write(ref _protection, null);
         SetConnected(false);

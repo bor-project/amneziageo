@@ -153,7 +153,8 @@ internal partial class AgentStatusBroker(
     /// <summary>
     /// Config reflected on the connection card.
     /// </summary>
-    public string? BoundTarget => control.Running ? (control.RunningTarget ?? control.Target) : control.Target;
+    public string? BoundTarget => control.HoldingWithdrawal ? null
+        : control.Running ? (control.RunningTarget ?? control.Target) : control.Target;
 
     /// <summary>
     /// Handles a connected client: sends the current snapshot, then reads until the client disconnects.
@@ -904,8 +905,20 @@ internal partial class AgentStatusBroker(
     }
 
     // Библиотека конфигураций того пользователя, чьё соединение обслуживается.
-    private sealed class ScopeLibrary(AgentStatusBroker owner, BrokerScope scope) : ISubscriptionLibrary
+    private sealed partial class ScopeLibrary : ISubscriptionLibrary
     {
+        private readonly AgentStatusBroker owner;
+        private readonly BrokerScope scope;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public ScopeLibrary(AgentStatusBroker broker, BrokerScope context)
+        {
+            owner = broker;
+            scope = context;
+        }
+
         public async Task<IReadOnlyCollection<string>> NamesAsync(CancellationToken ct)
         {
             return await scope.ConfigRepo.ListAsync(ct);
@@ -4158,7 +4171,8 @@ internal partial class AgentStatusBroker(
         var selected = await scope.Store.GetSettingAsync(AgentControl.SelectedTargetKey, ct).ConfigureAwait(false);
         var states = await scope.Store.ListTunnelStatesAsync(ct).ConfigureAwait(false);
         var bound = owned ? BoundTarget : null;
-        var status = states.FirstOrDefault(state => state.Name == bound)?.Status ?? ConnectionStatus.Disconnected;
+        var status = owned && control.HoldingWithdrawal ? ConnectionStatus.Connecting
+            : states.FirstOrDefault(state => state.Name == bound)?.Status ?? ConnectionStatus.Disconnected;
         var settings = await settingsStore.LoadAsync(ct).ConfigureAwait(false);
         var servers = updateState.Latest is null || settings.UpdateChannel == UpdateChannels.Test
             ? [] : await UpdateServersAsync(scope, ct).ConfigureAwait(false);
@@ -4217,7 +4231,8 @@ internal partial class AgentStatusBroker(
         // Derive each config's status from the bound tunnel's state alone.
         var boundState = boundTarget is not null ? states.FirstOrDefault(s => s.Name == boundTarget) : null;
         var boundConfig = boundState?.Name;
-        var boundStatus = boundState?.Status ?? ConnectionStatus.Disconnected;
+        var boundStatus = owned && control.HoldingWithdrawal ? ConnectionStatus.Connecting
+            : boundState?.Status ?? ConnectionStatus.Disconnected;
         var activeVpnNode = boundStatus == ConnectionStatus.Connected ? control.ActiveVpnNodeFor(boundTarget) : null;
 
         // Keepalive view of the running tunnel: how long ago its peer last answered.

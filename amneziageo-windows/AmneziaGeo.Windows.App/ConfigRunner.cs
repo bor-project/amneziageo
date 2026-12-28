@@ -166,6 +166,12 @@ internal sealed partial class ConfigRunner(
             var changeToken = control.ChangeToken;
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, changeToken))
             {
+                if (control.HoldingWithdrawal)
+                {
+                    await IdleAsync(linked.Token).ConfigureAwait(false);
+                    continue;
+                }
+
                 var config = await ResolveAsync(initial, ct);
                 _config = config;
 
@@ -444,6 +450,12 @@ internal sealed partial class ConfigRunner(
             }
             else
             {
+                if (_hold.Active && control.Withdrawing(config) && _handoff is null)
+                {
+                    _handoff = await HoldProxySwitchAsync(config, CancellationToken.None).ConfigureAwait(false)
+                        ?? WindowsFirewall.HoldAcrossDial(guardLogger);
+                }
+
                 _hold.Dialled();
                 Stop(config);
                 await SetStateAsync("disconnected");

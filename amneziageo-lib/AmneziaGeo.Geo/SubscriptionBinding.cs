@@ -24,7 +24,7 @@ public static partial class SubscriptionBinding
         ArgumentNullException.ThrowIfNull(offered);
 
         var remark = SubscriptionMerge.KeyRemark(text ?? string.Empty);
-        if (remark.Length == 0)
+        if (remark.Length == 0 || PersonalInvitation.LooksLike(offered.Url))
         {
             return false;
         }
@@ -35,7 +35,7 @@ public static partial class SubscriptionBinding
         if (member is not null)
         {
             var own = subscriptions.FirstOrDefault(item => string.Equals(item.Name, member.Subscription, StringComparison.Ordinal));
-            if (own is null || (!own.FromHello && !string.Equals(own.Url, offered.Url, StringComparison.Ordinal)))
+            if (own is null || own.Personal is not null || (!own.FromHello && !string.Equals(own.Url, offered.Url, StringComparison.Ordinal)))
             {
                 return false;
             }
@@ -52,6 +52,11 @@ public static partial class SubscriptionBinding
         }
 
         var found = subscriptions.FirstOrDefault(item => string.Equals(item.Url, offered.Url, StringComparison.Ordinal));
+        if (found?.Personal is not null)
+        {
+            return false;
+        }
+
         if (found is not null && XrayLinkCodec.IsLink(text)
             && members.Any(item => item.Subscription == found.Name && item.Remark == remark && item.Present))
         {

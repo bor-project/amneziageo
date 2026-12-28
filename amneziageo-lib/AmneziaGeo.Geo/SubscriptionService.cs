@@ -59,6 +59,22 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var name = args.Count > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1].Trim() : uri.Host;
         var soleName = args.Count > 2 && !string.IsNullOrWhiteSpace(args[2]) ? args[2].Trim() : null;
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        if (PersonalInvitation.LooksLike(url))
+        {
+            var enrollment = new Subscription(name, url);
+            var reader = Refresher();
+            var synced = await reader.FirstReadAsync(enrollment, soleName, ct, XrayImportEnabled).ConfigureAwait(false);
+            var savedName = synced.PersonalName ?? name;
+            var message = synced.Ok ? IpcMessage.Key("Agent_SubscriptionAdded", savedName, synced.Added)
+                : synced.Error == XrayLinkCodec.ImportUnavailableMessageKey ? IpcMessage.Key(synced.Error)
+                : Failure(synced.Error);
+            var ack = new IpcAck(synced.Ok, message);
+            return new SubscriptionOutcome(ack, synced.Added, synced.Updated, synced.Gone, synced.Rewritten, savedName)
+            {
+                Dropped = synced.Dropped,
+            };
+        }
+
         var sameUrl = subscriptions.FirstOrDefault(item => Uri.TryCreate(item.Url, UriKind.Absolute, out var saved)
             && saved == uri && saved.UserInfo == uri.UserInfo);
         var adopted = subscriptions.FirstOrDefault(item =>
@@ -72,6 +88,13 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             var ack = new IpcAck(promoted.Ok, reason);
             return new SubscriptionOutcome(ack, promoted.Added, promoted.Updated, promoted.Gone,
                 promoted.Rewritten, adopted.Name) { Dropped = promoted.Dropped };
+        }
+
+        if (sameUrl?.Personal is not null)
+        {
+            var missing = IpcMessage.Key("Agent_SubscriptionBadUrl");
+            var refusal = new IpcAck(false, missing);
+            return SubscriptionOutcome.Of(refusal);
         }
 
         if (sameUrl is not null)
@@ -162,7 +185,10 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             item.Stale,
             item.Offered,
             item.Fault,
-            item.FaultDetail));
+            item.FaultDetail)
+        {
+            Personal = PersonalStatus.Read(item, members),
+        });
 
         return new IpcAck(true, JsonSerializer.Serialize(entries, IpcJson.Options));
     }
@@ -225,9 +251,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         }
         var text = await library.TextAsync(config, ct).ConfigureAwait(false);
         var kept = autoApply ? await ServerOfferStore.KeptAsync(store, config, text, ct).ConfigureAwait(false) : null;
-        var initial = member is { Issuer.Length: > 0 } && (subscription.Revision.Length == 0 || subscription.CacheScope.Length == 0);
+        var initial = subscription.Personal is not null
+            ? autoApply
+            : member is { Issuer.Length: > 0 } && (subscription.Revision.Length == 0 || subscription.CacheScope.Length == 0);
         var started = kept?.Asked ?? DateTimeOffset.UtcNow;
-        var result = initial || kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
+        var result = initial || subscription.Personal is null && kept is { Heard: true, Misses: 0 } && kept.Offer.Subscription() is { ConfigurationRevision.Length: 64 }
             ? await refresher.AutoRefreshAsync(subscription.Name, started, ct, onlyConfig: config).ConfigureAwait(false)
             : await refresher.CheckForConfigAsync(subscription, config, ct).ConfigureAwait(false);
         return new(new IpcAck(result.Ok, Failure(result.Error)), result.Added, result.Updated, result.Gone, result.Rewritten) { Dropped = result.Dropped };
@@ -339,7 +367,8 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
 
         var subscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false))
             .FirstOrDefault(item => string.Equals(item.Name, member.Subscription, StringComparison.Ordinal));
-        return new IpcAck(true, subscription?.Url ?? string.Empty);
+        var url = subscription?.Personal is null ? subscription?.Url ?? string.Empty : string.Empty;
+        return new IpcAck(true, url);
     }
 
     /// <summary>
@@ -390,6 +419,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         if (subscription.CheckedAt is not { } checkedAt)
         {
             return DateTimeOffset.MinValue;
+        }
+
+        if (subscription.Personal is { Retry: true } && checkedAt < DateTimeOffset.MaxValue.AddMinutes(-1))
+        {
+            return checkedAt.AddMinutes(1);
         }
 
         var hours = subscription.IntervalHours > 0 ? subscription.IntervalHours : fallbackHours;
@@ -501,8 +535,13 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
             if (selected(subscription))
             {
                 var result = await refresher.AutoRefreshAsync(subscription.Name, started, ct).ConfigureAwait(false);
-                await applied(new SubscriptionOutcome(new IpcAck(result.Ok, Failure(result.Error)),
-                    result.Added, result.Updated, result.Gone, result.Rewritten, subscription.Name)).ConfigureAwait(false);
+                var reason = Failure(result.Error);
+                var ack = new IpcAck(result.Ok, reason);
+                var outcome = new SubscriptionOutcome(ack, result.Added, result.Updated, result.Gone, result.Rewritten, subscription.Name)
+                {
+                    Dropped = result.Dropped,
+                };
+                await applied(outcome).ConfigureAwait(false);
             }
         }
     }
@@ -522,7 +561,10 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         {
             var reason = Failure(result.Error);
             var ack = new IpcAck(result.Ok, reason);
-            var outcome = new SubscriptionOutcome(ack, result.Added, result.Updated, result.Gone, result.Rewritten, name);
+            var outcome = new SubscriptionOutcome(ack, result.Added, result.Updated, result.Gone, result.Rewritten, name)
+            {
+                Dropped = result.Dropped,
+            };
             return applied(outcome);
         }
     }
@@ -536,6 +578,6 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
 
     private SubscriptionRefresher Refresher()
     {
-        return new SubscriptionRefresher(http, store, library);
+        return new SubscriptionRefresher(http, store, library) { PersonalXrayEnabled = XrayImportEnabled };
     }
 }

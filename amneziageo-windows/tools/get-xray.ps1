@@ -35,12 +35,25 @@ try {
     $archive = Join-Path $work $release.Asset
     $url = 'https://github.com/XTLS/Xray-core/releases/download/v' + $version + '/' + $release.Asset
     Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $release.Sha256) {
+    $inputStream = [IO.File]::OpenRead($archive)
+    try {
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = $sha256.ComputeHash($inputStream)
+        } finally {
+            $sha256.Dispose()
+        }
+    } finally {
+        $inputStream.Dispose()
+    }
+    $actualHash = [BitConverter]::ToString($digest).Replace('-', '')
+    if ($actualHash -ne $release.Sha256) {
         throw "Xray $version archive checksum mismatch for $Arch."
     }
 
     $expanded = Join-Path $work 'release'
-    Expand-Archive -LiteralPath $archive -DestinationPath $expanded
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $expanded)
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     foreach ($file in $files) {
         Copy-Item -LiteralPath (Join-Path $expanded $file) -Destination (Join-Path $directory $file) -Force

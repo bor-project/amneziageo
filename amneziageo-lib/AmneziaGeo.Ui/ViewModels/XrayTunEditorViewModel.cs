@@ -23,6 +23,10 @@ internal sealed partial class XrayTunEditorViewModel : ViewModelBase, IEditScope
     private readonly string _name;
     private XrayTunOptions _baseline = XrayTunOptions.Default;
     private bool _applying;
+    private bool _serverDefault;
+
+    [ObservableProperty]
+    private bool _serverFakeDnsAvailable;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsCustom))]
@@ -83,6 +87,24 @@ internal sealed partial class XrayTunEditorViewModel : ViewModelBase, IEditScope
     [RelayCommand]
     private void ToggleAdvanced() => ShowAdvanced = !ShowAdvanced;
 
+    public void SetServerMode(bool available, bool useRouting)
+    {
+        var unchanged = FakeDnsMode == (int)DisplayedMode;
+        ServerFakeDnsAvailable = available;
+        _serverDefault = available && !useRouting;
+        if (unchanged)
+        {
+            FakeDnsMode = (int)DisplayedMode;
+        }
+    }
+
+    private XrayFakeDnsMode DisplayedMode => _baseline switch
+    {
+        { FakeDns: XrayFakeDnsMode.Off, FakeDnsDisabled: false } when _serverDefault => XrayFakeDnsMode.Server,
+        { FakeDns: XrayFakeDnsMode.Server } when !ServerFakeDnsAvailable => XrayFakeDnsMode.Off,
+        _ => _baseline.FakeDns,
+    };
+
     public void Apply(XrayTunOptions? settings)
     {
         var value = settings ?? XrayTunOptions.Default;
@@ -111,7 +133,7 @@ internal sealed partial class XrayTunEditorViewModel : ViewModelBase, IEditScope
             ConfigurationMode = _baseline.CustomJson.Length == 0 ? 0 : 1;
             Configuration = _baseline.CustomJson.Length == 0 ? DefaultJson : _baseline.CustomJson;
             DnsSource = _baseline.UseJsonDns ? 1 : 0;
-            FakeDnsMode = (int)_baseline.FakeDns;
+            FakeDnsMode = (int)DisplayedMode;
             SniffingMode = (int)_baseline.Sniffing;
             UseProfileDns = _baseline.UseProfileDns;
             DirectDns = _baseline.DirectDns;
@@ -150,9 +172,14 @@ internal sealed partial class XrayTunEditorViewModel : ViewModelBase, IEditScope
         var direct = DirectDns.Trim();
         var remote = RemoteDns.Trim();
         var bootstrap = BootstrapDns.Trim();
-        var fakeDns = (XrayFakeDnsMode)FakeDnsMode;
+        var chosen = (XrayFakeDnsMode)FakeDnsMode;
+        var unchanged = chosen == DisplayedMode;
+        var fakeDns = unchanged ? _baseline.FakeDns : chosen;
         var sniffing = (XraySniffingMode)SniffingMode;
-        return new XrayTunOptions(json, useJsonDns, fakeDns, sniffing, direct, remote, bootstrap, UseProfileDns);
+        return new XrayTunOptions(json, useJsonDns, fakeDns, sniffing, direct, remote, bootstrap, UseProfileDns)
+        {
+            FakeDnsDisabled = unchanged ? _baseline.FakeDnsDisabled : chosen == XrayFakeDnsMode.Off,
+        };
     }
 
     private void RefreshDirty()

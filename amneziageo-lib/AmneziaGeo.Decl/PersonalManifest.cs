@@ -43,6 +43,9 @@ public sealed record PersonalItem(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LegacyMember { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RouteAnnouncement? Routes { get; init; }
+
     public override string ToString() => Id.ToString("D");
 }
 

@@ -17,6 +17,7 @@ public sealed record XrayRoutingInput(
 {
     public IReadOnlyList<TrafficFilter> BlockedTraffic { get; init; } = [];
     public XrayTunOptions? DnsOptions { get; init; }
+    public ServerRoutePlan? ServerPlan { get; init; }
 }
 
 public sealed record XrayRouteProbe(string Source, string Target, int Port)
@@ -74,13 +75,25 @@ public static partial class XrayRoutingBuilder
 
         Add("ip", plan.Block.Ranges, block);
         Add("domain", plan.Block.Domains.Select(Domain), block);
+        if (plan.ServerPlan is { } server)
+        {
+            var services = server.Services;
+            Add("ip", services, proxy);
+        }
+
         Add("ip", plan.Direct.Ranges, direct);
         Add("domain", plan.Direct.Domains.Select(Domain), direct);
         Add("process", ProcessNames(plan.Direct.Applications), direct);
         Add("ip", plan.Proxy.Ranges, proxy);
         Add("domain", plan.Proxy.Domains.Select(Domain), proxy);
         Add("process", ProcessNames(plan.Proxy.Applications), proxy);
-        if (!plan.FullTunnel)
+        if (plan.ServerPlan is { UseRoutes: true })
+        {
+            var networks = JsonValue.Create("tcp,udp");
+            var fallback = Rule("network", networks, direct);
+            rules.Insert(position, fallback);
+        }
+        else if (!plan.FullTunnel)
         {
             if (plan.AllUdp)
             {

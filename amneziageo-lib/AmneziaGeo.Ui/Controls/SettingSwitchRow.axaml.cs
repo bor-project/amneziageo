@@ -28,6 +28,15 @@ internal sealed partial class SettingSwitchRow : UserControl
     public static readonly StyledProperty<string?> SwitchTipProperty =
         AvaloniaProperty.Register<SettingSwitchRow, string?>(nameof(SwitchTip));
 
+    public static readonly StyledProperty<object?> ActionContentProperty =
+        AvaloniaProperty.Register<SettingSwitchRow, object?>(nameof(ActionContent));
+
+    public object? ActionContent
+    {
+        get => GetValue(ActionContentProperty);
+        set => SetValue(ActionContentProperty, value);
+    }
+
     public static readonly StyledProperty<object?> MarkProperty =
         AvaloniaProperty.Register<SettingSwitchRow, object?>(nameof(Mark));
 

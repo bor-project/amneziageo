@@ -29,6 +29,9 @@ public sealed record XrayTunOptions(
     string BootstrapDns = "",
     bool UseProfileDns = false)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FakeDnsDisabled { get; init; }
+
     public static XrayTunOptions Default => ProfileDefaults.BuiltIn.Options;
 
     [JsonIgnore]
@@ -80,7 +83,8 @@ public sealed record XrayTunOptions(
         get
         {
             if (CustomJson is null || DirectDns is null || RemoteDns is null || BootstrapDns is null
-                || !Enum.IsDefined(Sniffing) || FakeDns is not (XrayFakeDnsMode.Off or XrayFakeDnsMode.Client)
+                || !Enum.IsDefined(Sniffing) || !Enum.IsDefined(FakeDns)
+                || FakeDnsDisabled && FakeDns != XrayFakeDnsMode.Off
                 || DirectDns.Length != 0 && !IsResolver(DirectDns) || !IsOptionalIp(BootstrapDns)
                 || UseProfileDns && !IsResolver(RemoteDns)
                 || RemoteDns.Length != 0 && !IsResolver(RemoteDns))

@@ -242,6 +242,11 @@ internal sealed partial class TunnelRunner(
                 ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The linked VPN server is unavailable.");
         }
 
+        if (linked && OfferedRoutes.Required(config))
+        {
+            throw new ConnectFailureException(ConnectFailureReason.ServerRoutesUnavailable, OfferedRoutes.Unavailable);
+        }
+
         var original = config;
         // Log length only - the config carries private keys.
         logger.LogTrace("{Name}: configuration read, {Length} chars [{Elapsed} ms in]", name, config.Length, connectSw.ElapsedMilliseconds);
@@ -257,13 +262,23 @@ internal sealed partial class TunnelRunner(
         var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
         var effectiveProfile = ClientProfileSettings.Resolve(name, config, transport, dnsChoice, offer);
         transport = effectiveProfile.Transport;
-        dnsChoice = effectiveProfile.Dns;
+        var dnsLocked = effectiveProfile.Locked.HasFlag(ProfileChoice.Dns);
+        var serverPlan = ServerRoutePlan.Resolve(offer, transport, isXray, duties.HoldsResolver, dnsLocked);
+        var serverRoutes = serverPlan is { UseRoutes: true };
+        var serverNames = serverPlan is { Resolvers.Length: > 0 };
+        dnsChoice = serverPlan?.ApplyDns(effectiveProfile.Dns) ?? effectiveProfile.Dns;
+        if (serverPlan is not null && !isXray)
+        {
+            config = WgConfigEditor.ApplyAllowedIps(config, serverPlan.Addresses);
+        }
+
         if (isXray)
         {
             var profile = XrayClientProfile.Read(config)
                 ?? throw new ConnectFailureException(ConnectFailureReason.ConfigInvalid, "This Xray link uses unsupported or invalid settings.");
             var defaults = XrayTunSettings.Resolve(transport);
-            _xray = new XrayTunnelEngine(name, profile, defaults, transport?.XrayTun);
+            var options = serverPlan?.ApplyXray(transport?.XrayTun) ?? transport?.XrayTun;
+            _xray = new XrayTunnelEngine(name, profile, defaults, options);
         }
 
         var selectedProxy = linked || isXray ? null : await ResolveProxyAsync(name).ConfigureAwait(false);
@@ -287,9 +302,11 @@ internal sealed partial class TunnelRunner(
                 selectedProxy.TargetHost, selectedProxy.TargetPort);
         }
 
-        var geo = await store.GetActiveTunnelGeoAsync(name);
+        var geo = serverRoutes ? null : await store.GetActiveTunnelGeoAsync(name, ct).ConfigureAwait(false);
         // The ranges of this tunnel's share, cut around the networks this machine stands in.
-        var aroundLocal = PrivateNetworks.AroundLocal(geo?.Routes ?? [], routes.LocalSubnets());
+        var requested = serverRoutes ? serverPlan!.Addresses : geo?.Routes ?? [];
+        var subnets = routes.LocalSubnets();
+        var aroundLocal = PrivateNetworks.AroundLocal(requested, subnets);
         var carriedRoutes = aroundLocal.Carried;
         if (aroundLocal.Left.Count > 0)
         {
@@ -307,7 +324,7 @@ internal sealed partial class TunnelRunner(
 
         // Routing list owns DNS/exclusions/AllUdp/IPv6/global-proxy when assigned; else per-config defaults.
         // Loaded early because the IPv6 opt-in below gates the v6-strip, and the global-proxy flag decides split.
-        var activeRoutingListId = await store.GetActiveRoutingListIdAsync(name);
+        var activeRoutingListId = serverRoutes ? null : await store.GetActiveRoutingListIdAsync(name, ct).ConfigureAwait(false);
         var routingSettings = activeRoutingListId is long activeListId
             ? await store.GetRoutingSettingsAsync(activeListId)
             : null;
@@ -326,7 +343,7 @@ internal sealed partial class TunnelRunner(
 
         // Global proxy on = full tunnel minus the Direct bucket; off = split (tunnel only the Proxy bucket). A
         // routing list's flag wins over the config's own split; without a list the config's split stands.
-        var geoSplit = activeList is not null
+        var geoSplit = serverRoutes ? !serverPlan!.Addresses.Contains("0.0.0.0/0") : activeList is not null
             ? !(routingSettings?.UseGlobalProxy ?? false)
             : (geo?.GeoSplit ?? false);
 
@@ -379,14 +396,15 @@ internal sealed partial class TunnelRunner(
         // past the tunnel where the config picks it.
         var lanResolvers = dns.CaptureUpstream();
         var handlesNames = duties.HoldsResolver || trackDomains;
-        var encrypted = DnsTransports.Of(appSettings.DnsTransport) != DnsTransports.Plain;
+        var dnsTransport = serverNames ? DnsTransports.Plain : appSettings.DnsTransport;
+        var encrypted = DnsTransports.Of(dnsTransport) != DnsTransports.Plain;
         var ipv6 = !stripV6;
         var allowSignal = !isXray && (transport?.AllowSignal ?? true);
         TunnelServices PlanServices(ServerOffer server, bool resolveNames)
         {
             var local = routes.LocalSubnets();
             var hostRoutes = geoSplit || !duties.CarriesDefault;
-            var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, resolveNames, useCarrier, encrypted, hostRoutes);
+            var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, resolveNames, useCarrier, encrypted, hostRoutes, serverPlan);
             return _xray?.FakeDnsRange is { } range ? services with { Routes = [.. services.Routes, range] } : services;
         }
 
@@ -422,10 +440,16 @@ internal sealed partial class TunnelRunner(
         // Keep list ownership independent of changing service addresses.
         var infrastructure = new HashSet<string>(inboundRoutes, StringComparer.Ordinal);
         // The private networks the configuration itself reaches, less the ones this machine stands in.
-        var ownNetworks = geoSplit ? PrivateNetworks.ForTunnel(config, routes.LocalSubnets()) : [];
+        var ownNetworks = geoSplit && !serverRoutes ? PrivateNetworks.ForTunnel(config, subnets) : [];
         // The ranges the list keeps on the adapter beside the infrastructure.
         var listRules = activeList?.Rules ?? geo?.Rules ?? [];
         var standing = StandingRanges.Of(carriedRoutes, listRules, geoSplit, inboundRoutes.Count > 0, ownNetworks, infrastructure);
+        if (serverRoutes && geoSplit)
+        {
+            var named = carriedRoutes.Except(standing.Return).Except(resolverRoutes).ToArray();
+            standing = standing with { Named = named };
+        }
+
         var inboundReturn = standing.Return;
         foreach (var route in inboundReturn)
         {
@@ -483,7 +507,7 @@ internal sealed partial class TunnelRunner(
         // Split starts with those and the resolver infrastructure, and a database destination earns its /32 on
         // contact. Materializing a geo database up front is what put thousands of routes on the adapter.
         var startupRoutes = geoSplit ? resolverRoutes.Union(standing.All).ToList() : geoRoutes;
-        var declaredRoutes = _xray?.DefaultRoutes ?? WgConfigEditor.GetAllowedIps(config);
+        var declaredRoutes = serverRoutes ? carriedRoutes : _xray?.DefaultRoutes ?? WgConfigEditor.GetAllowedIps(config);
         var allowedIps = AllowedIpsResolver.Build(geoSplit, declaredRoutes, startupRoutes);
         if (stripV6)
         {
@@ -527,7 +551,7 @@ internal sealed partial class TunnelRunner(
             name, allowedIps.Count, effectiveMtu, useCarrier, connectSw.ElapsedMilliseconds);
 
         // All-UDP catch-all (split-only); from the routing list or the global setting.
-        var allUdp = TakesAllUdp(geoSplit, duties.CarriesDefault, routingSettings?.AllUdp, appSettings.TunnelAllUdp);
+        var allUdp = !serverRoutes && TakesAllUdp(geoSplit, duties.CarriesDefault, routingSettings?.AllUdp, appSettings.TunnelAllUdp);
 
         // Preferred-DNS overrides the system resolvers for non-tunneled names; empty = auto-detect.
         var preferredDnsServers = (await store.GetConfigDnsAsync(name))?.Servers ?? string.Empty;
@@ -701,7 +725,8 @@ internal sealed partial class TunnelRunner(
 
         IReadOnlyList<string> redirectServers = [];
 
-        var localResolver = geoSplit
+        var localIsLan = geoSplit && !(serverRoutes && serverNames);
+        var localResolver = localIsLan
             ? (upstream.Count > 0 ? upstream : tunnelResolver)
             : tunnelResolver;
 
@@ -784,7 +809,13 @@ internal sealed partial class TunnelRunner(
         RefreshAppNetworks(routes, routing, null);
         // What the previous session used most is taken back from the store: the verdicts an address settled are
         // taken again under the list in force now, and each takes its path with the connection.
-        routing.SetMemory(new StoredRouteMemory(store, name, geoSplit ? apps : passApps, domains, directDomains, blockDomains));
+        if (!serverRoutes)
+        {
+            var rememberedApps = geoSplit ? apps : passApps;
+            var memory = new StoredRouteMemory(store, name, rememberedApps, domains, directDomains, blockDomains);
+            routing.SetMemory(memory);
+        }
+
         // The tunnel that holds the leak protection routes a dropped datagram to an address no list names into itself.
         var flows = default(NetworkFlowTracker);
         if (allUdp && killSwitch)
@@ -835,6 +866,11 @@ internal sealed partial class TunnelRunner(
             {
                 if (op is RuntimeSnapshotPipe.OpRules or RuntimeSnapshotPipe.OpPrepareRules)
                 {
+                    if (serverRoutes)
+                    {
+                        return "-";
+                    }
+
                     var prepareOnly = op == RuntimeSnapshotPipe.OpPrepareRules;
                     var changed = await ChangeRulesAsync(routing, name, prepareOnly, UpdateResolverRoutes, ct).ConfigureAwait(false);
                     return changed ? "ok" : "-";
@@ -846,7 +882,7 @@ internal sealed partial class TunnelRunner(
                 }
 
                 var fresh = await ServerOfferStore.ReadAsync(store, name, original, ct).ConfigureAwait(false);
-                if (!fresh.Ours)
+                if (!fresh.Ours || fresh.Routes?.Revision != offer.Routes?.Revision)
                 {
                     return "-";
                 }
@@ -1117,7 +1153,8 @@ internal sealed partial class TunnelRunner(
         // The names the network of the machine answers leave by the routing table, over plain DNS, and follow it when
         // the machine moves to another network.
         var networkAnswers = services.Network;
-        var proxy = StartProxy(trackDomains ? domains : [], blockDomains, stripV6, geoSplit, tunnelResolver, localResolver, lanResolvers, exclusionDomains, directDomains, tracker, appDns, passDns, routing, duties.HoldsResolver, TunnelInterface, appSettings.DnsTransport, appSettings.RouteTtlSeconds, networkAnswers);
+        var trackedDomains = trackDomains ? domains : [];
+        var proxy = StartProxy(trackedDomains, blockDomains, stripV6, localIsLan, tunnelResolver, localResolver, lanResolvers, exclusionDomains, directDomains, tracker, appDns, passDns, routing, duties.HoldsResolver, TunnelInterface, dnsTransport, appSettings.RouteTtlSeconds, networkAnswers, serverPlan);
         session.SetProxy(proxy);
 
         // The names kept on the own network with these suffixes.
@@ -1143,7 +1180,7 @@ internal sealed partial class TunnelRunner(
             proxy.UpdateSuffixPools(pools);
         }
 
-        var localFollows = geoSplit && preferredDns.Count == 0;
+        var localFollows = localIsLan && preferredDns.Count == 0;
         var bySuffix = otherVpns is not null;
         void RefreshLan()
         {
@@ -1698,16 +1735,36 @@ internal sealed partial class TunnelRunner(
         }
     }
 
-    private DnsProxy? StartProxy(IReadOnlyList<GeoDomain> domains, IReadOnlyList<GeoDomain> blockDomains, bool stripV6, bool localIsLan, IReadOnlyList<string> tunnelUpstream, IReadOnlyList<string> localUpstream, IReadOnlyList<string> lanUpstream, IReadOnlyList<string> localDomains, IReadOnlyList<GeoDomain> directDomains, DomainTracker? tracker, AppDnsTracker? appDns, AppDnsTracker? passDns, RoutingCache? routing, bool listen, Func<uint?> tunnelInterface, string dnsTransport, int routeTtlSeconds, bool networkAnswers = false)
+    private DnsProxy? StartProxy(
+        IReadOnlyList<GeoDomain> domains,
+        IReadOnlyList<GeoDomain> blockDomains,
+        bool stripV6,
+        bool localIsLan,
+        IReadOnlyList<string> tunnelUpstream,
+        IReadOnlyList<string> localUpstream,
+        IReadOnlyList<string> lanUpstream,
+        IReadOnlyList<string> localDomains,
+        IReadOnlyList<GeoDomain> directDomains,
+        DomainTracker? tracker,
+        AppDnsTracker? appDns,
+        AppDnsTracker? passDns,
+        RoutingCache? routing,
+        bool listen,
+        Func<uint?> tunnelInterface,
+        string dnsTransport,
+        int routeTtlSeconds,
+        bool networkAnswers,
+        ServerRoutePlan? serverPlan)
     {
-        var tunnelIp = ParseFirst(tunnelUpstream, IPAddress.Parse("1.1.1.1"));
+        var fallback = IPAddress.Parse("1.1.1.1");
+        var tunnelIp = ParseFirst(tunnelUpstream, fallback);
         var tunnelSecondary = tunnelUpstream.Count > 1 && IPAddress.TryParse(tunnelUpstream[1], out var ts) ? ts : null;
         var localIp = ParseFirst(localUpstream, tunnelIp);
         var (lanIp, lanPool) = LanResolvers(lanUpstream);
         var logger = loggerFactory.CreateLogger<DnsProxy>();
         var proxy = new DnsProxy(domains, blockDomains, tunnelIp, localIp, lanIp, lanPool, localIsLan, localDomains, directDomains, tracker, logger, stripV6, tunnelSecondary, appDns, routing, listen, tunnelInterface, dnsTransport, passDns, networkAnswers,
             tunnelResolver: _xray?.DnsResolver, directDns: _xray?.DirectDns, fakeDnsRange: _xray?.FakeDnsRange,
-            directResolver: _xray?.DirectDnsResolver);
+            directResolver: _xray?.DirectDnsResolver, serverPools: serverPlan?.Pools);
         proxy.SetRouteTtl(routeTtlSeconds);
         if (!listen)
         {

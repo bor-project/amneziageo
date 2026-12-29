@@ -16,6 +16,8 @@ internal sealed record TunnelOptions(IReadOnlyList<IPAddress> LocalResolvers, in
     /// </summary>
     public const int DefaultRouteTtlSeconds = 300;
 
+    public bool DnsLocked { get; init; }
+
     /// <summary>
     /// What a connection runs under while the library holds no preferences.
     /// </summary>

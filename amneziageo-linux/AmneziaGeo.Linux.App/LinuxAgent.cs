@@ -186,6 +186,13 @@ internal sealed class LinuxAgent : IDisposable
             dialed: (config, _) => Task.FromResult(Carries(config) ? _tunnel.EndpointAddress : null),
             insidePath: (config, address, ct) => Carries(config) ? _tunnel.CanReachInsideAsync(address, ct) : Task.FromResult(false),
             askConfined: (config, point, ct) => Carries(config) ? _tunnel.AskInsideAsync(point, ct) : Task.FromResult(new HelloReply(null, false)));
+        _offers.RoutesChanged += name =>
+        {
+            if (Carries(name))
+            {
+                _restartRequired = true;
+            }
+        };
     }
 
     // Whether the tunnel of a config is up now: the hello then goes inside it.
@@ -671,7 +678,8 @@ internal sealed class LinuxAgent : IDisposable
             }
 
             if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription
-                or IpcContract.OpRetrySubscriptionProfile or IpcContract.OpApplyConfigUpdate)
+                or IpcContract.OpRetrySubscriptionProfile or IpcContract.OpApplyConfigUpdate
+                || command.Op == IpcContract.OpServerOffer && command.Args.Count > 0)
             {
                 return await RunAsync(command, ct, retry).ConfigureAwait(false);
             }
@@ -1526,6 +1534,10 @@ internal sealed class LinuxAgent : IDisposable
             case IpcContract.OpProbeTarget:
                 return await ProbeTargetAsync(args, ct).ConfigureAwait(false);
 
+            case IpcContract.OpServerOffer when args.Count > 0:
+                return await _offers.RoutesAsync(args, OfferChangedAsync,
+                    request => RefreshSubscriptionAsync(request, ct), ct).ConfigureAwait(false);
+
             case IpcContract.OpServerOffer:
                 return await ServerOfferAsync(ct).ConfigureAwait(false);
 
@@ -1691,6 +1703,11 @@ internal sealed class LinuxAgent : IDisposable
 
         var configName = target ?? _selectedTarget;
         ct.ThrowIfCancellationRequested();
+        if (configName is not null && !await _offers.WaitForImportAsync(configName, ct).ConfigureAwait(false))
+        {
+            return await RoutesUnavailableAsync().ConfigureAwait(false);
+        }
+
         var config = configName is null ? null : await _store.GetConfigTextAsync(configName, ct).ConfigureAwait(false);
         if (configName is null || config is null)
         {
@@ -1720,7 +1737,28 @@ internal sealed class LinuxAgent : IDisposable
             await _handoff.AllowAsync(ConfigServices.Host(config), ConfigServices.EndpointPort(config), ct).ConfigureAwait(false);
         }
 
-        var offer = await _offers.BeforeConnectAsync(configName, config, OfferChangedAsync, ct).WaitAsync(ct).ConfigureAwait(false);
+        var offer = ServerOffer.None;
+        try
+        {
+            offer = await _offers.BeforeConnectAsync(configName, config, OfferChangedAsync, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == OfferedRoutes.Unavailable)
+        {
+            _log.Error("agent", "server routes unavailable", ex);
+            return await RoutesUnavailableAsync().ConfigureAwait(false);
+        }
+
+        async Task<IpcAck> RoutesUnavailableAsync()
+        {
+            ClearRetryPath();
+            _desiredConnected = false;
+            _connectFailed = true;
+            _connectFailReason = nameof(ConnectFailureReason.ServerRoutesUnavailable);
+            _boundStatus = ConnectionStatus.Failed;
+            await PushAsync(ct).ConfigureAwait(false);
+            var message = IpcMessage.Key(OfferedRoutes.Unavailable);
+            return new IpcAck(false, message);
+        }
         ct.ThrowIfCancellationRequested();
         await KeepServerListsAsync(configName, ct).ConfigureAwait(false);
         var routing = await TunnelRouting.LoadAsync(_store, configName, ct).ConfigureAwait(false);
@@ -1739,6 +1777,7 @@ internal sealed class LinuxAgent : IDisposable
         var options = TunnelOptions.Read(configDns?.Servers, _routeTtlSeconds, configTransport, _dnsTransport) with
         {
             Offer = offer, Dns = configDns, ProxyChosen = true,
+            DnsLocked = applied.Locked.HasFlag(ProfileChoice.Dns),
         };
         _tunnel.SetRouteMemory(new StoredRouteMemory(_store, configName, routing.TunnelApps, routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains));
         _tunnel.FrontAsker = Asker(configName, config);
@@ -4653,6 +4692,8 @@ internal sealed class LinuxAgent : IDisposable
             ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
         var isXray = XrayClientProfile.IsConfig(text);
         var xray = isXray ? XrayTunSettings.Resolve(transport) : null;
+        var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer.Routes);
+        var serverRouteRevision = ServerRoutePlan.Revision(offer.Routes);
         var entry = new ConfigEntry(
             name,
             ProfileImport.Address(text),
@@ -4705,7 +4746,8 @@ internal sealed class LinuxAgent : IDisposable
             proxy.UserChosen, bound && _tunnel.Running ? _tunnel.RunningTransport : null,
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
-            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun,
+            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
+            ServerRouteRevision: serverRouteRevision,
             TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             SubscriptionOfferedRevision: staleRevision,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));

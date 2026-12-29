@@ -126,7 +126,7 @@ internal sealed class XrayDnsRelay : IDisposable
 
     private static (Semaphore Lease, string Range) ReservePool()
     {
-        for (var index = 0; index < 32; index++)
+        for (var index = 0; index < 31; index++)
         {
             var name = $"Global\\AmneziaGeo.Xray.FakeDns.{index}";
             var lane = new Semaphore(1, 1, name);

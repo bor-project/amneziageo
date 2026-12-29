@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace AmneziaGeo.Dal;
 
-public sealed partial class SqliteStateStore : ISubscriptionBatchStore
+public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersonalRouteSource
 {
     public async Task<bool> ReplaceSubscriptionAsync(
         Subscription? expected,
@@ -207,21 +207,40 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore
         }
     }
 
+    public async Task<SubscriptionMember?> RouteMemberAsync(string config, CancellationToken ct)
+    {
+        var lease = await LeaseAsync(ct).ConfigureAwait(false);
+        await using (lease.ConfigureAwait(false))
+        {
+            var members = await ReadMembersAsync(lease.Connection, null, null, ct, config).ConfigureAwait(false);
+            return members.FirstOrDefault(row => row.Profile?.Personal is not null
+                && (row.Present || row.Profile.Personal.InstallingHash.Length > 0));
+        }
+    }
+
     private async Task<IReadOnlyList<SubscriptionMember>> ReadMembersAsync(
         SqliteConnection connection,
         SqliteTransaction? transaction,
         string? subscription,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? configName = null)
     {
         var members = new List<SubscriptionMember>();
         var command = connection.CreateCommand();
         await using (command.ConfigureAwait(false))
         {
             command.Transaction = transaction;
-            command.CommandText = subscription is null
-                ? "SELECT subscription, remark, config_name, present, profile FROM subscription_configs ORDER BY subscription, position, remark;"
-                : "SELECT subscription, remark, config_name, present, profile FROM subscription_configs WHERE subscription = $name ORDER BY position, remark;";
-            if (subscription is not null)
+            const string select = "SELECT subscription, remark, config_name, present, profile FROM subscription_configs";
+            command.CommandText = configName is not null
+                ? select + " WHERE config_name = $config ORDER BY present DESC;"
+                : subscription is null
+                    ? select + " ORDER BY subscription, position, remark;"
+                    : select + " WHERE subscription = $name ORDER BY position, remark;";
+            if (configName is not null)
+            {
+                command.Parameters.AddWithValue("$config", configName);
+            }
+            else if (subscription is not null)
             {
                 command.Parameters.AddWithValue("$name", subscription);
             }

@@ -2,6 +2,25 @@
 
 Windows and Linux agents run scheduled checks at startup and while the agent is running, including with the window closed. Android checks when the activity enters the foreground and periodically while it remains there. The subscription auto-refresh setting and provider or local interval apply on all three platforms. The VPN can be disconnected. Apple clients have a separate lifecycle.
 
+## Server routes
+
+Open a configuration and choose **Show** in the **Routing** row. The switch chooses the routing
+policy for this configuration. The adjacent action opens a read-only page with the source,
+server update time, addresses, DNS and any server FakeDNS range. Back returns to the same draft.
+Use **Retry** if the agent could not download the first required set.
+
+An AmneziaGeo subscription can include the routes or supply a version that the agent retrieves
+with the same device authorization. An individual AWG profile can carry a `# ag-routes: hello`
+line. An individual signed Xray link uses its verified hello endpoint. The agent checks for
+changes during normal refresh, saves a verified set separately for each profile and waits for
+a required first load before connecting. A new route revision can arrive without a new VPN file.
+A profile without this service, including an ordinary third-party link, keeps its original behavior.
+
+With local routing off, the tunnel uses the verified server routes. Switching local routing on
+restores the selected lists. Mandatory list restrictions still apply. The agent keeps the
+server set for the next switch. Server FakeDNS requires a supported resolver and range on the
+same VPN. The Xray client and server FakeDNS modes are mutually exclusive.
+
 ## Personal subscriptions
 
 One AmneziaGeo invitation can supply both AmneziaWG and Xray profiles. Import the full invitation,

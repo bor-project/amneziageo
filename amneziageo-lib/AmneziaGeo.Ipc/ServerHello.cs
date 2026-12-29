@@ -126,6 +126,11 @@ public static class ServerHello
         {
             client.MaxResponseContentBufferSize = 128 * 1024;
         }
+        else
+        {
+            client.MaxResponseContentBufferSize = 2 * OfferedRoutes.Limit;
+            client.DefaultRequestHeaders.Add(OfferedRoutes.Header, point.RouteRevision);
+        }
 
         var heard = false;
         try
@@ -315,6 +320,12 @@ public static class OfferReply
         {
             writer.WriteStartObject();
             writer.WriteString("config", config);
+            if (offer.Routes is { } routes && (!offer.Ours || routes.State is "pending" or "failed"))
+            {
+                writer.WritePropertyName(OfferedRoutes.Feature);
+                JsonSerializer.Serialize(writer, routes, JsonSerializerOptions.Web);
+            }
+
             writer.WritePropertyName("offer");
             if (offer.Ours)
             {
@@ -345,6 +356,15 @@ public static class OfferReply
             var offer = root.TryGetProperty("offer", out var body) && body.ValueKind == JsonValueKind.Object
                 ? ServerOffer.Parse(body.GetRawText())
                 : ServerOffer.None;
+
+            if (root.TryGetProperty(OfferedRoutes.Feature, out var routes))
+            {
+                var data = routes.Deserialize<OfferedRoutes>(JsonSerializerOptions.Web);
+                if (data is { State: "pending" or "failed" } || OfferedRoutes.Read(routes) is not null)
+                {
+                    offer = offer.WithRoutes(data);
+                }
+            }
 
             return (config, offer);
         }

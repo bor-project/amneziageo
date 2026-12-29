@@ -26,14 +26,16 @@ internal sealed record TunnelServices(
         bool handlesNames,
         bool carrier,
         bool encrypted,
-        bool split = true)
+        bool split = true,
+        ServerRoutePlan? serverPlan = null)
     {
         var offered = offer.Dns();
         var configured = WgConfigEditor.GetDns(config);
         var beside = PrivateNetworks.Beside(local);
         var pick = VpnDns.Pick(choice, offered, configured, beside);
         var servers = pick.Network ? lan : TunnelRunner.V4(pick.Servers);
-        var echoes = pick.Network ? TunnelRunner.TunnelResolvers([]) : TunnelRunner.TunnelResolvers(servers);
+        var echoes = serverPlan is { Resolvers.Length: > 0 } ? serverPlan.Resolvers
+            : pick.Network ? TunnelRunner.TunnelResolvers([]) : TunnelRunner.TunnelResolvers(servers);
         var resolvers = pick.Network && lan.Count > 0 ? lan : echoes;
         var naming = !pick.Network && handlesNames;
         var routed = TunnelRunner.RoutedResolvers(echoes, naming, false, carrier);
@@ -87,6 +89,11 @@ internal sealed record TunnelServices(
         if (signal is not null)
         {
             routes.UnionWith(signal.Routes);
+        }
+
+        if (serverPlan is not null)
+        {
+            routes.UnionWith(serverPlan.Services);
         }
 
         var hosts = routes.ToList();

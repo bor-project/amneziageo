@@ -9,12 +9,13 @@ internal static class SignedXrayHello
         IStateStore store,
         SignedXrayTarget target,
         TimeProvider time,
-        CancellationToken ct)
+        CancellationToken ct,
+        string revision = "v1")
     {
         var ticket = target.Ticket;
         var hwid = await XrayOrigin.HwidAsync(store, ct).ConfigureAwait(false);
         var nonce = SignedHelloHttp.Nonce();
-        var (status, body) = await SignedHelloHttp.PostAsync(ticket.Address, ticket.Envelope, nonce, hwid, ct).ConfigureAwait(false);
+        var (status, body) = await SignedHelloHttp.PostAsync(ticket.Address, ticket.Envelope, nonce, hwid, ct, revision).ConfigureAwait(false);
         if (status != 200)
         {
             var fault = status == 404 ? "hello-absent" : "hello-unavailable";
@@ -34,7 +35,7 @@ internal static class SignedXrayHello
 
     private static ServerOffer CommonFeatures(ServerOffer offer)
     {
-        var allowed = offer.Features.Where(pair => pair.Key is "xrayProfile" or "xraySources"
+        var allowed = offer.Features.Where(pair => pair.Key is "xrayProfile" or "xraySources" or OfferedRoutes.Feature
             or ServerOffer.SubscriptionFeature or ServerOffer.DnsFeature or ServerOffer.SourcesFeature
             or ServerOffer.PresetsFeature or ServerOffer.UpdatesFeature).ToDictionary(StringComparer.Ordinal);
         return new ServerOffer(offer.Version, offer.Client, allowed);

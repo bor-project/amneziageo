@@ -94,7 +94,9 @@ public sealed record ConfigEntry(
     ProxyFailoverPlan? TransportProxyPlan = null, bool IsXray = false, ProfileChoice LockedSettings = ProfileChoice.None,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SubscriptionOfferedRevision = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] XrayTunOptions? XrayTun = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] VpnPriorityEntry? ActiveVpnNode = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] VpnPriorityEntry? ActiveVpnNode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ServerFakeDns = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ServerRouteRevision = null);
 
 /// <summary>
 /// Terms both sides read the handshake age by.

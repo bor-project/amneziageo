@@ -420,6 +420,9 @@ internal sealed partial class FleetStatusBroker(
     /// <inheritdoc/>
     protected override TunnelDutyRoster Roster => mode.MultiServer ? fleet : base.Roster;
 
+    protected override bool IsConnectedMember(string config) =>
+        mode.MultiServer ? live.Of(config)?.Connected == true : base.IsConnectedMember(config);
+
     /// <inheritdoc/>
     protected override void MarkRestartRequired(string config)
     {

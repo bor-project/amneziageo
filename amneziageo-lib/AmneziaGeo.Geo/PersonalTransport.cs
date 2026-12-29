@@ -98,6 +98,26 @@ internal sealed class PersonalTransport
         return result.Envelope ?? throw InvalidResponse();
     }
 
+    internal async Task<byte[]> RoutesAsync(
+        Uri endpoint,
+        PersonalItem item,
+        CancellationToken ct)
+    {
+        CheckEndpoint(endpoint);
+        if (!PersonalCodec.ValidFile(_invitation, item)
+            || item.Routes is not { Compact: true } routes || !routes.Valid())
+        {
+            throw InvalidResponse();
+        }
+
+        var root = endpoint.GetLeftPart(UriPartial.Path);
+        var generation = item.Generation.ToString(CultureInfo.InvariantCulture);
+        var address = $"{root}/{item.Id:D}/{generation}/{routes.Revision}/routes?format=mixed";
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        var response = await SendAsync(request, string.Empty, routes.Revision, ct, routes: true).ConfigureAwait(false);
+        return response.Envelope ?? throw InvalidResponse();
+    }
+
     internal async Task<byte[]> UsageAsync(Uri endpoint, CancellationToken ct)
     {
         CheckEndpoint(endpoint);
@@ -179,7 +199,8 @@ internal sealed class PersonalTransport
         string known,
         string? revision,
         CancellationToken ct,
-        bool usage = false)
+        bool usage = false,
+        bool routes = false)
     {
         var hwid = await XrayOrigin.HwidAsync(_store, ct).ConfigureAwait(false);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _invitation.Token);
@@ -217,7 +238,7 @@ internal sealed class PersonalTransport
                 return new PersonalIndexResponse(null, tag);
             }
 
-            var limit = usage ? PersonalUsage.Limit : PersonalCodec.MaxFeedBytes;
+            var limit = usage ? PersonalUsage.Limit : routes ? OfferedRoutes.Limit : PersonalCodec.MaxFeedBytes;
             if (response.Content.Headers.ContentRange is not null
                 || response.Content.Headers.ContentLength > limit
                 || revision is not null && revision != tag)
@@ -228,7 +249,7 @@ internal sealed class PersonalTransport
             await response.Content.LoadIntoBufferAsync(limit, ct).ConfigureAwait(false);
             var body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
             if (body.Length == 0 || body.Length > limit
-                || revision is not null && SubscriptionCodec.Digest(body) != revision)
+                || !routes && revision is not null && SubscriptionCodec.Digest(body) != revision)
             {
                 throw InvalidResponse();
             }

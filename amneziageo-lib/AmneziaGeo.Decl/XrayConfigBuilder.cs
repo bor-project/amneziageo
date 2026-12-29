@@ -100,7 +100,8 @@ public static class XrayConfigBuilder
         if (options is not null)
         {
             var custom = options.Document;
-            ApplySniffing(inbound, custom, options, dns?.FakePool is not null);
+            var clientFake = options.FakeDns == XrayFakeDnsMode.Client && dns?.FakePool is not null;
+            ApplySniffing(inbound, custom, options, clientFake);
             if (dns is not null)
             {
                 AddResolver(config, inbounds, outbounds, custom, options, dns);
@@ -127,6 +128,22 @@ public static class XrayConfigBuilder
         if (options.Sniffing != XraySniffingMode.Default)
         {
             settings["enabled"] = options.Sniffing == XraySniffingMode.On;
+        }
+
+        if (options.FakeDns == XrayFakeDnsMode.Server)
+        {
+            settings["routeOnly"] = true;
+            if (settings["destOverride"] is JsonArray overrides)
+            {
+                for (var index = overrides.Count - 1; index >= 0; index--)
+                {
+                    if (overrides[index] is JsonValue item && item.TryGetValue<string>(out var value)
+                        && value is "fakedns" or "fakedns+others")
+                    {
+                        overrides.RemoveAt(index);
+                    }
+                }
+            }
         }
 
         if (fake)
@@ -172,7 +189,11 @@ public static class XrayConfigBuilder
             resolver["hosts"] = hosts.DeepClone();
         }
 
-        if (input.FakePool is { } pool)
+        if (options.FakeDns == XrayFakeDnsMode.Server)
+        {
+            resolver["queryStrategy"] = "UseIPv4";
+        }
+        else if (options.FakeDns == XrayFakeDnsMode.Client && input.FakePool is { } pool)
         {
             var servers = resolver["servers"]!.AsArray();
             servers.Insert(0, "fakedns");

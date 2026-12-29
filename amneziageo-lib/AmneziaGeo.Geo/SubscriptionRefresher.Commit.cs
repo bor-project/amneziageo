@@ -273,9 +273,7 @@ public sealed partial class SubscriptionRefresher
             return SubscriptionMerge.SameText(text, decoded);
         }
 
-        var fingerprint = XrayHelloVerifier.Fingerprint(text);
-        return fingerprint.Length > 0 && profile.Variants.Split('\n')
-            .Any(variant => XrayHelloVerifier.Fingerprint(variant) == fingerprint);
+        return profile.MatchesVariant(text);
     }
 
     private static string ProfileName(string? name, string fallback)

@@ -42,7 +42,7 @@ public sealed partial class SubscriptionRefresher
             || member.Profile?.Personal is not { } access || member.Profile.Position != item.Order
             || access.Generation != item.Generation || access.Revision != item.Revision
             || access.Priority != item.Priority || access.PendingRevision.Length != 0
-            || access.InstallingHash.Length != 0 || access.Error.Length != 0)
+            || access.InstallingHash.Length != 0 || access.Error.Length != 0 || !CurrentRoutes(item, access))
         {
             return false;
         }
@@ -148,6 +148,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var name = prior?.ConfigName ?? await NewPersonalNameAsync(source, manifest, item, ct).ConfigureAwait(false);
+        using var application = new RouteApplication(store, name);
         var generation = ServerOfferStore.CacheGeneration(store, name);
         var current = await library.TextAsync(name, ct).ConfigureAwait(false);
         if (preview && current is null)
@@ -165,6 +166,10 @@ public sealed partial class SubscriptionRefresher
             throw StaleSnapshot();
         }
 
+        var routes = await ReadRoutesAsync(run, item, access, ct).ConfigureAwait(false);
+        var previousRoutes = access?.RoutePayload ?? string.Empty;
+        var routesChanged = available && previousRoutes != routes
+            && OfferedRoutes.Decode(previousRoutes)?.Revision != item.Routes?.Revision;
         if (access is not null && available && !interrupted
             && access.Generation == item.Generation && access.Revision == item.Revision)
         {
@@ -176,6 +181,7 @@ public sealed partial class SubscriptionRefresher
             var kept = access with
             {
                 InstallingHash = string.Empty,
+                RoutePayload = routes,
                 Priority = item.Priority,
                 PendingFile = string.Empty,
                 PendingRevision = string.Empty,
@@ -188,6 +194,11 @@ public sealed partial class SubscriptionRefresher
                 await ConfigurationUpdates.ClearAsync(store, name, ct).ConfigureAwait(false);
             }
 
+            if (routesChanged)
+            {
+                await RoutesChangedAsync(run, name, ct).ConfigureAwait(false);
+            }
+
             return true;
         }
 
@@ -198,6 +209,10 @@ public sealed partial class SubscriptionRefresher
 
         var file = await ReadPersonalFileAsync(run, item, access, ct).ConfigureAwait(false);
         var text = DecodePersonalFile(item, file, current);
+        if (OfferedRoutes.Required(text) && item.Routes is not { State: "ready" })
+        {
+            throw InvalidSnapshot();
+        }
         var needsEdit = !SubscriptionMerge.SameText(current, text);
         var coordinate = needsEdit && current is not null && RequiresCoordination(current, text);
         var hash = ConfigurationRevision.Of(text);
@@ -232,7 +247,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var preserveOrder = access?.PreserveOrder == true;
-        var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder);
+        var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder, routes);
         if (needsEdit)
         {
             var reserved = prior ?? new SubscriptionMember(source.Name, key, name, false);
@@ -283,6 +298,11 @@ public sealed partial class SubscriptionRefresher
             run.Reconnect.AddRange(result.Rewritten);
         }
 
+        if (routesChanged)
+        {
+            await RoutesChangedAsync(run, name, ct).ConfigureAwait(false);
+        }
+
         run.AppliedRequested |= name == selected;
         if (!needsEdit)
         {
@@ -298,7 +318,8 @@ public sealed partial class SubscriptionRefresher
         string text,
         string file,
         string hash,
-        bool preserveOrder)
+        bool preserveOrder,
+        string routes)
     {
         var key = item.Id.ToString("D");
         var identity = SubscriptionMerge.PersonalIdentity(text);
@@ -306,6 +327,7 @@ public sealed partial class SubscriptionRefresher
         {
             CredentialHash = identity,
             PreserveOrder = preserveOrder,
+            RoutePayload = routes,
         };
         return new SubscriptionProfile(key, item.Order)
         {

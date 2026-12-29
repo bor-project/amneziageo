@@ -124,6 +124,7 @@ public static class PersonalCodec
     {
         "pending" => item.Revision is null && item.Url is null,
         "ready" => !string.IsNullOrWhiteSpace(item.Name) && !item.Name.Any(char.IsControl)
+            && (item.Routes is null || item.Routes.Valid())
             && ValidFile(invitation, item),
         _ => false,
     };

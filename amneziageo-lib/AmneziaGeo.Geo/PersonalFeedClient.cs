@@ -209,6 +209,9 @@ internal sealed class PersonalFeedClient
         return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct, RequestKind.Index);
     }
 
+    internal Task<byte[]> RoutesAsync(PersonalItem item, CancellationToken ct) =>
+        AttemptAsync((address, token) => _transport.RoutesAsync(address, item, token), ct);
+
     internal Task<byte[]> FileAsync(PersonalItem item, CancellationToken ct) =>
         AttemptAsync((address, token) => _transport.FileAsync(address, item, token), ct);
 

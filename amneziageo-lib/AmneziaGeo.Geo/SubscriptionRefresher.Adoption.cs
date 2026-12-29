@@ -48,7 +48,13 @@ public sealed partial class SubscriptionRefresher
             }
 
             var hash = ConfigurationRevision.Of(candidate.Text);
-            var profile = InstalledProfile(manifest, item, candidate.Text, file, hash, preserveOrder: true);
+            var routes = await ReadRoutesAsync(run, item, null, ct).ConfigureAwait(false);
+            if (OfferedRoutes.Required(decoded) && item.Routes is not { State: "ready" })
+            {
+                throw InvalidSnapshot();
+            }
+
+            var profile = InstalledProfile(manifest, item, candidate.Text, file, hash, true, routes);
             var target = new SubscriptionMember(run.Current.Name, profile.Id, candidate.Name) { Profile = profile };
             var change = new PersonalAdoption(target, candidate.Source, candidate.Member);
             changes.Add(change);
@@ -78,6 +84,10 @@ public sealed partial class SubscriptionRefresher
         foreach (var change in changes)
         {
             await ConfigurationUpdates.ClearAsync(store, change.Target.ConfigName, ct).ConfigureAwait(false);
+            if (change.Target.Profile?.Personal is { RoutePayload.Length: > 0 })
+            {
+                await RoutesChangedAsync(run, change.Target.ConfigName, ct).ConfigureAwait(false);
+            }
         }
     }
 

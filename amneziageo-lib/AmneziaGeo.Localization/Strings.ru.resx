@@ -3639,4 +3639,55 @@
   <data name="Personal_Unnamed" xml:space="preserve">
     <value>Профиль без имени</value>
   </data>
+  <data name="ServerRoutes_Title" xml:space="preserve">
+    <value>Маршруты сервера</value>
+  </data>
+  <data name="ServerRoutes_Local" xml:space="preserve">
+    <value>Используется локальная маршрутизация</value>
+  </data>
+  <data name="ServerRoutes_Active" xml:space="preserve">
+    <value>Выбраны маршруты сервера</value>
+  </data>
+  <data name="ServerRoutes_Missing" xml:space="preserve">
+    <value>Сервер не передал маршруты</value>
+  </data>
+  <data name="ServerRoutes_Removed" xml:space="preserve">
+    <value>Сервер отменил маршруты</value>
+  </data>
+  <data name="ServerRoutes_Loading" xml:space="preserve">
+    <value>Загрузка маршрутов…</value>
+  </data>
+  <data name="ServerRoutes_Unavailable" xml:space="preserve">
+    <value>Не удалось получить маршруты. Проверьте подключение к интернету и повторите попытку.</value>
+  </data>
+  <data name="ServerRoutes_Retry" xml:space="preserve">
+    <value>Повторить</value>
+  </data>
+  <data name="ServerRoutes_Source" xml:space="preserve">
+    <value>Источник</value>
+  </data>
+  <data name="ServerRoutes_Inline" xml:space="preserve">
+    <value>Конфигурация</value>
+  </data>
+  <data name="ServerRoutes_Remote" xml:space="preserve">
+    <value>Сервер</value>
+  </data>
+  <data name="ServerRoutes_Updated" xml:space="preserve">
+    <value>Обновлено</value>
+  </data>
+  <data name="ServerRoutes_Prefixes" xml:space="preserve">
+    <value>Адреса и префиксы</value>
+  </data>
+  <data name="ServerRoutes_Dns" xml:space="preserve">
+    <value>Серверный DNS</value>
+  </data>
+  <data name="ServerRoutes_None" xml:space="preserve">
+    <value>Нет</value>
+  </data>
+  <data name="ServerRoutes_On" xml:space="preserve">
+    <value>Включён</value>
+  </data>
+  <data name="ServerRoutes_Off" xml:space="preserve">
+    <value>Выключен</value>
+  </data>
 </root>

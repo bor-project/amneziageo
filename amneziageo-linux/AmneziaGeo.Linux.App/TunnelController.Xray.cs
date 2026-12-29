@@ -55,7 +55,8 @@ internal sealed partial class TunnelController
         IReadOnlyList<string> routes = defaults.Ipv6
             ? ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"] : ["0.0.0.0/1", "128.0.0.0/1"];
         var tunnel = new XrayTunInput(_iface, "AmneziaGeo Linux", defaults.Mtu, addresses, routes, device);
-        var xray = options.Transport?.XrayTun ?? XrayTunOptions.Default;
+        var xray = routing.ServerPlan?.ApplyXray(options.Transport?.XrayTun)
+            ?? options.Transport?.XrayTun ?? XrayTunOptions.Default;
         if (xray.Sniffing == XraySniffingMode.Default
             && routing.ProxyDomains.Count + routing.DirectDomains.Count + routing.BlockDomains.Count > 0)
         {
@@ -72,12 +73,13 @@ internal sealed partial class TunnelController
         var direct = new XrayRoutingBucket(local.DirectRoutes, local.DirectDomains, local.DirectApps);
         var block = new XrayRoutingBucket(local.BlockRoutes, local.BlockDomains);
         var filters = TrafficFilter.ReadBlocked(local.Rules);
-        var split = local.Split && (local.HasRules || filters.Count > 0);
+        var split = local.Split && (local.ServerPlan is { UseRoutes: true } || local.HasRules || filters.Count > 0);
         var check = XrayTlsProbe.RouteFrom(XrayProbeAddress);
         var rules = new XrayRoutingInput(proxy, direct, block, !split, local.AllUdp, check)
         {
             BlockedTraffic = filters,
             DnsOptions = xray,
+            ServerPlan = local.ServerPlan,
         };
         var config = XrayRoutingBuilder.Build(json, rules);
         var core = await LinuxXrayProcess.StartAsync(config, ct).ConfigureAwait(false);

@@ -9,7 +9,7 @@ namespace AmneziaGeo.Geo;
 /// <summary>
 /// Asks the services of the servers of the configs what they offer and keeps the answers in the store.
 /// </summary>
-public sealed class ServerOffers
+public sealed partial class ServerOffers
 {
     public event Action<string>? Received;
 
@@ -126,9 +126,15 @@ public sealed class ServerOffers
     /// </summary>
     public async Task<ServerOffer> BeforeConnectAsync(string config, string? text, Func<string, Task>? changed, CancellationToken ct)
     {
-        var kept = await OfferAsync(config, text, ct).ConfigureAwait(false);
-        WarmFresh(config, text, changed, ct);
-        return kept;
+        try
+        {
+            return await PrepareRoutesAsync(config, text, changed, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            _note?.Invoke($"{config}: route preparation timed out", ex);
+            throw new InvalidOperationException(OfferedRoutes.Unavailable, ex);
+        }
     }
 
     /// <summary>
@@ -325,17 +331,17 @@ public sealed class ServerOffers
         return (selected.Record.Proxy.Host, selected.Record.Proxy.Port);
     }
 
-    private async Task<(ServerOffer Offer, bool Bound)> AskBindingAsync(
+    private async Task<(ServerOffer Offer, bool Bound)> AskCoreAsync(
         string config,
         string? text,
         bool refresh,
         CancellationToken ct,
-        bool manual = false,
-        ServerOffer? connectedOffer = null,
-        Action<string>? received = null)
+        bool manual,
+        ServerOffer? connectedOffer,
+        Action<string>? received,
+        long generation,
+        IHelloTarget? point)
     {
-        var generation = ServerOfferStore.CacheGeneration(_store, config);
-        var point = await XrayOrigin.TargetAsync(_store, config, text, ct).ConfigureAwait(false);
         if (point is null)
         {
             if (manual)
@@ -347,9 +353,11 @@ public sealed class ServerOffers
         }
 
         var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
-        var reply = point switch
+        var revision = kept?.Offer.Routes is { Revision.Length: 64 } known ? known.Revision : "v1";
+        var asking = point is ServiceTarget awg ? awg with { RouteRevision = revision } : point;
+        var reply = asking switch
         {
-            SignedXrayTarget signed => await SignedXrayHello.AskAsync(_store, signed, _time, ct).ConfigureAwait(false),
+            SignedXrayTarget signed => await SignedXrayHello.AskAsync(_store, signed, _time, ct, revision).ConfigureAwait(false),
             ServiceTarget service => await AskTunnelAsync(config, text, service, kept, connectedOffer, manual, ct).ConfigureAwait(false),
 #if DEBUG
             XrayHelloTarget xray => await XrayHello.AskAsync(xray, _note, ct).ConfigureAwait(false),
@@ -453,6 +461,12 @@ public sealed class ServerOffers
             offer = LinkedNodes.Reconcile(offer, latest?.Offer, linked, now, key);
         }
 
+        if (offer.Ours)
+        {
+            var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
+            offer = ResolveRoutes(offer, latest?.Offer.Routes);
+        }
+
         var proxies = offer.Ours && point is ServiceTarget publisher
             && await KeepProxiesAsync(config, text, publisher, offer, ct).ConfigureAwait(false);
         if (manual && (await _store.GetTransportProxyStateAsync(ct).ConfigureAwait(false)).Publications
@@ -464,6 +478,16 @@ public sealed class ServerOffers
         await ServerOfferStore.WriteAsync(_store, config, point, offer, now, ct).ConfigureAwait(false);
         if (offer.Ours)
         {
+            if (offer.Routes?.Revision != kept?.Offer.Routes?.Revision)
+            {
+                var member = await PersonalRouteSource.FindAsync(_store, config, ct).ConfigureAwait(false);
+                if (member?.Profile?.Personal is not { RoutePayload.Length: > 0 }
+                    && await RouteApplication.AffectsTunnelAsync(_store, config, ct).ConfigureAwait(false))
+                {
+                    RoutesChanged?.Invoke(config);
+                }
+            }
+
             received?.Invoke(config);
         }
 
@@ -474,9 +498,13 @@ public sealed class ServerOffers
                 : $"{config}: no server of ours answers at {point}", null);
         }
 
-        var bound = point is SignedXrayTarget
-            ? await SubscriptionBinding.BindXrayAsync(_store, config, text, offer, now, ct).ConfigureAwait(false)
-            : await BindAsync(config, text, offer, ct).ConfigureAwait(false);
+        var bound = point switch
+        {
+            SignedXrayTarget when offer.Routes is not null && offer.Subscription() is null =>
+                await SubscriptionBinding.UnbindXrayAsync(_store, config, ct).ConfigureAwait(false),
+            SignedXrayTarget => await SubscriptionBinding.BindXrayAsync(_store, config, text, offer, now, ct).ConfigureAwait(false),
+            _ => await BindAsync(config, text, offer, ct).ConfigureAwait(false),
+        };
         var restoredRouting = await ProfileRoutingChoice.ApplyAsync(_store, config, offer.PresetsOnly, ct).ConfigureAwait(false);
         var listed = await ListAsync(config, offer, ct).ConfigureAwait(false);
         var limited = offer.PresetsOnly != (kept?.Offer.PresetsOnly ?? false);

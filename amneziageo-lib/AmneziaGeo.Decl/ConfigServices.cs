@@ -18,6 +18,7 @@ public sealed record ServiceTarget(string Host, int Port, string PrivateKey, str
     /// </summary>
     public bool TakesSignal { get; init; } = true;
     public bool TakesRoutingSignal { get; init; } = true;
+    public string RouteRevision { get; init; } = "v1";
 
     public string TlsName { get; init; } = string.Empty;
     public string TlsPin { get; init; } = string.Empty;

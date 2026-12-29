@@ -89,6 +89,8 @@ internal partial class ConfigTransportViewModel
         }
 
         LockedSettings = entry.LockedSettings;
+        var serverFakeDns = entry.ServerFakeDns && DnsEditable;
+        TunEditor?.SetServerMode(serverFakeDns, UseRouting);
         _applying = true;
         try
         {

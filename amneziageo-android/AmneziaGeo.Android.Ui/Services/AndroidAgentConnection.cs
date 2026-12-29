@@ -295,6 +295,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             askManual: (point, ct) => ServerHello.AskAsync(point,
                 (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct),
             runningProxy: VpnBridge.ReadRunningTransport);
+        _offers.RoutesChanged += name =>
+        {
+            if (Carries(name))
+            {
+                RequireRestart();
+            }
+        };
         _loadTask = new(() => Task.Run(EnsureLoaded));
         _initTask = new(() => Task.Run(InitAsync));
     }
@@ -816,6 +823,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             case IpcContract.OpProbeTarget:
                 return await ProbeTargetAsync(args, CancellationToken.None).ConfigureAwait(false);
 
+            case IpcContract.OpServerOffer when args.Count > 0:
+                await EnsureInitAsync().ConfigureAwait(false);
+                return await _offers.RoutesAsync(args, OfferChangedAsync, RefreshSubscriptionAsync, CancellationToken.None,
+                    name => _configs.GetValueOrDefault(name)).ConfigureAwait(false);
+
             case IpcContract.OpServerOffer:
                 return await ServerOfferAsync().ConfigureAwait(false);
 
@@ -922,6 +934,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Fail();
         }
 
+        if (!await _offers.WaitForImportAsync(configName, ct).ConfigureAwait(false))
+        {
+            SetConnectFailure(nameof(ConnectFailureReason.ServerRoutesUnavailable), string.Empty);
+            PushSnapshot();
+            var message = IpcMessage.Key(OfferedRoutes.Unavailable);
+            return new IpcAck(false, message);
+        }
+
         using var claimed = TryClaimConfigNames([configName], out var busy);
         if (claimed is null)
         {
@@ -980,7 +1000,25 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         PushSnapshot();
 
         // The server is asked what it offers before the plan and the tunnel take its word.
-        var offer = await _offers.BeforeConnectAsync(configName, configText, OfferChangedAsync, ct).WaitAsync(ct).ConfigureAwait(false);
+        var offer = ServerOffer.None;
+        try
+        {
+            offer = await _offers.BeforeConnectAsync(configName, configText, OfferChangedAsync, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == OfferedRoutes.Unavailable)
+        {
+            _log.Error("agent", "server routes unavailable", ex);
+            _active = live;
+            _boundTarget = live ? beforeTarget : configName;
+            _boundStatus = live ? beforeStatus : ConnectionStatus.Failed;
+            _dialWanted = live && beforeDialWanted;
+            _restartRequired = restart;
+            SetConnectFailure(nameof(ConnectFailureReason.ServerRoutesUnavailable), string.Empty);
+            Save();
+            PushSnapshot();
+            var message = IpcMessage.Key(OfferedRoutes.Unavailable);
+            return new IpcAck(false, message);
+        }
         ct.ThrowIfCancellationRequested();
         await RefreshOffersAsync().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
@@ -1022,11 +1060,18 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Kept(configName, standing, restart);
         }
 
+        var preference = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
+        var localTransport = _transports.GetValueOrDefault(configName);
+        var applied = ClientProfileSettings.Resolve(configName, configText, localTransport, preference, offer);
+        var dnsLocked = applied.Locked.HasFlag(ProfileChoice.Dns);
+        var serverPlan = ServerRoutePlan.Resolve(offer, applied.Transport, isXray, dnsLocked: dnsLocked);
         var useRouter = RouterEnabled(configName);
 
         // Правила разворачиваются в пуле: агент живёт в процессе UI, и план большого списка держит поток.
         var planStarted = System.Environment.TickCount64;
-        var session = await Task.Run(() => RaiseSessionPlanAsync(useRouter, isXray), ct).ConfigureAwait(false);
+        var session = serverPlan is { UseRoutes: true }
+            ? (Mode: "off", Packages: Array.Empty<string>(), Bypass: Array.Empty<string>(), Rebuilt: true)
+            : await Task.Run(() => RaiseSessionPlanAsync(useRouter, isXray), ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
         _log.Info("agent", $"connect requested: config '{configName}', app rules {AppRulesLine(session.Mode, session.Packages.Length, AttributedNow())}"
@@ -1038,10 +1083,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             ? await LinkedVpn.ExportAsync(_store, configName, configText, ct).ConfigureAwait(false)
             : null;
         var front = selectedProxy.Proxy?.Record.Proxy.Transport == "websocket" ? WsEndpoint.From(selectedProxy.Proxy) : (WsEndpoint?)null;
-        var preference = await _store.GetConfigDnsAsync(configName, ct).ConfigureAwait(false);
-        var localTransport = _transports.GetValueOrDefault(configName);
-        var applied = ClientProfileSettings.Resolve(configName, configText, localTransport, preference, offer);
-        var dns = VpnDns.Pick(applied.Dns, offer.Dns(), WgConfigEditor.GetDns(configText), Beside(true));
+        var chosenDns = serverPlan?.ApplyDns(applied.Dns) ?? applied.Dns;
+        var offeredDns = offer.Dns();
+        var configuredDns = WgConfigEditor.GetDns(configText);
+        var beside = Beside(true);
+        var dns = VpnDns.Pick(chosenDns, offeredDns, configuredDns, beside);
         ct.ThrowIfCancellationRequested();
         if ((target is null && _selectedTarget != configName) || claimed.Read(configName) != configText)
         {
@@ -1059,13 +1105,18 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Fail();
         }
 
-        var started = _connectionPreparation.Start(ct, () => StartService(GeoVpnService.ActionConnect, configText, configName,
-            session.Mode == "off" ? null : session.Mode, session.Mode == "off" ? null : session.Packages,
-            applied.Transport, front, foreground: true, EngineLogLevel(_logLevel), _directTcp,
-            _excludeRoutes, session.Bypass, _localInTunnel, words,
-            TunnelSignal.Of(offer, configText, Ipv6Plan.Enabled(_transports.GetValueOrDefault(configName), configText), _transports.GetValueOrDefault(configName)?.AllowSignal != false),
-            [.. _geoSources.Select(source => source.Url), LinkCause.UpdateBase],
-            dns, selectedProxy: selectedProxy.Proxy, proxyCandidates: candidates, linked: linked, preference: preference, proxyFault: selectedProxy.Fault));
+        var appMode = session.Mode == "off" ? null : session.Mode;
+        var packages = appMode is null ? null : session.Packages;
+        var engineLog = EngineLogLevel(_logLevel);
+        var ipv6 = Ipv6Plan.Enabled(localTransport, configText);
+        var allowSignal = localTransport?.AllowSignal != false;
+        var signal = TunnelSignal.Of(offer, configText, ipv6, allowSignal);
+        var bases = _geoSources.Select(source => source.Url).Append(LinkCause.UpdateBase).ToArray();
+        var started = _connectionPreparation.Start(ct, () => StartService(GeoVpnService.ActionConnect, configText,
+            configName, appMode, packages, applied.Transport, front, foreground: true, engineLog, _directTcp,
+            _excludeRoutes, session.Bypass, _localInTunnel, words, signal, bases, dns, selectedProxy: selectedProxy.Proxy,
+            proxyCandidates: candidates, linked: linked, preference: preference, proxyFault: selectedProxy.Fault,
+            serverPlan: serverPlan));
         if (!started.Started)
         {
             if (started.Restored && _boundTarget == configName && _boundStatus == ConnectionStatus.Connecting)
@@ -1151,7 +1202,30 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         };
     }
 
-    private static (bool Started, bool Restored) StartService(string action, string? config, string? name, string? appMode, string[]? appPkgs, ConfigTransport? transport, WsEndpoint? front, bool foreground, int engineLog = 1, bool directTcp = true, bool excludeRoutes = false, string[]? bypassPkgs = null, bool localInTunnel = false, NoticeWords? notice = null, SignalPlace? signal = null, string[]? bases = null, VpnDnsPick? vpnDns = null, ResolvedTransportProxy? selectedProxy = null, IReadOnlyList<ResolvedTransportProxy>? proxyCandidates = null, LinkedVpnPlan? linked = null, ConfigDns? preference = null, string proxyFault = "")
+    private static (bool Started, bool Restored) StartService(
+        string action,
+        string? config,
+        string? name,
+        string? appMode,
+        string[]? appPkgs,
+        ConfigTransport? transport,
+        WsEndpoint? front,
+        bool foreground,
+        int engineLog = 1,
+        bool directTcp = true,
+        bool excludeRoutes = false,
+        string[]? bypassPkgs = null,
+        bool localInTunnel = false,
+        NoticeWords? notice = null,
+        SignalPlace? signal = null,
+        string[]? bases = null,
+        VpnDnsPick? vpnDns = null,
+        ResolvedTransportProxy? selectedProxy = null,
+        IReadOnlyList<ResolvedTransportProxy>? proxyCandidates = null,
+        LinkedVpnPlan? linked = null,
+        ConfigDns? preference = null,
+        string proxyFault = "",
+        ServerRoutePlan? serverPlan = null)
     {
         var context = Application.Context;
         var intent = new Intent(context, typeof(GeoVpnService));
@@ -1237,7 +1311,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
             vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, TransportProxyFault: proxyFault, ProxyCandidates: proxyCandidates,
             AllowSignalDisconnect: signal?.AllowDisconnect ?? true, Linked: linked, LinkedDns: preference,
-            LinkedIpv6: Ipv6Modes.Of(transport), XrayOptions: transport?.XrayTun);
+            LinkedIpv6: Ipv6Modes.Of(transport), XrayOptions: transport?.XrayTun, ServerPlan: serverPlan);
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -2264,6 +2338,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var isXray = XrayClientProfile.IsConfig(config);
         var xraySettings = isXray ? XrayTunSettings.Resolve(transport) : null;
         var offered = member is null ? null : offer?.Subscription();
+        var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer?.Routes);
+        var serverRouteRevision = ServerRoutePlan.Revision(offer?.Routes);
         return new ConfigEntry(name, ProfileImport.Address(config), false, StatusFor(name), [],
             WebSocket: transport?.UseWebSocket ?? false,
             Mtu: transport?.Mtu ?? 0,
@@ -2311,7 +2387,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             RunningTransport: bound ? VpnBridge.ReadRunningTransport(name) : null,
             TransportProxyEnabled: proxySelection?.Enabled ?? true,
             TransportProxyAutomatic: proxySelection?.Automatic ?? false,
-            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun,
+            IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
+            ServerRouteRevision: serverRouteRevision,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }

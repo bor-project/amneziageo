@@ -105,13 +105,13 @@ public static class XrayHelloVerifier
         long minimumRevision)
     {
         if (XraySignedMessage.Decode(nonce, 22) is not { Length: 16 }
-            || XraySignedMessage.Document(body) is not { } envelope)
+            || XraySignedMessage.Document(body, 2 * OfferedRoutes.Limit) is not { } envelope)
         {
             return null;
         }
 
         var reply = XraySignedMessage.Read<Answer>(
-            envelope, ticket.Issuer, ticket.SigningKey, XraySignedMessage.ReplyLimit, out _);
+            envelope, ticket.Issuer, ticket.SigningKey, OfferedRoutes.Limit, out _);
         if (reply is not { Purpose: "xray-hello-response-v1", Revision: > 0 }
             || reply.Issuer != ticket.Issuer || reply.Node != ticket.Node || reply.Profile != ticket.Profile
             || reply.Fingerprint != ticket.Fingerprint || reply.Subscription != ticket.Subscription
@@ -134,7 +134,8 @@ public static class XrayHelloVerifier
 
         var payload = raw.GetRawText();
         var offer = ServerOffer.Parse(payload);
-        if (!Matches(offer, ticket))
+        if (!Matches(offer, ticket) || !offer.Features.ContainsKey(ServerOffer.SubscriptionFeature)
+            && (!raw.TryGetProperty("features", out var features) || features.GetPropertyCount() != 2))
         {
             return null;
         }
@@ -155,6 +156,12 @@ public static class XrayHelloVerifier
             || profile.Variants.Distinct(StringComparer.Ordinal).Count() != profile.Variants.Length)
         {
             return false;
+        }
+
+        if (!offer.Features.ContainsKey(ServerOffer.SubscriptionFeature))
+        {
+            return offer.Features.Count == 2 && offer.Features.TryGetValue(OfferedRoutes.Feature, out var routes)
+                && RouteAnnouncement.Read(routes) is not null;
         }
 
         var subscription = offer.Subscription();

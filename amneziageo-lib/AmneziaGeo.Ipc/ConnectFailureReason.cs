@@ -101,4 +101,5 @@ public enum ConnectFailureReason
     SwitchNoHandshake,
 
     NoVpnNode,
+    ServerRoutesUnavailable,
 }

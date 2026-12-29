@@ -1835,6 +1835,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         return reasonToken switch
         {
             "ConfigMissing" => "MainVm_NoticeConnectFailed_ConfigMissing",
+            "ServerRoutesUnavailable" => "ServerRoutes_Unavailable",
             "ServiceStartFailed" => "MainVm_NoticeConnectFailed_ServiceStartFailed",
             "ServiceLaunchFailed" => "MainVm_NoticeConnectFailed_ServiceLaunchFailed",
             "UnderlayUnreachable" => "MainVm_NoticeConnectFailed_UnderlayUnreachable",

@@ -212,7 +212,8 @@ internal sealed partial class ConfigRunner(
         // Latch the running target so a new selection doesn't switch until reconnect; teardown follows the same
         // latch, otherwise a disconnect after a mid-session switch stops the service of the wrong config.
         var name = control.RunningTarget ?? control.Target ?? initial;
-        if (await configRepo.ExistsAsync(name, ct))
+        if (control.Running && !string.IsNullOrEmpty(name) && broker.ConnectedOffers.Importing(name)
+            || await configRepo.ExistsAsync(name, ct).ConfigureAwait(false))
         {
             return name;
         }
@@ -257,7 +258,14 @@ internal sealed partial class ConfigRunner(
             return;
         }
 
-        if (!await configRepo.ExistsAsync(config, ct))
+        if (!await broker.ConnectedOffers.WaitForImportAsync(config, ct).ConfigureAwait(false))
+        {
+            await SetStateAsync("disconnected").ConfigureAwait(false);
+            control.FailConnect(ConnectFailureReason.ServerRoutesUnavailable, string.Empty);
+            return;
+        }
+
+        if (!await configRepo.ExistsAsync(config, ct).ConfigureAwait(false))
         {
             logger.LogError("configuration {Config} is no longer in the library; the connection cannot start until it is imported again", config);
             await SetStateAsync("disconnected");
@@ -274,16 +282,28 @@ internal sealed partial class ConfigRunner(
 
         var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
         _isXray = XrayClientProfile.IsConfig(text);
-        await ProjectRoutingAsync(config, ct).ConfigureAwait(false);
         ReapForeignTunnels(roster.Standing(config));
         Stop(config);
 
         _launchStreak = 0;
         await SetStateAsync("connecting");
-        broker.RefreshConnectedOffer(config, ct);
         _linkedPeer = null;
         _failedNode = null;
         _proxyRecovery.Connected(null);
+        try
+        {
+            await broker.PrepareConnectedOfferAsync(config, text, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (InvalidOperationException ex) when (ex.Message == OfferedRoutes.Unavailable)
+        {
+            logger.LogWarning(ex, "{Config}: server routes unavailable", config);
+            await SetStateAsync("disconnected").ConfigureAwait(false);
+            control.FailConnect(ConnectFailureReason.ServerRoutesUnavailable, string.Empty);
+            return;
+        }
+
+        await ProjectRoutingAsync(config, ct).ConfigureAwait(false);
         var dialled = await ConnectWithRetryAsync(config, ct).ConfigureAwait(false);
         if (!dialled.Ok)
         {

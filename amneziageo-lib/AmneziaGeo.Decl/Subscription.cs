@@ -72,6 +72,18 @@ public sealed record SubscriptionProfile(string Id, int Position)
     public PersonalProfileState? Personal { get; init; }
     public string Allowed { get; init; } = string.Empty;
 
+    public bool MatchesVariant(string text)
+    {
+        if (Variants.Length == 0)
+        {
+            return false;
+        }
+
+        var fingerprint = XrayHelloVerifier.Fingerprint(text);
+        return fingerprint.Length > 0 && Variants.Split('\n')
+            .Any(variant => XrayHelloVerifier.Fingerprint(variant) == fingerprint);
+    }
+
     public override string ToString() => Id;
 }
 

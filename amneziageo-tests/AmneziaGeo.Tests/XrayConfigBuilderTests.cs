@@ -161,10 +161,10 @@ public sealed class XrayConfigBuilderTests
         Assert.Equal(settings, saved);
 
         var missingResolver = settings with { CustomJson = "{}" };
-        var unsupportedServerMode = settings with { FakeDns = XrayFakeDnsMode.Server };
+        var unknownMode = settings with { FakeDns = (XrayFakeDnsMode)99 };
         var unmanagedRoutes = settings with { CustomJson = """{"routing":{"rules":[]}}""" };
         Assert.False(missingResolver.IsValid);
-        Assert.False(unsupportedServerMode.IsValid);
+        Assert.False(unknownMode.IsValid);
         Assert.False(unmanagedRoutes.IsValid);
     }
 

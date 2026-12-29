@@ -6,7 +6,7 @@ namespace AmneziaGeo.Windows.App;
 /// Composite state store: routes shared geo assets and machine settings to the machine store, and the user
 /// library (configs, routing, projections, resolutions, per-user settings) to a per-user store.
 /// </summary>
-internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : IStateStore, ISubscriptionBatchStore, IPersonalProfileStore, IPersonalAdoptionStore
+internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : IStateStore, ISubscriptionBatchStore, IPersonalProfileStore, IPersonalAdoptionStore, IPersonalRouteSource
 {
     // Settings keys owned by the machine store: the tunable app settings plus the internal geo counters.
     private static readonly HashSet<string> MachineSettingKeys = BuildMachineSettingKeys();
@@ -122,6 +122,9 @@ internal sealed class ScopedStateStore(IStateStore machine, IStateStore user) : 
     }
 
     /// <inheritdoc/>
+    public Task<SubscriptionMember?> RouteMemberAsync(string config, CancellationToken ct) =>
+        PersonalRouteSource.FindAsync(user, config, ct);
+
     public Task<IReadOnlyList<SubscriptionMember>> ListSubscriptionMembersAsync(string? subscription = null, CancellationToken ct = default) => user.ListSubscriptionMembersAsync(subscription, ct);
 
     /// <inheritdoc/>

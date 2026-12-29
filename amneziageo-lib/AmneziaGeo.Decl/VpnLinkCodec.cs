@@ -466,7 +466,8 @@ public static class VpnLinkCodec
         const string mark = "AmneziaGeo";
         var comment = line[1..].TrimStart();
 
-        return comment.StartsWith(mark, StringComparison.OrdinalIgnoreCase)
+        return line == OfferedRoutes.Marker
+            || comment.StartsWith(mark, StringComparison.OrdinalIgnoreCase)
             && (comment.Length == mark.Length || char.IsWhiteSpace(comment[mark.Length]));
     }
 
@@ -514,7 +515,7 @@ public static class VpnLinkCodec
                         using var inner = JsonDocument.Parse(lc.GetString()!);
                         if (inner.RootElement.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.String)
                         {
-                            return new Imported(cfg.GetString()!, name);
+                            return ReadConfig(cfg, name);
                         }
                     }
                 }
@@ -523,7 +524,7 @@ public static class VpnLinkCodec
             // The document may itself be a last_config object.
             if (root.TryGetProperty("config", out var direct) && direct.ValueKind == JsonValueKind.String)
             {
-                return new Imported(direct.GetString()!, name);
+                return ReadConfig(direct, name);
             }
         }
         catch (JsonException)
@@ -531,6 +532,25 @@ public static class VpnLinkCodec
         }
 
         return null;
+    }
+
+    private static Imported ReadConfig(JsonElement value, string? name)
+    {
+        var text = value.GetString()!;
+        if (OfferedRoutes.Required(text))
+        {
+            var lines = text.Split('\n').Where(line => !EmptyRoutes(line));
+            text = string.Join('\n', lines);
+        }
+
+        return new Imported(text, name);
+    }
+
+    private static bool EmptyRoutes(string line)
+    {
+        var eq = line.IndexOf('=');
+        return eq > 0 && line.AsSpan(eq + 1).Trim().IsEmpty
+            && line[..eq].Trim().Equals("AllowedIPs", StringComparison.OrdinalIgnoreCase);
     }
 
     private static (string Host, int Port) ParseEndpoint(string conf)

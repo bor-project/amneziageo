@@ -19,7 +19,7 @@ internal static class AndroidXrayConfiguration
     {
         var addresses = Addresses(request.Ipv6);
         var input = new XrayTunInput("ageo", "AmneziaGeo Android", request.Mtu, addresses);
-        var options = request.XrayOptions ?? XrayTunOptions.Default;
+        var options = plan.ServerPlan?.ApplyXray(request.XrayOptions) ?? request.XrayOptions ?? XrayTunOptions.Default;
         if (options.Sniffing == XraySniffingMode.Default && plan.HasDomains)
         {
             options = options with { Sniffing = XraySniffingMode.On };
@@ -36,6 +36,7 @@ internal static class AndroidXrayConfiguration
         {
             BlockedTraffic = plan.BlockedTraffic,
             DnsOptions = options,
+            ServerPlan = plan.ServerPlan,
         };
         return XrayRoutingBuilder.Build(json, routing);
     }

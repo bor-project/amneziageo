@@ -60,6 +60,7 @@ internal sealed partial class TunnelController : IDisposable
     private string? _pinnedHop;
     private string _sessionConfig = string.Empty;
     private bool _split;
+    private bool _usesServerRoutes;
     // The name servers of the network of the machine past a full tunnel, where the config leaves the names through the
     // tunnel to them.
     private IReadOnlyList<string> _networkResolvers = [];
@@ -183,9 +184,29 @@ internal sealed partial class TunnelController : IDisposable
     /// </summary>
     public async Task<TunnelFailure?> UpAsync(string configText, TunnelRouting routing, TunnelOptions options, CancellationToken ct)
     {
-        if (XrayClientProfile.Read(configText) is { } xray)
+        if (options.Offer is null && OfferedRoutes.Required(configText))
+        {
+            return new TunnelFailure(ConnectFailureReason.ServerRoutesUnavailable, OfferedRoutes.Unavailable);
+        }
+
+        var xray = XrayClientProfile.Read(configText);
+        var isXray = xray is not null;
+        var serverPlan = ServerRoutePlan.Resolve(options.Offer, options.Transport, isXray, dnsLocked: options.DnsLocked);
+        var serverRoutes = serverPlan is { UseRoutes: true };
+        routing = routing.Apply(serverPlan);
+        if (serverPlan is { Resolvers.Length: > 0 })
+        {
+            options = options with { Dns = serverPlan.ApplyDns(options.Dns), DnsTransport = DnsTransports.Plain };
+        }
+
+        if (xray is not null)
         {
             return await UpXrayAsync(xray, routing, options, ct).ConfigureAwait(false);
+        }
+
+        if (serverPlan is not null)
+        {
+            configText = WgConfigEditor.ApplyAllowedIps(configText, serverPlan.Addresses);
         }
 
         var front = options.ProxyChosen
@@ -234,7 +255,7 @@ internal sealed partial class TunnelController : IDisposable
 
         EndpointAddress = endpointIp;
 
-        var split = routing.Split && routing.HasRules;
+        var split = routing.Split && (serverRoutes || routing.HasRules);
         var hasRules = routing.HasRules;
         routing = AroundLocal(routing);
         var vpnDns = VpnDns.Pick(options.Dns, options.Offer?.Dns(), WgConfigEditor.GetDns(resolved), Beside());
@@ -248,6 +269,11 @@ internal sealed partial class TunnelController : IDisposable
                 ? tunnelResolvers
                 : [.. tunnelResolvers, DohResolver.DefaultAddress];
         var startupRoutes = split ? resolverRoutes.Select(server => $"{server}/32").ToList() : [];
+        if (serverRoutes)
+        {
+            startupRoutes = startupRoutes.Union(routing.ProxyRoutes).ToList();
+        }
+
         IReadOnlyList<string> resolverRanges = [.. startupRoutes];
 
         // Inbound access: what the tunnel may reach this machine from. Off by default.
@@ -276,7 +302,7 @@ internal sealed partial class TunnelController : IDisposable
         // The ranges the list keeps on the interface beside the resolvers and the inbound access: the way back for
         // access from the tunnel, the ranges its rules name outright and the networks the configuration reaches.
         var infrastructure = new HashSet<string>(startupRoutes, StringComparer.Ordinal);
-        var ownNetworks = split ? PrivateNetworks.ForTunnel(resolved, PrivateNetworks.Local(_iface)) : [];
+        var ownNetworks = split && !serverRoutes ? PrivateNetworks.ForTunnel(resolved, PrivateNetworks.Local(_iface)) : [];
         var standing = StandingRanges.Of(routing.ProxyRoutes, routing.Rules, split, inboundRoutes.Count > 0, ownNetworks, infrastructure);
         _configNetworks = standing.Networks;
         foreach (var range in standing.All)
@@ -289,8 +315,13 @@ internal sealed partial class TunnelController : IDisposable
 
         var inboundReturn = standing.Return;
 
-        var allowedIps = AllowedIpsResolver.Build(split, WgConfigEditor.GetAllowedIps(resolved), startupRoutes)
-            .Where(range => ipv6 || !range.Contains(':', StringComparison.Ordinal)).ToList();
+        var declared = WgConfigEditor.GetAllowedIps(resolved);
+        var selected = AllowedIpsResolver.Build(split, declared, startupRoutes);
+        if (serverRoutes)
+        {
+            selected = selected.Union(startupRoutes).ToArray();
+        }
+        var allowedIps = selected.Where(range => ipv6 || !range.Contains(':', StringComparison.Ordinal)).ToList();
         // Split advertises almost nothing at first, so without a keepalive the peer would only be greeted once
         // some destination had already earned its route - and the name rules that earn it need the tunnel first.
         var config = WgConfigEditor.EnsurePersistentKeepalive(WgConfigEditor.ApplyAllowedIps(resolved, allowedIps), KeepaliveSeconds);
@@ -403,6 +434,7 @@ internal sealed partial class TunnelController : IDisposable
                 RoutingMode = Token(split, hasRules);
                 ListName = routing.ListName;
                 _split = split;
+                _usesServerRoutes = serverRoutes;
                 var applier = new LinuxRouteApplier(_iface, PeerKeyHex(config), daemon, hop.Via, hop.Dev, allowedIps, endpointIp, _log);
                 _standingBasis = new StandingBasis(ownNetworks, resolverRanges, [.. resolverRoutes.Select(server => server.ToString())], applier);
                 _inboundRoutes = inboundRoutes;
@@ -413,7 +445,7 @@ internal sealed partial class TunnelController : IDisposable
                 // All UDP belongs to a split: a full tunnel already carries every datagram.
                 var allUdp = split && routing.AllUdp;
                 // The ranges of the list take the mark in a split alone: a full tunnel already carries them.
-                var marked = split ? SteeringRules.Carried(routing.ProxyRoutes, routing.DirectRoutes, routing.BlockRoutes) : null;
+                var marked = split && !serverRoutes ? SteeringRules.Carried(routing.ProxyRoutes, routing.DirectRoutes, routing.BlockRoutes) : null;
                 // The resolver addresses are handed over as pinned: a list range that covers one would otherwise make the
                 // cache own its route and reclaim it as idle, taking the tunnel's own name lookups down with it.
                 IReadOnlyList<string> pinned = [.. resolverRoutes.Select(server => server.ToString()), .. inboundRoutes, .. signalRoutes, .. inboundReturn];
@@ -442,7 +474,7 @@ internal sealed partial class TunnelController : IDisposable
                 await PassAsync(cache, routing, ct).ConfigureAwait(false);
                 _bypass = await BypassAsync(routing, split, hop, ct).ConfigureAwait(false);
                 _bypassRules = split ? [] : routing.DirectApps;
-                if (_memory is { } memory)
+                if (!serverRoutes && _memory is { } memory)
                 {
                     cache.SetMemory(memory);
                 }
@@ -629,7 +661,7 @@ internal sealed partial class TunnelController : IDisposable
             return false;
         }
 
-        if ((routing.Split && routing.HasRules) != _split)
+        if (_usesServerRoutes || (routing.Split && routing.HasRules) != _split)
         {
             return false;
         }
@@ -1036,6 +1068,7 @@ internal sealed partial class TunnelController : IDisposable
         ListName = string.Empty;
         Advertised = [];
         _split = false;
+        _usesServerRoutes = false;
         _inboundRoutes = [];
         _signal = null;
         _signalRoutes = [];

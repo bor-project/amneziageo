@@ -15,6 +15,9 @@ internal partial class ConfigTransportViewModel : ViewModelBase, IEditScope
     // Wait before an edited address is tried, so typing does not dial on every keystroke.
     private const int ProbeDelayMs = 2000;
 
+    public System.Windows.Input.ICommand? ShowServerRoutes { get; set; }
+    public bool HasServerRouteView => ShowServerRoutes is not null;
+
     private readonly IAgentConnection _connection;
     private string _endpoint;
     private CancellationTokenSource? _probeCts;
@@ -500,6 +503,11 @@ internal partial class ConfigTransportViewModel : ViewModelBase, IEditScope
 
     partial void OnUseRoutingChanged(bool value)
     {
+        if (TunEditor is { } editor)
+        {
+            editor.SetServerMode(editor.ServerFakeDnsAvailable, value);
+        }
+
         MarkDirty();
         FireAutoSave();
     }

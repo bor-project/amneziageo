@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
+using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Geo;
 
@@ -35,7 +36,8 @@ internal static class SignedHelloHttp
         JsonElement envelope,
         string nonce,
         string? hwid,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? routes = null)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
@@ -66,6 +68,10 @@ internal static class SignedHelloHttp
         if (hwid is not null)
         {
             request.Headers.Add("X-Hwid", hwid);
+            if (routes is not null)
+            {
+                request.Headers.Add(OfferedRoutes.Header, routes);
+            }
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -81,7 +87,8 @@ internal static class SignedHelloHttp
                 return (code, []);
             }
 
-            await response.Content.LoadIntoBufferAsync(MaxBody, token).ConfigureAwait(false);
+            var limit = routes is null ? MaxBody : 2 * OfferedRoutes.Limit;
+            await response.Content.LoadIntoBufferAsync(limit, token).ConfigureAwait(false);
             var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
             return (code, bytes);
         }

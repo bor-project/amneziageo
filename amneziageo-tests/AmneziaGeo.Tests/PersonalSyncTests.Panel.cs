@@ -27,6 +27,10 @@ public sealed partial class SubscriptionRefreshTests
         public long? Withdrawn { get; set; }
         public bool Fail { get; set; }
         public int Requests { get; set; }
+        public bool Compact { get; set; }
+        public OfferedRoutes? Routes { get; set; }
+        public int RouteRequests { get; set; }
+        public bool CorruptRoutes { get; set; }
 
         public string Path(string root)
         {
@@ -44,6 +48,7 @@ public sealed partial class SubscriptionRefreshTests
             return new PersonalItem(Id, Server, Protocol, Generation, order, Priority, state, name, revision, url)
             {
                 LegacyMember = LegacyMember,
+                Routes = Routes is null ? null : RouteSamples.Stamp(Routes, Compact),
             };
         }
     }
@@ -105,6 +110,8 @@ public sealed partial class SubscriptionRefreshTests
         public int Registrations { get; private set; }
         public int NotModified { get; private set; }
         public int Heads { get; private set; }
+        public TaskCompletionSource? PauseRoutes { get; set; }
+        public TaskCompletionSource? ReadingRoutes { get; set; }
         public int MirrorRequests { get; private set; }
         public int SecondMirrorRequests { get; private set; }
         public List<long> Reports { get; } = [];
@@ -123,6 +130,12 @@ public sealed partial class SubscriptionRefreshTests
         {
             ct.ThrowIfCancellationRequested();
             var response = Handle(request);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/routes", StringComparison.Ordinal) && PauseRoutes is { } hold)
+            {
+                ReadingRoutes?.TrySetResult();
+                return ResumeAsync(response, hold.Task, ct);
+            }
+
             if (request.RequestUri!.AbsolutePath == _root + "/usage" && PauseUsage is { } paused)
             {
                 ReadingUsage?.TrySetResult();
@@ -216,6 +229,20 @@ public sealed partial class SubscriptionRefreshTests
             }
 
             Assert.Equal(HttpMethod.Get, request.Method);
+            if (uri.AbsolutePath.EndsWith("/routes", StringComparison.Ordinal))
+            {
+                var awg = Awg.Id.ToString("D");
+                var member = uri.AbsolutePath.Contains(awg, StringComparison.Ordinal) ? Awg : Xray;
+                var routes = member.Routes!;
+                var expected = $"{_root}/{member.Id:D}/{member.Generation}/{routes.Revision}/routes";
+                Assert.Equal(expected, uri.AbsolutePath);
+                member.RouteRequests++;
+                var body = member.CorruptRoutes ? routes with { Addresses = ["0.0.0.0/0"] } : routes;
+                var payload = body.Encode();
+                var content = Encoding.UTF8.GetBytes(payload);
+                return Reply(HttpStatusCode.OK, routes.Revision, content);
+            }
+
             var node = Awg.Path(_root) == uri.AbsolutePath ? Awg : Xray;
             var path = node.Path(_root);
             Assert.Equal(path, uri.AbsolutePath);

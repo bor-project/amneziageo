@@ -90,6 +90,24 @@ public sealed record GeoRoutingPlan(
         return [.. names.Where(held.Contains)];
     }
 
+    public ServerRoutePlan? ServerPlan { get; init; }
+
+    public GeoRoutingPlan WithServer(ServerRoutePlan? server)
+    {
+        if (server is not { UseRoutes: true })
+        {
+            return this with { ServerPlan = server };
+        }
+
+        return Full with
+        {
+            FullTunnel = server.Addresses.Contains("0.0.0.0/0"),
+            ProxyRoutes = server.Addresses,
+            ServerPlan = server,
+            UseRouter = false,
+        };
+    }
+
     /// <summary>
     /// Everything through the tunnel, nothing listed.
     /// </summary>

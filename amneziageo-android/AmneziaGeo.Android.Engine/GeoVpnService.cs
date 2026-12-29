@@ -1015,9 +1015,10 @@ public sealed partial class GeoVpnService : VpnService
     private async Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
         bool repair, string? failedId, CancellationToken ct)
     {
+        var activePlan = plan.WithServer(request.ServerPlan);
         if (XrayClientProfile.Read(request.Config) is { } xray)
         {
-            return await BringUpXrayAsync(plan, request, xray, ct).ConfigureAwait(false);
+            return await BringUpXrayAsync(activePlan, request, xray, ct).ConfigureAwait(false);
         }
 
         if (repair && VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
@@ -1065,6 +1066,11 @@ public sealed partial class GeoVpnService : VpnService
                 return DialOutcome.Failed(ConnectFailureReason.UnderlayUnreachable);
             }
 
+            if (OfferedRoutes.Required(text))
+            {
+                return DialOutcome.Failed(ConnectFailureReason.ServerRoutesUnavailable);
+            }
+
             var transport = new ConfigTransport(request.Name, false) { Ipv6Mode = request.LinkedIpv6 };
             var dns = VpnDns.Pick(request.LinkedDns, null, WgConfigEditor.GetDns(text));
             return await BringUpAsync(plan, text, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
@@ -1105,7 +1111,7 @@ public sealed partial class GeoVpnService : VpnService
         }
 
         Task<DialOutcome> BringUpSelectedAsync(ResolvedTransportProxy? candidate, CancellationToken token) =>
-            BringUpAsync(plan, request.Config, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
+            BringUpAsync(activePlan, request.Config, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
                 request.Ipv6, request.WsHost, request.WsPort, request.WsOffered, request.EngineLog, request.DirectTcp,
                 request.ExcludeRoutes, request.BypassApps, request.LocalInTunnel, signal, repair && nodes.Length < 2, token,
                 request.VpnDns, request.VpnDnsNetwork, candidate, request.SessionId);
@@ -1488,7 +1494,15 @@ public sealed partial class GeoVpnService : VpnService
                 Report("the names through the tunnel are left to the network of this device: the tunnel names no DNS of its own");
             }
 
+            var serverRoutes = plan.ServerPlan is { UseRoutes: true };
             var pinned = Pinned(servers, signal);
+            if (serverRoutes)
+            {
+                excludeRoutes = false;
+                pinned = pinned.Union(plan.ServerPlan!.Pools).ToArray();
+                ipv6 &= plan.ProxyRoutes.Any(IsIpv6);
+            }
+
             var relay = CreateRelay(plan, resolved, pinned);
             _proxyPort = relay?.Start() ?? 0;
             _relay = relay;
@@ -1499,7 +1513,7 @@ public sealed partial class GeoVpnService : VpnService
                 ? [.. HotDirect().Where(address => !pinned.Contains(address + "/32", StringComparer.Ordinal))]
                 : [];
             // The network the device sits on stays inside the tun only where the engine sends it out itself.
-            var carveLocal = !localInTunnel || _localCarveForced || !(directTcp || _proxyPort > 0);
+            var carveLocal = serverRoutes || !localInTunnel || _localCarveForced || !(directTcp || _proxyPort > 0);
             // The names the route table holds are asked of the name servers of the tunnel once it carries; until
             // then the tun stands on the addresses they came back with last time.
             var heldNames = HeldNames(plan);
@@ -1542,6 +1556,12 @@ public sealed partial class GeoVpnService : VpnService
             }
 
             Report($"VPN startup carrier prepared at {startup.ElapsedMilliseconds} ms");
+            if (plan.ServerPlan is not null)
+            {
+                var allowed = !serverRoutes && ipv6 ? rules.Tunneled.Append("::/0").ToArray() : rules.Tunneled;
+                resolved = WgConfigEditor.ApplyAllowedIps(resolved, allowed);
+            }
+
             var uapi = WgQuickToUapi.Convert(resolved);
             if (uapi is null)
             {
@@ -1599,7 +1619,8 @@ public sealed partial class GeoVpnService : VpnService
             // What the previous session used: the engine takes these addresses back before the first packet, so a
             // reconnect and a restart find them decided instead of unknown. The role is the one the rules name
             // now, and an address they do not name stays behind.
-            var preloaded = AwgEngine.PreloadLive(handle, LiveCache());
+            var cache = serverRoutes ? string.Empty : LiveCache();
+            var preloaded = serverRoutes ? 0 : AwgEngine.PreloadLive(handle, cache);
             if (preloaded > 0)
             {
                 Report($"{preloaded} address(es) used before this session are decided from the start");
@@ -2422,7 +2443,9 @@ public sealed partial class GeoVpnService : VpnService
         }
 
         // The private networks the configuration itself reaches, less the ones the device stands in.
-        foreach (var network in PrivateNetworks.ForTunnel(config, local))
+        var serverRoutes = plan.ServerPlan is { UseRoutes: true };
+        var privateNetworks = plan.ServerPlan is null ? PrivateNetworks.ForTunnel(config, local) : [];
+        foreach (var network in privateNetworks)
         {
             if (!proxy.Contains(network, StringComparer.OrdinalIgnoreCase))
             {
@@ -2580,7 +2603,11 @@ public sealed partial class GeoVpnService : VpnService
                 + "establish() takes, so they are decided on the packet");
         }
 
-        if (routes.Count == 0)
+        if (serverRoutes)
+        {
+            routes = [.. routes, .. plan.ProxyRoutes.Where(IsIpv6)];
+        }
+        else if (routes.Count == 0)
         {
             Report("the rules capture nothing, running the whole tunnel instead");
             routes = ["0.0.0.0/0"];
@@ -2642,7 +2669,9 @@ public sealed partial class GeoVpnService : VpnService
     private static GeoRoutingPlan Carried(GeoRoutingPlan plan, string config, IReadOnlyList<string> pinned)
     {
         var ranges = new List<string>(plan.ProxyRoutes);
-        foreach (var range in pinned.Concat(PrivateNetworks.ForTunnel(config, LocalSubnets())))
+        var local = LocalSubnets();
+        var privateNetworks = plan.ServerPlan is null ? PrivateNetworks.ForTunnel(config, local) : [];
+        foreach (var range in pinned.Concat(privateNetworks))
         {
             if (!ranges.Contains(range, StringComparer.OrdinalIgnoreCase))
             {
@@ -2790,11 +2819,16 @@ public sealed partial class GeoVpnService : VpnService
 
             foreach (var route in routes)
             {
+                if (!ipv6 && IsIpv6(route))
+                {
+                    continue;
+                }
+
                 var (ip, prefix) = SplitCidr(route);
                 builder.AddRoute(ip, prefix);
             }
 
-            if (ipv6)
+            if (ipv6 && !routes.Any(IsIpv6))
             {
                 builder.AddRoute("::", 0);
             }

@@ -219,6 +219,45 @@ public sealed partial class XraySignedHelloTests : IDisposable
         return Base64Url.EncodeToString(envelope);
     }
 
+    [Theory]
+    [InlineData("ready", true)]
+    [InlineData("compact", true)]
+    [InlineData("malformed", false)]
+    [InlineData("extra", false)]
+    [InlineData("other-profile", false)]
+    public void StandaloneSignedRoutesNeedExactFeaturesAndProfile(string scenario, bool accepted)
+    {
+        var ticket = ReadTicket();
+        var routes = RouteSamples.Build();
+        var compact = scenario == "compact";
+        var stamp = RouteSamples.Stamp(routes, compact);
+        var profile = scenario == "other-profile" ? Guid.NewGuid() : ticket.Profile;
+        var features = new Dictionary<string, object>
+        {
+            ["xrayProfile"] = new
+            {
+                ticket.Issuer, ticket.Node, profile, ticket.Subscription, ticket.Member,
+                variants = new[] { ticket.Fingerprint },
+            },
+            ["routes"] = scenario == "malformed" ? stamp with { Dns = ["not-an-address"] } : stamp,
+        };
+        if (scenario == "extra")
+        {
+            features.Add("extra", false);
+        }
+
+        var offer = new { server = "amneziageo", version = "1", client = "sample", features };
+        var data = new
+        {
+            purpose = "xray-hello-response-v1", ticket.Issuer, ticket.Node, ticket.Profile, ticket.Fingerprint,
+            ticket.Subscription, nonce = _nonce, revision = _now.ToUnixTimeMilliseconds(), issuedAt = _now, status = "offered", offer,
+        };
+        var body = Sign(_issuer, _owner, data);
+        var answer = XrayHelloVerifier.ReadResponse(ticket, body, _nonce, _now, 0);
+        Assert.Equal(accepted, answer is not null);
+        Assert.Null(answer?.Offer?.Subscription());
+    }
+
     private byte[] Reply(XraySignedTicket ticket, string status, params object[] sources)
     {
         var nextBody = Next[..Next.IndexOf('#')];

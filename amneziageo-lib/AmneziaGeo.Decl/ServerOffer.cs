@@ -296,6 +296,36 @@ public sealed class ServerOffer
     /// </summary>
     public IReadOnlyDictionary<string, JsonElement> Features => _features;
 
+    private OfferedRoutes? _routes;
+
+    public OfferedRoutes? Routes
+    {
+        get
+        {
+            if (_routes is null && _features.TryGetValue(OfferedRoutes.Feature, out var raw))
+            {
+                _routes = OfferedRoutes.Read(raw) ?? OfferedRoutes.Waiting(true);
+            }
+
+            return _routes;
+        }
+    }
+
+    public ServerOffer WithRoutes(OfferedRoutes? routes)
+    {
+        var features = _features.ToDictionary(StringComparer.Ordinal);
+        if (routes is null)
+        {
+            features.Remove(OfferedRoutes.Feature);
+        }
+        else
+        {
+            features[OfferedRoutes.Feature] = JsonSerializer.SerializeToElement(routes, JsonSerializerOptions.Web);
+        }
+
+        return new ServerOffer(Version, Client, features) { _routes = routes };
+    }
+
     public bool HasInboundAccess => _features.ContainsKey(InboundAccessFeature);
 
     public OfferedInboundAccess? InboundAccess =>
@@ -740,6 +770,7 @@ public sealed class ServerOffer
         ArgumentNullException.ThrowIfNull(other);
 
         return Ours == other.Ours
+            && Routes?.Revision == other.Routes?.Revision
             && WebSocketPort == other.WebSocketPort
             && string.Equals(WebSocketPath, other.WebSocketPath, StringComparison.Ordinal)
             && string.Equals(ProxyMeaning(), other.ProxyMeaning(), StringComparison.Ordinal)
@@ -942,8 +973,42 @@ public static partial class ServerOfferStore
     /// <summary>
     /// Returns what the server of a config offers, as kept for the services its text asks.
     /// </summary>
-    public static async Task<ServerOffer> ReadAsync(IStateStore store, string config, string? text, CancellationToken ct = default) =>
-        (await KeptAsync(store, config, text, ct).ConfigureAwait(false))?.Offer ?? ServerOffer.None;
+    public static async Task<ServerOffer> ReadAsync(
+        IStateStore store,
+        string config,
+        string? text,
+        CancellationToken ct = default)
+    {
+        var kept = await KeptAsync(store, config, text, ct).ConfigureAwait(false);
+        var offer = kept?.Offer ?? ServerOffer.None;
+        var member = await PersonalRouteSource.FindAsync(store, config, ct).ConfigureAwait(false);
+        if (member?.Profile?.Personal is { } profile)
+        {
+            if (profile.InstallingHash.Length > 0)
+            {
+                var busy = OfferedRoutes.Waiting(profile.Error.Length > 0);
+                return offer.WithRoutes(busy);
+            }
+
+            if (profile.RoutePayload.Length > 0)
+            {
+                var selected = OfferedRoutes.Decode(profile.RoutePayload);
+                var matches = text is not null && (member.Profile.AppliedHash == ConfigurationRevision.Of(text)
+                    || member.Profile.MatchesVariant(text));
+                var routes = matches ? selected : null;
+                routes ??= OfferedRoutes.Waiting(true);
+                return offer.WithRoutes(routes);
+            }
+        }
+
+        if (offer.Routes is null && OfferedRoutes.Required(text))
+        {
+            var pending = OfferedRoutes.Waiting(kept is not null);
+            return offer.WithRoutes(pending);
+        }
+
+        return offer;
+    }
 
     /// <summary>
     /// Returns what the server of a stored config offers.

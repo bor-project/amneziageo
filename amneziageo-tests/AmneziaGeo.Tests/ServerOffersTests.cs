@@ -13,7 +13,7 @@ namespace AmneziaGeo.Tests;
 /// kept offer alone, a server of another kind does not hold a connect back, and a speed run measures at the server of
 /// the config where it offers that.
 /// </summary>
-public sealed class ServerOffersTests : IAsyncLifetime
+public sealed partial class ServerOffersTests : IAsyncLifetime
 {
     private const string Text = "[Interface]\nPrivateKey = a\n\n[Peer]\nPublicKey = b\nEndpoint = vpn.example:51820\n";
 

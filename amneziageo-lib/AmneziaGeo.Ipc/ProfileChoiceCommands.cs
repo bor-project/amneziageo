@@ -35,6 +35,17 @@ public static class ProfileChoiceCommands
         }
 
         var transport = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+        if (options.FakeDns == XrayFakeDnsMode.Server && transport?.XrayTun?.FakeDns != XrayFakeDnsMode.Server)
+        {
+            var offer = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
+            var effective = ClientProfileSettings.Resolve(name, text, transport, null, offer);
+            if (effective.Locked.HasFlag(ProfileChoice.Dns) || !ServerRoutePlan.SupportsFakeDns(offer.Routes))
+            {
+                var message = IpcMessage.Key(OfferedRoutes.Unavailable);
+                return new(false, message);
+            }
+        }
+
         if (transport is null && options == XrayTunOptions.Default)
         {
             return new(true, string.Empty);

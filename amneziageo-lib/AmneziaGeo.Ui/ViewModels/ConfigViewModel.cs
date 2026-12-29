@@ -83,6 +83,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
     [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionRoutes))]
     [NotifyPropertyChangedFor(nameof(IsSectionTun))]
     [NotifyPropertyChangedFor(nameof(DeleteConfigPrompt))]
     [NotifyPropertyChangedFor(nameof(IsOpenConfigActive))]
@@ -128,6 +129,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
     [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionRoutes))]
     [NotifyPropertyChangedFor(nameof(IsSectionTun))]
     [NotifyPropertyChangedFor(nameof(ShowSaveBar))]
     [NotifyPropertyChangedFor(nameof(ShowSaveButton))]
@@ -143,6 +145,7 @@ internal partial class ConfigViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(IsSectionConfig))]
     [NotifyPropertyChangedFor(nameof(IsSectionExport))]
     [NotifyPropertyChangedFor(nameof(IsSectionSource))]
+    [NotifyPropertyChangedFor(nameof(IsSectionRoutes))]
     [NotifyPropertyChangedFor(nameof(IsSectionTun))]
     [NotifyPropertyChangedFor(nameof(SectionTitle))]
     [NotifyPropertyChangedFor(nameof(IsEditDirty))]
@@ -206,6 +209,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private void OnCultureChanged()
     {
+        ServerRoutes?.RefreshWords();
         OnPropertyChanged(nameof(SectionTitle));
         OnPropertyChanged(nameof(XrayDetailsCaption));
         OnPropertyChanged(nameof(ApplyCaption));
@@ -330,6 +334,7 @@ internal partial class ConfigViewModel : ViewModelBase
         ? (History?.HasUsage == true ? "Personal_DetailsTitle" : "Personal_HistoryTitle")
         : ManageSection switch
         {
+            ConfigSection.Routes when IsSectionRoutes => "ServerRoutes_Title",
             ConfigSection.Source when IsSectionSource => "Main_ConfigTextLabel",
             ConfigSection.Tun when IsSectionTun => "Config_XrayTun",
             _ => "Main_ConfigSection",
@@ -443,6 +448,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private bool CurrentEditorDirty => ManageSection switch
     {
+        ConfigSection.Routes => false,
         ConfigSection.Source => CanEditConfigText && ConfigExport?.IsDirty == true,
         ConfigSection.Tun => ConfigTransport?.TunEditor?.IsDirty == true,
         _ => IsEditDirty,
@@ -678,7 +684,7 @@ internal partial class ConfigViewModel : ViewModelBase
             return true;
         }
 
-        if (IsSectionExport || IsSectionSource || IsSectionTun)
+        if (IsSectionExport || IsSectionSource || IsSectionTun || IsSectionRoutes)
         {
             SelectConfigSection("config");
             return true;
@@ -887,6 +893,7 @@ internal partial class ConfigViewModel : ViewModelBase
     private void ApplyEntries(IReadOnlyList<ConfigEntry> entries, ProfilePresentation previousProfile)
     {
         _transportEntries = entries.ToDictionary(one => one.Name, StringComparer.Ordinal);
+        UpdateServerRoutes();
         if (previousProfile != OpenProfile)
         {
             OnPropertyChanged(nameof(OpenProfile));
@@ -1510,6 +1517,7 @@ internal partial class ConfigViewModel : ViewModelBase
 
     partial void OnOpenConfigChanged(string? value)
     {
+        LeaveServerRoutes();
         History = null;
         OnPropertyChanged(nameof(OpenProfile));
         OnPropertyChanged(nameof(CanSelectOpenConfig));
@@ -1546,6 +1554,7 @@ internal partial class ConfigViewModel : ViewModelBase
         ConfigTransportViewModel profile = item is { IsXray: true }
             ? new XrayTransportViewModel(_connection, value, item)
             : new AmneziaWgTransportViewModel(_connection, value, item);
+        profile.ShowServerRoutes = OpenServerRoutesCommand;
         ConfigTransport = profile;
         ConfigTransport.ServerListsOnly = item?.ServerListsOnly ?? false;
         ConfigTransport.ServerOurs = item?.ServerOurs ?? false;
@@ -2548,4 +2557,5 @@ internal enum ConfigSection
     Export,
     Source,
     Tun,
+    Routes,
 }

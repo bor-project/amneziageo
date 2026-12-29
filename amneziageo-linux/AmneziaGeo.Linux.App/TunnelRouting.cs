@@ -25,6 +25,23 @@ internal sealed record TunnelRouting(
     /// </summary>
     public static TunnelRouting None { get; } = new(false, string.Empty, [], [], [], [], [], [], [], []);
 
+    public ServerRoutePlan? ServerPlan { get; init; }
+
+    internal TunnelRouting Apply(ServerRoutePlan? plan)
+    {
+        if (plan is not { UseRoutes: true })
+        {
+            return this with { ServerPlan = plan };
+        }
+
+        return None with
+        {
+            Split = !plan.Addresses.Contains("0.0.0.0/0"),
+            ProxyRoutes = plan.Addresses,
+            ServerPlan = plan,
+        };
+    }
+
     /// <summary>
     /// The applications the list keeps past a tunnel that carries everything.
     /// </summary>

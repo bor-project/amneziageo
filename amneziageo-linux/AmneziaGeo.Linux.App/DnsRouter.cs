@@ -54,7 +54,7 @@ internal sealed class DnsRouter : IDisposable
     /// </summary>
     public DnsRouter(TunnelRouting routing, bool stripV6, IReadOnlyList<IPAddress> tunnelResolvers, IReadOnlyList<IPAddress> lanResolvers, RoutingCache routes, AgentLog log, string dnsTransport = AmneziaGeo.Ipc.DnsTransports.Auto, bool network = false)
     {
-        _split = routing.Split;
+        _split = routing.Split && routing.ServerPlan is not { Resolvers.Length: > 0 };
         _stripV6 = stripV6;
         _rules = new NameRules(routing.ProxyDomains, routing.DirectDomains, routing.BlockDomains);
         _tunnelResolvers = tunnelResolvers;

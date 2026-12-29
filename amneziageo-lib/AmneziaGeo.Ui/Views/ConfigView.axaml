@@ -537,6 +537,39 @@
     </controls:Later>
 
     <!-- Export section: read-only QR of the .conf / of the vpn:// link, with copy / save. -->
+    <controls:Later IsVisible="{Binding IsSectionRoutes}" Grid.Row="2">
+      <Grid Margin="0,14,0,0" RowDefinitions="Auto,*" RowSpacing="12"
+            DataContext="{Binding ServerRoutes}" x:DataType="vm:ServerRoutesViewModel">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Classes="muted" />
+          <Button Classes="linkbtn" Content="{l:Tr ServerRoutes_Retry}" Command="{Binding RetryCommand}"
+                  HorizontalAlignment="Left" IsVisible="{Binding CanRetry}" />
+        </StackPanel>
+        <Grid Grid.Row="1" IsVisible="{Binding Ready}" RowDefinitions="Auto,Auto,*" RowSpacing="10">
+          <Grid ColumnDefinitions="2*,3*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="10" RowSpacing="6">
+            <TextBlock Text="{l:Tr ServerRoutes_Source}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Grid.Column="1" Text="{Binding Source}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="1" Text="{l:Tr ServerRoutes_Updated}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding Date}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="2" Text="{l:Tr ServerRoutes_Dns}" Classes="muted" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding Dns}" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="3" Text="FakeDNS" Classes="muted" />
+            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding FakeDns}" TextWrapping="Wrap" />
+          </Grid>
+          <TextBlock Grid.Row="1" FontWeight="SemiBold" FontSize="15" Text="{l:Tr ServerRoutes_Prefixes}" TextWrapping="Wrap" />
+          <TextBlock Grid.Row="2" Text="{l:Tr ServerRoutes_None}" IsVisible="{Binding Empty}" Classes="muted" />
+          <ListBox Grid.Row="2" ItemsSource="{Binding Addresses}" IsVisible="{Binding !Empty}"
+                   AutomationProperties.Name="{l:Tr ServerRoutes_Prefixes}" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="x:String">
+                <TextBlock Text="{Binding .}" TextWrapping="Wrap" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+      </Grid>
+    </controls:Later>
+
     <controls:Later IsVisible="{Binding IsSectionSource}" Grid.Row="2">
       <Grid Margin="0,14,0,0" RowDefinitions="*,Auto">
         <controls:ConfigurationTextEditor Text="{Binding ConfigExport.ConfText, Mode=TwoWay}"

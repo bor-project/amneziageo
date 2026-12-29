@@ -169,7 +169,7 @@
                                      SelectedIndex="{Binding FakeDnsMode, Mode=TwoWay}" AutomationProperties.Name="FakeDNS">
             <ComboBoxItem Content="{l:Tr Config_XrayDisabled}" />
             <ComboBoxItem Content="{l:Tr Config_XrayFakeClient}" />
-            <ComboBoxItem Content="{l:Tr Config_XrayFakeServer}" IsEnabled="False" />
+            <ComboBoxItem Content="{l:Tr Config_XrayFakeServer}" IsEnabled="{Binding ServerFakeDnsAvailable}" />
           </controls:AdaptiveComboBox>
         </StackPanel>
         <TextBlock Text="{Binding StatusMessage}" Classes="fieldwarn" TextWrapping="Wrap"
@@ -200,6 +200,15 @@
                                IsChecked="{Binding RoutingSwitch, Mode=TwoWay}"
                                SwitchEnabled="{Binding RoutingEditable}" SwitchTip="{Binding RoutingSwitchTip}"
                                HorizontalAlignment="Stretch">
+      <controls:SettingSwitchRow.ActionContent>
+        <Button Classes="linkbtn" Command="{Binding ShowServerRoutes}" Margin="0,0,8,0"
+                IsVisible="{Binding HasServerRouteView}" AutomationProperties.Name="{l:Tr ServerRoutes_Title}">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="{l:Tr Main_ShowButton}" VerticalAlignment="Center" />
+            <PathIcon Data="{DynamicResource AgChevronGeometry}" Width="10" Height="10" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </controls:SettingSwitchRow.ActionContent>
       <controls:SettingSwitchRow.Mark>
         <controls:ServerMark Text="{l:Tr Main_ServerMarkRouting}" IsVisible="{Binding ServerListsOnly}" />
       </controls:SettingSwitchRow.Mark>

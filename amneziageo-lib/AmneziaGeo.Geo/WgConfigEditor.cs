@@ -230,6 +230,18 @@ public static class WgConfigEditor
             kept.Add(line);
         }
 
+        if (!inserted && allowedIps.Count > 0)
+        {
+            var peer = kept.FindIndex(line => line.Trim().Equals("[Peer]", StringComparison.OrdinalIgnoreCase));
+            if (peer >= 0)
+            {
+                var index = peer + 1;
+                var prefixes = string.Join(", ", allowedIps);
+                var value = $"AllowedIPs = {prefixes}";
+                kept.Insert(index, value);
+            }
+        }
+
         return string.Join('\n', kept);
     }
 

@@ -3639,4 +3639,55 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Personal_Unnamed" xml:space="preserve">
     <value>Unnamed profile</value>
   </data>
+  <data name="ServerRoutes_Title" xml:space="preserve">
+    <value>Server routes</value>
+  </data>
+  <data name="ServerRoutes_Local" xml:space="preserve">
+    <value>Local routing is in use</value>
+  </data>
+  <data name="ServerRoutes_Active" xml:space="preserve">
+    <value>Server routes selected</value>
+  </data>
+  <data name="ServerRoutes_Missing" xml:space="preserve">
+    <value>The server did not provide routes</value>
+  </data>
+  <data name="ServerRoutes_Removed" xml:space="preserve">
+    <value>The server withdrew these routes</value>
+  </data>
+  <data name="ServerRoutes_Loading" xml:space="preserve">
+    <value>Loading routes…</value>
+  </data>
+  <data name="ServerRoutes_Unavailable" xml:space="preserve">
+    <value>Could not load the routes. Check your connection and try again.</value>
+  </data>
+  <data name="ServerRoutes_Retry" xml:space="preserve">
+    <value>Try again</value>
+  </data>
+  <data name="ServerRoutes_Source" xml:space="preserve">
+    <value>Source</value>
+  </data>
+  <data name="ServerRoutes_Inline" xml:space="preserve">
+    <value>Configuration</value>
+  </data>
+  <data name="ServerRoutes_Remote" xml:space="preserve">
+    <value>Server</value>
+  </data>
+  <data name="ServerRoutes_Updated" xml:space="preserve">
+    <value>Updated</value>
+  </data>
+  <data name="ServerRoutes_Prefixes" xml:space="preserve">
+    <value>Addresses and prefixes</value>
+  </data>
+  <data name="ServerRoutes_Dns" xml:space="preserve">
+    <value>Server DNS</value>
+  </data>
+  <data name="ServerRoutes_None" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="ServerRoutes_On" xml:space="preserve">
+    <value>On</value>
+  </data>
+  <data name="ServerRoutes_Off" xml:space="preserve">
+    <value>Off</value>
+  </data>
 </root>

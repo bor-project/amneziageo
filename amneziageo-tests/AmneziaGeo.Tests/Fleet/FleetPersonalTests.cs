@@ -114,6 +114,35 @@ public sealed class FleetPersonalTests
     }
 
     [Fact]
+    public void ReorderedReservesChangeCarrierWithoutChangingUnrelatedTunnels()
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var initial = new[] { "A", "other", "B", "C" };
+        fleet.SetOrder(initial);
+        var main = new PersonalSlot("A", 0, null);
+        var reserve = new PersonalSlot("B", 2, null);
+        var third = new PersonalSlot("C", 1, null);
+        fleet.Add("B");
+        fleet.Add("C");
+        fleet.Recommend([main, third, reserve]);
+        Assert.Equal(["A", "other", "C", "B"], fleet.Order);
+        Assert.Equal("C", fleet.Carrier);
+        var local = third with { LocalSlot = 3 };
+        var promoted = reserve with { Priority = 0 };
+        var demoted = main with { Priority = 2 };
+        fleet.Recommend([promoted, local, demoted]);
+        Assert.Equal(["B", "other", "C", "A"], fleet.Order);
+        Assert.Equal("B", fleet.Carrier);
+        Assert.Equal(["B", "C"], fleet.Wanted);
+        var repeated = fleet.Recommend([promoted, local, demoted]);
+        Assert.False(repeated);
+        fleet.SetOrder(["C", "A"]);
+        Assert.Equal("C", fleet.Primary);
+        Assert.Equal("C", fleet.Carrier);
+    }
+
+    [Fact]
     public void LocalSlotsSurviveTemplateReorderWithdrawalAndReissue()
     {
         var live = new FleetLive();

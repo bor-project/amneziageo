@@ -78,6 +78,7 @@ internal sealed class AgentControl
     }
 
     private volatile bool _connected;
+    private volatile bool _trafficHeld;
     private volatile ActiveVpnPeer? _activeVpnPeer;
     private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
     private volatile bool _restartRequired;
@@ -141,6 +142,15 @@ internal sealed class AgentControl
     /// </summary>
     public bool Connected => _connected;
 
+    internal bool TrafficHeld => _trafficHeld;
+
+    internal bool CanCarry => _running && _connected && !_trafficHeld;
+
+    internal void HoldTraffic()
+    {
+        _trafficHeld = true;
+    }
+
     internal VpnPriorityEntry? ActiveVpnNodeFor(string? config)
     {
         var peer = _activeVpnPeer;
@@ -160,6 +170,7 @@ internal sealed class AgentControl
         _activeVpnPeer = value && config is not null && activeVpnNode is not null
             ? new ActiveVpnPeer(config, activeVpnNode) : null;
         _connected = value;
+        _trafficHeld = false;
         if (value)
         {
             _stood = true;

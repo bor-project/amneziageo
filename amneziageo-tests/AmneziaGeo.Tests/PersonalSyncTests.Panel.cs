@@ -89,6 +89,9 @@ public sealed partial class SubscriptionRefreshTests
 
         public PersonalNode Awg { get; }
         public PersonalNode Xray { get; }
+        public List<PersonalNode> Additional { get; } = [];
+
+        private PersonalNode[] Nodes => [Awg, Xray, .. Additional];
         public string Token { get; }
         public string Endpoint { get; }
         public string Invitation { get; }
@@ -258,7 +261,7 @@ public sealed partial class SubscriptionRefreshTests
                 return Reply(HttpStatusCode.OK, routes.Revision, content);
             }
 
-            var node = Awg.Path(_root) == uri.AbsolutePath ? Awg : Xray;
+            var node = Nodes.Single(candidate => candidate.Path(_root) == uri.AbsolutePath);
             var path = node.Path(_root);
             Assert.Equal(path, uri.AbsolutePath);
             Assert.True(node.Present && !node.Pending && State == "allowed");
@@ -322,7 +325,7 @@ public sealed partial class SubscriptionRefreshTests
 
             var items = new List<PersonalItem>();
             var revoked = new List<PersonalWithdrawal>();
-            foreach (var node in new[] { Awg, Xray })
+            foreach (var node in Nodes)
             {
                 if (State == "allowed" && node.Present)
                 {

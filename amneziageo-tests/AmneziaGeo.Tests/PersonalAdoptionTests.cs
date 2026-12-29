@@ -110,6 +110,54 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Equal(reserve, remaining);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PersonalOrderChangesAfterAdoptionUnlessManuallyAssigned(bool pinned)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel();
+        AssignPair(panel);
+        await SeedPairAsync(panel, ct).ConfigureAwait(false);
+        var runtime = new RunningLibrary(_library);
+        using var http = SubscriptionHttp.For(panel);
+        var service = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
+        var first = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(first.Ack.Ok, first.Ack.Message);
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { OldAwg, "unrelated", OldXray };
+        fleet.SetOrder(order);
+        fleet.Add(OldAwg);
+        fleet.Add(OldXray);
+        if (pinned)
+        {
+            await PersonalPriorities.RememberAsync(_store, fleet, [OldAwg], ct).ConfigureAwait(false);
+        }
+
+        await ReopenPersonalAsync(http, ct).ConfigureAwait(false);
+        var restarted = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
+        panel.Xray.Priority = 0;
+        panel.Awg.Priority = 1;
+        panel.Version++;
+        var result = await restarted.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(result.Ack.Ok, result.Ack.Message);
+        Assert.Empty(result.Rewritten);
+        Assert.Empty(result.Reconnect);
+        Assert.Equal(1, panel.Awg.Requests);
+        Assert.Equal(1, panel.Xray.Requests);
+        var slots = await PersonalPriorities.ResolveAsync(_store, runtime.Recommendations, ct).ConfigureAwait(false);
+        fleet.Recommend(slots);
+        var expected = pinned ? order : [OldXray, "unrelated", OldAwg];
+        Assert.Equal(expected, fleet.Order);
+        Assert.Equal(expected[0], fleet.Carrier);
+        var snapshot = fleet.Snapshot();
+        var restored = new FleetControl(live);
+        restored.Restore(snapshot);
+        Assert.Equal(expected[0], restored.Carrier);
+        Assert.Equal(expected, restored.Order);
+    }
+
     [Fact]
     public async Task AdoptionReplacesOnlyTheVerifiedHelloSourceAndHandlesDefaultNameCollision()
     {

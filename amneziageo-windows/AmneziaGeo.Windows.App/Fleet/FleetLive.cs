@@ -203,6 +203,11 @@ internal sealed class FleetLive
     public IReadOnlySet<string> Fallen()
     {
         var now = Environment.TickCount64;
+        return Fallen(now);
+    }
+
+    internal IReadOnlySet<string> Fallen(long now)
+    {
         lock (_gate)
         {
             var fallen = new HashSet<string>(StringComparer.Ordinal);
@@ -324,7 +329,7 @@ internal sealed class FleetLive
             }
 
             if (_up.TryGetValue(name, out var member) && member.Duties == TunnelDuties.Sole
-                && member.Control is { Running: true, Connected: true })
+                && member.Control.CanCarry)
             {
                 return member.Control;
             }

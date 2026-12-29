@@ -167,6 +167,7 @@ public sealed partial class SubscriptionRefresher
             throw StaleSnapshot();
         }
 
+        var preserveOrder = access is { PreserveOrder: true } && access.Priority == item.Priority;
         var policy = ReadSettings(manifest, item, access);
         var previousPolicy = ProfilePolicy.Decode(access?.SettingsPayload);
         var settingsChanged = available && (policy is null ? previousPolicy is not null : !policy.SameContent(previousPolicy));
@@ -188,6 +189,7 @@ public sealed partial class SubscriptionRefresher
                 SettingsPayload = policy?.Encode() ?? string.Empty,
                 RoutePayload = routes,
                 Priority = item.Priority,
+                PreserveOrder = preserveOrder,
                 PendingFile = string.Empty,
                 PendingRevision = string.Empty,
                 Error = string.Empty,
@@ -243,6 +245,7 @@ public sealed partial class SubscriptionRefresher
                 PendingFile = file,
                 PendingRevision = item.Revision!,
                 Priority = item.Priority,
+                PreserveOrder = preserveOrder,
                 Error = string.Empty,
             };
             var staged = profile with { Personal = draft, Position = item.Order };
@@ -251,7 +254,6 @@ public sealed partial class SubscriptionRefresher
             return false;
         }
 
-        var preserveOrder = access?.PreserveOrder == true;
         var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder, routes, policy);
         if (needsEdit)
         {

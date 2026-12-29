@@ -14,10 +14,21 @@ internal sealed partial class WindowsFirewall
     /// </summary>
     internal void PermitPeerTransports(IReadOnlyCollection<PeerTransport> endpoints)
     {
+        UpdatePeerTransports(endpoints, handoff: false);
+    }
+
+    internal void PermitHandoffTransports(IReadOnlyCollection<PeerTransport> endpoints)
+    {
+        var xray = endpoints.Where(peer => peer.Engine == PeerEngine.Xray).ToArray();
+        UpdatePeerTransports(xray, handoff: true);
+    }
+
+    private void UpdatePeerTransports(IReadOnlyCollection<PeerTransport> endpoints, bool handoff)
+    {
         ArgumentNullException.ThrowIfNull(endpoints);
         lock (_gate)
         {
-            if (_engine == IntPtr.Zero || _tunnelLuid == 0)
+            if (_engine == IntPtr.Zero || (_tunnelLuid == 0) != handoff)
             {
                 return;
             }

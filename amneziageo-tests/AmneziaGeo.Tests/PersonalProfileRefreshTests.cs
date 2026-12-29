@@ -1,5 +1,6 @@
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Windows.App.Fleet;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -68,6 +69,61 @@ public sealed partial class SubscriptionRefreshTests
         public Task EditAsync(string name, string text, CancellationToken ct) => _catalog.EditAsync(name, text, ct);
         public Task DropAsync(string name, CancellationToken ct) => throw new InvalidOperationException();
         public Task RemoveAsync(string name, CancellationToken ct) => throw new InvalidOperationException();
+    }
+
+    [Fact]
+    public async Task PersonalExistingDeviceAddsTwoReservesAndChangesPrimaryWithoutReimport()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel();
+        panel.Xray.Present = false;
+        using var http = SubscriptionHttp.For(panel);
+        var runtime = new RunningLibrary(_library);
+        var service = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
+        var first = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(first.Ack.Ok, first.Ack.Message);
+        Assert.Equal(1, first.Added);
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var main = panel.Awg.Name;
+        var second = panel.Xray.Name;
+        var config = Config("South", "south.example:51822", "10.0.2.2/32");
+        var link = Link(config);
+        var server = Guid.NewGuid();
+        var third = new PersonalNode { Server = server, Name = "South", Protocol = "awg", File = link, Priority = 1 };
+        fleet.SetOrder([main]);
+        fleet.Add(main);
+        panel.Xray.Present = true;
+        panel.Xray.Priority = 2;
+        panel.Additional.Add(third);
+        panel.Version++;
+        var added = await service.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(added.Ack.Ok, added.Ack.Message);
+        Assert.Equal(2, added.Added);
+        var slots = await PersonalPriorities.ResolveAsync(_store, runtime.Recommendations, ct).ConfigureAwait(false);
+        fleet.Recommend(slots);
+        Assert.Equal([main, third.Name, second], fleet.Order);
+        Assert.Equal([main], fleet.Wanted);
+        fleet.Add(second);
+        fleet.Add(third.Name);
+        panel.Xray.Priority = 0;
+        panel.Awg.Priority = 2;
+        panel.Version++;
+        var promoted = await service.RefreshAsync(PersonalSource, ct).ConfigureAwait(false);
+        Assert.True(promoted.Ack.Ok, promoted.Ack.Message);
+        Assert.Empty(promoted.Rewritten);
+        Assert.Empty(promoted.Reconnect);
+        slots = await PersonalPriorities.ResolveAsync(_store, runtime.Recommendations, ct).ConfigureAwait(false);
+        fleet.Recommend(slots);
+        Assert.Equal([second, third.Name, main], fleet.Order);
+        Assert.Equal(second, fleet.Carrier);
+        var stored = await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        var source = Assert.Single(stored);
+        Assert.Equal(panel.Device, source.Personal?.Device);
+        Assert.Equal(panel.Invitation, source.Personal?.Invitation);
+        Assert.Equal(1, panel.Awg.Requests);
+        Assert.Equal(1, panel.Xray.Requests);
+        Assert.Equal(1, third.Requests);
     }
 
     [Fact]

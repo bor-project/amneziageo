@@ -141,6 +141,7 @@ internal sealed partial class FleetControl
             var changed = false;
             foreach (var name in withdrawn)
             {
+                _unavailableCarriers.Remove(name);
                 changed |= _wanted.Remove(name);
                 changed |= _resume.Remove(name);
                 changed |= _order.Remove(name);

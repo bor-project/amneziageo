@@ -13,6 +13,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     private readonly Lock _gate = new();
     private readonly List<string> _order = [];
     private readonly List<string> _wanted = [];
+    private readonly HashSet<string> _unavailableCarriers = new(StringComparer.Ordinal);
 
     // What stood when the set was taken down as a whole; what it comes back up on.
     private readonly List<string> _resume = [];
@@ -195,6 +196,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             _resume.Clear();
             _resume.AddRange(_wanted);
             _wanted.Clear();
+            _unavailableCarriers.Clear();
             TouchLocked();
         }
 
@@ -248,6 +250,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         lock (_gate)
         {
             var withdrawing = _holdingWithdrawal && CarrierLocked() == name;
+            _unavailableCarriers.Remove(name);
             var dropped = _wanted.Remove(name);
             dropped |= _resume.Remove(name);
             if (!dropped)
@@ -280,6 +283,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
 
         lock (_gate)
         {
+            _unavailableCarriers.Remove(name);
             var struck = _wanted.Remove(name);
             struck |= _resume.Remove(name);
             struck |= _order.Remove(name);
@@ -322,6 +326,11 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             held |= Swap(_wanted, oldName, newName);
             held |= Swap(_resume, oldName, newName);
             held |= RenameRoleLocked(oldName, newName);
+            if (_unavailableCarriers.Remove(oldName))
+            {
+                _unavailableCarriers.Add(newName);
+            }
+
             held |= FleetTargets.RenameServer(_targets, oldName, newName);
             if (!held)
             {
@@ -456,6 +465,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             }
 
             _wanted.Clear();
+            _unavailableCarriers.Clear();
             Fill(_wanted, state.Desired);
             _resume.Clear();
             Fill(_resume, state.Resume ?? []);
@@ -977,27 +987,50 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         }
     }
 
-    // The primary while it is asked for, else the first reserve the mode lists. A neutral tunnel is out of the
-    // balancer, so it carries nothing but what names it.
+    internal void RefreshCarrier(IReadOnlySet<string> fallen)
+    {
+        var members = live.All();
+        var ready = members.Where(pair => pair.Value.CanCarry).Select(pair => pair.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        lock (_gate)
+        {
+            _unavailableCarriers.ExceptWith(ready);
+            var current = CarrierLocked();
+            var held = members.Any(pair => pair.Key == current && pair.Value.TrafficHeld);
+            if (current is null || !held && !fallen.Contains(current) || !ready.Any(HoldsLocked))
+            {
+                return;
+            }
+
+            foreach (var name in _wanted)
+            {
+                if (!ready.Contains(name))
+                {
+                    _unavailableCarriers.Add(name);
+                }
+            }
+        }
+    }
+
     private string? CarrierLocked()
     {
+        var first = default(string);
         foreach (var name in PriorityLocked())
         {
-            if (RoleLocked(name) == TunnelRoles.Primary)
+            var role = RoleLocked(name);
+            if (!TunnelRoles.Balanced(role))
+            {
+                continue;
+            }
+
+            first ??= name;
+            if (!_unavailableCarriers.Contains(name))
             {
                 return name;
             }
         }
 
-        foreach (var name in PriorityLocked())
-        {
-            if (TunnelRoles.Balanced(RoleLocked(name)))
-            {
-                return name;
-            }
-        }
-
-        return null;
+        return first;
     }
 
     // The set in the order the mode lists its servers; one the order does not name keeps the place it was
@@ -1035,11 +1068,11 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
 
     private string PrimaryLocked()
     {
-        foreach (var pair in _roles)
+        foreach (var name in _order)
         {
-            if (pair.Value == TunnelRoles.Primary)
+            if (RoleLocked(name) == TunnelRoles.Primary)
             {
-                return pair.Key;
+                return name;
             }
         }
 

@@ -903,14 +903,19 @@ internal sealed partial class ConfigRunner(
     // Shows a held tunnel as connecting, while the set keeps counting it as standing.
     private async Task ShowHeldAsync()
     {
+        control.HoldTraffic();
         try
         {
-            await store.SaveTunnelStateAsync(new TunnelState(_config, "connecting", DateTimeOffset.UtcNow));
-            control.SignalStatus();
+            var state = new TunnelState(_config, "connecting", DateTimeOffset.UtcNow);
+            await store.SaveTunnelStateAsync(state).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "the connection state could not be saved; the app may show an out-of-date state until the next change");
+        }
+        finally
+        {
+            control.SignalStatus();
         }
     }
 

@@ -17,7 +17,9 @@ import zlib
 
 
 SERIAL = os.getenv("AG_ANDROID_EMULATOR", "")
-PACKAGE = "org.amneziageo.qa1316"
+PACKAGE = os.getenv("AG_ANDROID_QA_PACKAGE", "org.amneziageo.qa1316")
+if not re.fullmatch(r"org\.amneziageo\.qa[0-9]+", PACKAGE):
+    raise ValueError("Requires a QA package")
 
 
 def adb(*args):
@@ -66,6 +68,33 @@ def tun_present():
 
 @unittest.skipUnless(re.fullmatch(r"emulator-\d+", SERIAL), "Requires a disposable Android emulator")
 class RoutePreparationTest(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("AG_ANDROID_ROUTE_PROFILE"), "Requires a routed AWG test profile")
+    def test_single_tunnel_through_signed_hello(self):
+        """Use a fresh ag-routes: hello profile with local routing off and traffic hold on."""
+        profile = os.environ["AG_ANDROID_ROUTE_PROFILE"]
+        self.assertRegex(profile, r"^[A-Za-z0-9_-]+$")
+        self.assertFalse(tun_present())
+        self.assertEqual(TunnelStartTest.state(profile), "disconnected")
+        self.addCleanup(cli, "down")
+        monitor = (
+            'for i in $(seq 1 800); do '
+            'for f in /sys/class/net/tun[0-9]*; do '
+            'if [ -e "$f" ]; then echo "${f##*/}"; else echo none; fi; '
+            'done; sleep 0.02; done'
+        )
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            capture = pool.submit(adb, "shell", monitor)
+            self.assertTrue(cli("up " + profile).startswith("result=0"))
+            samples = capture.result(timeout=32).split()
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and TunnelStartTest.state(profile) == "connecting":
+            time.sleep(1)
+        self.assertEqual(TunnelStartTest.state(profile), "connected")
+        devices = [name for name in samples if name != "none"]
+        self.assertTrue(devices)
+        self.assertEqual(set(samples[samples.index(devices[0]):]), {devices[0]})
+        self.assertIn(devices[0], adb("shell", "ls /sys/class/net").split())
+
     def test_wait_and_failure(self):
         self.assertIn(PACKAGE, adb("shell", "pm list packages " + PACKAGE))
         self.assertFalse(tun_present())

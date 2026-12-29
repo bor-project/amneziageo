@@ -2140,6 +2140,9 @@
   <data name="Agent_UpdateRunByWindow" xml:space="preserve">
     <value>В этой системе обновление скачивается и устанавливается из окна приложения.</value>
   </data>
+  <data name="Agent_MultiServerUnsupported" xml:space="preserve">
+    <value>В Linux можно подключить только один VPN. Выберите одну конфигурацию.</value>
+  </data>
   <data name="Agent_PerAppUnsupported" xml:space="preserve">
     <value>Маршрутизация по приложениям в этой системе не поддерживается.</value>
   </data>

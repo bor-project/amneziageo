@@ -177,7 +177,6 @@ public sealed partial class GeoVpnService : VpnService
     /// </summary>
     public const string ExtraVpnDnsNetwork = "vpn-dns-network";
 
-    private const string DefaultDns = "1.1.1.1";
     private const string ProxyHost = "127.0.0.1";
     private const int ReportIntervalMs = 15_000;
     private const int HiddenSessionsIntervalMs = 45_000;
@@ -347,6 +346,15 @@ public sealed partial class GeoVpnService : VpnService
     private readonly object _heldGate = new();
     private ParcelFileDescriptor? _heldTun;
     private string _heldParts = string.Empty;
+    private bool _heldPrepared;
+    private sealed record Preparation(string Session, IBinder Source);
+    private volatile Preparation? _preparation;
+
+    private IBinder? PreparedSource(string session)
+    {
+        var current = _preparation;
+        return current?.Session == session ? current.Source : null;
+    }
     private bool _boundPast;
 
     // One notification is posted at a time, and none of a stage once the tunnel has left its last word.
@@ -480,6 +488,7 @@ public sealed partial class GeoVpnService : VpnService
                 var asked = carried is not null && !redelivery;
                 var start = VpnBridge.TakeStartRequest(carried, redelivery, sessionId, name, invalidProxy);
                 var plan = start.Request is null ? null : VpnBridge.ReadPlan();
+                var source = explicitConnect && command is not null ? PreparedTunnel.Source(command) : null;
                 _starter.Post(() =>
                 {
                     if (generation != _startGeneration)
@@ -488,7 +497,7 @@ public sealed partial class GeoVpnService : VpnService
                     }
 
                     _pendingStarts--;
-                    AcceptStart(start, plan, startId, explicitConnect, asked);
+                    AcceptStart(start, plan, startId, explicitConnect, asked, source);
                 });
             }
             catch (Exception ex)
@@ -517,7 +526,8 @@ public sealed partial class GeoVpnService : VpnService
         GeoRoutingPlan? plan,
         int startId,
         bool explicitConnect,
-        bool asked)
+        bool asked,
+        IBinder? source)
     {
         if (start.Outcome is VpnBridge.StartOutcome.Superseded or VpnBridge.StartOutcome.Duplicate)
         {
@@ -568,6 +578,7 @@ public sealed partial class GeoVpnService : VpnService
         Interlocked.Exchange(ref _dial, null)?.Cancel();
         // A request the system delivers again after the process died is not one the head has just made.
         _unattended = !asked;
+        _preparation = source is null ? null : new Preparation(request.SessionId, source);
         _hold.Set(request.HoldTraffic);
         if (_unattended)
         {
@@ -1315,6 +1326,11 @@ public sealed partial class GeoVpnService : VpnService
             _hold.Raised();
             _ = KeepBasesAsync();
             KeepMarks();
+            if (_preparation?.Session == request.SessionId)
+            {
+                _preparation = null;
+            }
+
             Publish(VpnStage.Connected, request.Name);
             return true;
         }
@@ -1553,7 +1569,8 @@ public sealed partial class GeoVpnService : VpnService
             }
             // The size is read off the link to the server, which the carrier is about to hide behind the loopback.
             var underlay = resolved;
-            var servers = vpnDnsNetwork ? [] : DnsServers(vpnDns is { Length: > 0 } picked ? picked : WgConfigEditor.GetDns(resolved));
+            var configuredDns = vpnDns is { Length: > 0 } picked ? picked : WgConfigEditor.GetDns(resolved);
+            var servers = vpnDnsNetwork ? [] : PreparationProfile.DnsServers(configuredDns);
             // The name servers of the network under the tunnel leave the tun with the network the device sits on.
             IReadOnlyList<string> networkDns = vpnDnsNetwork
                 ? [.. (AndroidNetworks.Read(this).UnderDns ?? []).Select(server => server + "/32")]
@@ -1565,9 +1582,14 @@ public sealed partial class GeoVpnService : VpnService
 
             var serverRoutes = plan.ServerPlan is { UseRoutes: true };
             var pinned = Pinned(servers, signal);
-            if (serverRoutes)
+            var source = PreparedSource(sessionId);
+            if (source is not null || serverRoutes)
             {
                 excludeRoutes = false;
+            }
+
+            if (serverRoutes)
+            {
                 pinned = pinned.Union(plan.ServerPlan!.Pools).ToArray();
                 ipv6 &= plan.ProxyRoutes.Any(IsIpv6);
             }
@@ -1643,13 +1665,21 @@ public sealed partial class GeoVpnService : VpnService
             var excluded = _liveTun ? rules.Carried : [];
             Past(false);
             var pfd = TunFor(resolved, name, appMode, appList, bypassApps, size, ipv6, rules.Tunneled, servers,
-                _proxyPort, rules.Direct, rules.Blocked, ref excluded, out var parts, out var establishError);
+                _proxyPort, rules.Direct, rules.Blocked, source, ref excluded, out var parts, out var prepared, out var establishError);
             if (pfd is null)
             {
                 return DialOutcome.Failed(ConnectFailureReason.TunnelSetupFailed, establishError ?? "establish failed");
             }
 
-            Keep(pfd, parts);
+            var outside = prepared ? SystemRoutes.Without(["0.0.0.0/0"], rules.Tunneled) : [];
+            var directOutside = outside.Count > 0;
+            if (directOutside)
+            {
+                var verdicts = Verdicts([], outside, []);
+                rules = rules with { Verdicts = rules.Verdicts + verdicts };
+            }
+
+            Keep(pfd, parts, prepared);
 
             // What this tun leaves outside itself, held for as long as it lives: its route list is fixed now and the
             // networks under it are not.
@@ -1695,7 +1725,11 @@ public sealed partial class GeoVpnService : VpnService
                 Report($"{preloaded} address(es) used before this session are decided from the start");
             }
 
-            var streams = (directTcp || _proxyPort > 0) && AwgEngine.SetTcpDirect(handle, true);
+            var streams = (directOutside || directTcp || _proxyPort > 0) && AwgEngine.SetTcpDirect(handle, true);
+            if (directOutside && (!decided || !streams))
+            {
+                return DialOutcome.Failed(ConnectFailureReason.EngineStartFailed, "direct routing unavailable");
+            }
             if (streams)
             {
                 Report("a stream to a direct range leaves on a protected socket as well, so the relay is no longer "
@@ -2011,13 +2045,22 @@ public sealed partial class GeoVpnService : VpnService
         int proxyPort,
         IReadOnlyList<string> direct,
         IReadOnlyList<string> blocked,
+        IBinder? source,
         ref IReadOnlyList<string> excluded,
         out string parts,
+        out bool prepared,
         out string? error)
     {
         parts = Parts(config, name, appMode, appList, bypassApps, mtu, ipv6, routes, servers, proxyPort, excluded);
         error = null;
-        if (Held(parts) is { } same)
+        if (source is not null)
+        {
+            var descriptor = PreparedTunnel.Receive(source);
+            prepared = descriptor is not null;
+            return descriptor;
+        }
+
+        if (Held(parts, out prepared) is { } same)
         {
             return same;
         }
@@ -2063,9 +2106,10 @@ public sealed partial class GeoVpnService : VpnService
     }
 
     // Takes a second descriptor of a fresh tun while the traffic is held, and closes the one held before it.
-    private void Keep(ParcelFileDescriptor tun, string parts)
+    private void Keep(ParcelFileDescriptor tun, string parts, bool prepared = false)
     {
-        Hold(_hold.Guard ? Second(tun) : null, parts);
+        var retained = _hold.Guard ? Second(tun) : null;
+        Hold(retained, parts, prepared);
     }
 
     // Closes the tun held with no engine behind it.
@@ -2075,7 +2119,7 @@ public sealed partial class GeoVpnService : VpnService
     }
 
     // Puts a tun in the place of the one held, and closes that one.
-    private void Hold(ParcelFileDescriptor? tun, string parts)
+    private void Hold(ParcelFileDescriptor? tun, string parts, bool prepared = false)
     {
         var before = default(ParcelFileDescriptor);
         lock (_heldGate)
@@ -2083,14 +2127,16 @@ public sealed partial class GeoVpnService : VpnService
             before = _heldTun;
             _heldTun = tun;
             _heldParts = tun is null ? string.Empty : parts;
+            _heldPrepared = tun is not null && prepared;
         }
 
         Close(before);
     }
 
     // Another descriptor of the tun the leak guard holds, when that tun was built from the same parts.
-    private ParcelFileDescriptor? Held(string parts)
+    private ParcelFileDescriptor? Held(string parts, out bool prepared)
     {
+        prepared = false;
         if (!_hold.Active)
         {
             return null;
@@ -2105,6 +2151,7 @@ public sealed partial class GeoVpnService : VpnService
             }
 
             again = Second(_heldTun);
+            prepared = again is not null && _heldPrepared;
         }
 
         if (again is not null)
@@ -2129,7 +2176,7 @@ public sealed partial class GeoVpnService : VpnService
 
         lock (_heldGate)
         {
-            if (_heldTun is null || !_heldParts.StartsWith(bare, StringComparison.Ordinal))
+            if (_heldTun is null || _heldPrepared || !_heldParts.StartsWith(bare, StringComparison.Ordinal))
             {
                 return null;
             }
@@ -4241,27 +4288,6 @@ public sealed partial class GeoVpnService : VpnService
         return 0;
     }
 
-    // The resolvers handed to the applications: the IPv4 ones picked, or a public one when none is.
-    private static IReadOnlyList<string> DnsServers(IReadOnlyList<string> picked)
-    {
-        var servers = new List<string>();
-        foreach (var server in picked)
-        {
-            if (System.Net.IPAddress.TryParse(server.Trim(), out var parsed)
-                && parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-            {
-                servers.Add(parsed.ToString());
-            }
-        }
-
-        if (servers.Count == 0)
-        {
-            servers.Add(DefaultDns);
-        }
-
-        return servers;
-    }
-
     // Restricts the tunnel to (or excludes) the given app packages: "include" = only these apps use the tunnel,
     // "exclude" = every app but these. A stale/uninstalled package is skipped so it cannot fail establish. An
     // allow list carries this application too: the relay serves the proxy the tunnel offers, and left off the list
@@ -4714,7 +4740,7 @@ public sealed partial class GeoVpnService : VpnService
         return answered;
     }
 
-    private static (string Ip, int Prefix) SplitCidr(string cidr)
+    public static (string Ip, int Prefix) SplitCidr(string cidr)
     {
         var slash = cidr.IndexOf('/');
         if (slash < 0)
@@ -5005,6 +5031,7 @@ public sealed partial class GeoVpnService : VpnService
             return;
         }
 
+        _preparation = null;
         if (withdrawn)
         {
             lock (_dialGate)

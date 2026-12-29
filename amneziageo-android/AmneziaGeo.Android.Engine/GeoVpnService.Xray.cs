@@ -63,8 +63,12 @@ public sealed partial class GeoVpnService
         {
             ct.ThrowIfCancellationRequested();
             Release();
-            using var tunnel = BuildTunnel(addressesForTun, request.Name, request.AppMode, request.AppList,
-                request.BypassApps, request.Mtu, request.Ipv6, routes, dns, [], out var error);
+            var source = PreparedSource(request.SessionId);
+            var error = default(string);
+            using var tunnel = source is not null
+                ? PreparedTunnel.Receive(source)
+                : BuildTunnel(addressesForTun, request.Name, request.AppMode, request.AppList,
+                    request.BypassApps, request.Mtu, request.Ipv6, routes, dns, [], out error);
             if (tunnel is null)
             {
                 return DialOutcome.Failed(ConnectFailureReason.TunnelSetupFailed, error ?? "establish failed");

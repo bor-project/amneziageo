@@ -3748,6 +3748,9 @@ internal sealed class LinuxAgent : IDisposable
                 // Another source or channel is read at once, so the window shows what it offers.
                 _updater.Recheck();
                 break;
+            case SettingKeys.MultiServer:
+                var message = IpcMessage.Key("Agent_MultiServerUnsupported");
+                return new IpcAck(false, message);
             case XrayOrigin.InstallationKey:
             case PersonalSubscriptionState.InstallationKey:
                 return Fail();

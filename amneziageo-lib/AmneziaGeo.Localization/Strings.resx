@@ -2140,6 +2140,9 @@ Download the ARM64 installer: the x64 version installs, but its tunnel won't wor
   <data name="Agent_UpdateRunByWindow" xml:space="preserve">
     <value>The application window downloads and installs the update on this system.</value>
   </data>
+  <data name="Agent_MultiServerUnsupported" xml:space="preserve">
+    <value>Linux supports one VPN connection at a time. Select a single configuration.</value>
+  </data>
   <data name="Agent_PerAppUnsupported" xml:space="preserve">
     <value>Per-app tunneling isn't supported on this system.</value>
   </data>

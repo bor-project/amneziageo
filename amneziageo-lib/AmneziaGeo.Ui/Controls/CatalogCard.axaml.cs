@@ -317,12 +317,19 @@ internal sealed partial class CatalogCard : UserControl
     {
         _entered = true;
         ApplyStopFocus();
-        Head().Focus(NavigationMethod.Directional);
-    }
+        var rows = Rows();
+        if (rows.Count == 0)
+        {
+            Leave();
+            return;
+        }
 
-    // Куда садится пульт, войдя в карточку.
-    private Control Head() =>
-        ConnectPart is { IsVisible: true, IsEnabled: true } ? ConnectPart : Rows()[0][0];
+        var first = rows[0].Contains(ConnectPart) ? ConnectPart : rows[0][0];
+        if (!first.Focus(NavigationMethod.Directional))
+        {
+            Leave();
+        }
+    }
 
     private void Leave()
     {
@@ -335,6 +342,12 @@ internal sealed partial class CatalogCard : UserControl
     private void Step(int rows, int cols)
     {
         var grid = Rows();
+        if (grid.Count == 0)
+        {
+            Leave();
+            return;
+        }
+
         var row = grid.FindIndex(line => line.Exists(stop => stop.IsKeyboardFocusWithin));
         if (row < 0)
         {
@@ -358,31 +371,21 @@ internal sealed partial class CatalogCard : UserControl
     private List<List<Control>> Rows()
     {
         var rows = new List<List<Control>>();
-        var head = new List<Control>();
-        if (RefreshPart is { IsEffectivelyVisible: true, IsEnabled: true })
-        {
-            head.Add(RefreshPart);
-        }
-
-        if (ConnectPart is { IsVisible: true, IsEnabled: true })
-        {
-            head.Add(ConnectPart);
-        }
-
-        if (head.Count > 0)
-        {
-            rows.Add(head);
-        }
-
-        var action = ProfileAction.ActionButton;
-        if (action.IsEffectivelyVisible && action.IsEnabled)
-        {
-            rows.Add([action]);
-        }
-
-        var extras = ExtraStops().Where(stop => stop is { IsVisible: true, IsEnabled: true }).ToList();
-        rows.Add([.. extras, .. TagsPart.Presses(), MovePart, SettingsPart]);
+        AddRow([RefreshPart, ConnectPart]);
+        AddRow([ProfileAction.ActionButton]);
+        var extras = ExtraStops();
+        var tags = TagsPart.Presses();
+        AddRow([.. extras, .. tags, MovePart, SettingsPart]);
         return rows;
+
+        void AddRow(List<Control> controls)
+        {
+            controls.RemoveAll(stop => !stop.IsEffectivelyVisible || !stop.IsEffectivelyEnabled || !stop.Focusable);
+            if (controls.Count > 0)
+            {
+                rows.Add(controls);
+            }
+        }
     }
 
     // Пока фокус не вошёл в карточку, её контролы его не берут: шаг ходит по карточкам, а не по кнопкам.

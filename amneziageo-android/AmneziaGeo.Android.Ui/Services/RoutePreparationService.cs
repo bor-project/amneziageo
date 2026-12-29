@@ -2,6 +2,7 @@ using Android.App;
 using Android.Content;
 using Android.Net;
 using Android.OS;
+using AmneziaGeo.Android.Engine;
 
 namespace AmneziaGeo.Android.Ui.Services;
 
@@ -23,32 +24,68 @@ public sealed class RoutePreparationService : VpnService
         return new LocalBinder { Service = this };
     }
 
+    public override void OnRevoke()
+    {
+        VpnBridge.RequestStop(this);
+        base.OnRevoke();
+    }
+
     private sealed class LocalBinder : Binder
     {
         internal required RoutePreparationService Service { get; init; }
     }
 
-    private ParcelFileDescriptor? Open()
+    private PreparedTunnel? Open(PreparationProfile profile)
     {
         using var builder = new Builder(this);
-        builder.SetSession("AmneziaGeo");
-        builder.AddAddress("192.0.2.1", 32);
-        builder.AddAddress("2001:db8::1", 128);
+        builder.SetSession(profile.Name);
+        builder.SetBlocking(true);
+        builder.SetMtu(profile.Mtu);
+        if (Build.VERSION.SdkInt >= BuildVersionCodes.Q)
+        {
+            builder.SetMetered(false);
+        }
+
+        foreach (var address in profile.Addresses)
+        {
+            var (ip, prefix) = GeoVpnService.SplitCidr(address);
+            builder.AddAddress(ip, prefix);
+        }
+
         builder.AddRoute("0.0.0.0", 0);
-        builder.AddRoute("::", 0);
-        builder.AddDisallowedApplication(PackageName!);
-        return builder.Establish();
+        if (profile.Addresses.Any(address => address.Contains(':')))
+        {
+            builder.AddRoute("::", 0);
+        }
+
+        foreach (var dns in profile.Servers)
+        {
+            builder.AddDnsServer(dns);
+        }
+
+        var descriptor = builder.Establish();
+        return descriptor is null ? null : new PreparedTunnel(descriptor, profile);
     }
 
     private sealed class RouteWatch : ConnectivityManager.NetworkCallback
     {
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly System.Net.IPAddress _address;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        internal RouteWatch(string address)
+        {
+            _address = System.Net.IPAddress.Parse(address);
+        }
 
         internal Task Ready => _ready.Task;
 
         public override void OnLinkPropertiesChanged(Network network, LinkProperties linkProperties)
         {
-            if (linkProperties.LinkAddresses.Any(address => address.Address?.HostAddress == "192.0.2.1")
+            if (linkProperties.LinkAddresses.Any(address =>
+                    System.Net.IPAddress.TryParse(address.Address?.HostAddress, out var value) && _address.Equals(value))
                 && linkProperties.Routes.Any(route => route.IsDefaultRoute))
             {
                 _ready.TrySetResult();
@@ -58,6 +95,7 @@ public sealed class RoutePreparationService : VpnService
 
     private static async Task WaitForRoutesAsync(
         Context context,
+        PreparationProfile profile,
         TimeSpan timeout,
         CancellationToken ct)
     {
@@ -71,7 +109,9 @@ public sealed class RoutePreparationService : VpnService
         requestBuilder.RemoveCapability(NetCapability.NotVpn);
         requestBuilder.AddTransportType(TransportType.Vpn);
         using var request = requestBuilder.Build();
-        using var watch = new RouteWatch();
+        var first = profile.Addresses[0];
+        var (ip, _) = GeoVpnService.SplitCidr(first);
+        using var watch = new RouteWatch(ip);
         connectivity.RegisterNetworkCallback(request!, watch);
         try
         {
@@ -102,7 +142,9 @@ public sealed class RoutePreparationService : VpnService
         }
     }
 
-    internal static async Task<ParcelFileDescriptor?> OpenAsync(CancellationToken ct)
+    internal static async Task<PreparedTunnel?> OpenAsync(
+        PreparationProfile profile,
+        CancellationToken ct)
     {
         var context = Application.Context;
         using var intent = new Intent(context, typeof(RoutePreparationService));
@@ -121,7 +163,7 @@ public sealed class RoutePreparationService : VpnService
                 var timeout = TimeSpan.FromSeconds(5);
                 var service = await connection.Ready.WaitAsync(timeout, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
-                var tun = service?.Open();
+                var tun = service?.Open(profile);
                 if (tun is null)
                 {
                     return null;
@@ -130,7 +172,7 @@ public sealed class RoutePreparationService : VpnService
                 var ready = false;
                 try
                 {
-                    await WaitForRoutesAsync(context, timeout, ct).ConfigureAwait(false);
+                    await WaitForRoutesAsync(context, profile, timeout, ct).ConfigureAwait(false);
                     ready = true;
                     return tun;
                 }

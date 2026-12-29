@@ -70,6 +70,7 @@ internal static class SignedHelloHttp
             request.Headers.Add("X-Hwid", hwid);
             if (routes is not null)
             {
+                request.Headers.Add(ProfilePolicy.Header, "v1");
                 request.Headers.Add(OfferedRoutes.Header, routes);
             }
         }

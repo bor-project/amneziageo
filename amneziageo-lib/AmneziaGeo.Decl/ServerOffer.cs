@@ -139,7 +139,7 @@ public sealed record OfferedPreset(
 /// What a server of ours offers one config: its version, the name it holds the client under and the arguments of
 /// every feature by name.
 /// </summary>
-public sealed class ServerOffer
+public sealed partial class ServerOffer
 {
     /// <summary>
     /// The word a server of ours answers under.
@@ -770,6 +770,9 @@ public sealed class ServerOffer
         ArgumentNullException.ThrowIfNull(other);
 
         return Ours == other.Ours
+            && SamePolicy(other)
+            && PolicyPending == other.PolicyPending
+            && Policy?.Revision == other.Policy?.Revision
             && Routes?.Revision == other.Routes?.Revision
             && WebSocketPort == other.WebSocketPort
             && string.Equals(WebSocketPath, other.WebSocketPath, StringComparison.Ordinal)
@@ -855,7 +858,9 @@ public sealed class ServerOffer
     {
         try
         {
-            using var json = JsonDocument.Parse(body.ToArray());
+            var options = new JsonDocumentOptions { AllowDuplicateProperties = false };
+            var bytes = body.ToArray();
+            using var json = JsonDocument.Parse(bytes, options);
             var root = json.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !string.Equals(Text(root, "server"), ServerName, StringComparison.Ordinal))
             {
@@ -981,9 +986,10 @@ public static partial class ServerOfferStore
     {
         var kept = await KeptAsync(store, config, text, ct).ConfigureAwait(false);
         var offer = kept?.Offer ?? ServerOffer.None;
-        var member = await PersonalRouteSource.FindAsync(store, config, ct).ConfigureAwait(false);
+        var member = await PersonalRouteSource.FindProfileAsync(store, config, ct).ConfigureAwait(false);
         if (member?.Profile?.Personal is { } profile)
         {
+            offer = offer.ForMember(member, profile, text);
             if (profile.InstallingHash.Length > 0)
             {
                 var busy = OfferedRoutes.Waiting(profile.Error.Length > 0);
@@ -999,6 +1005,20 @@ public static partial class ServerOfferStore
                 routes ??= OfferedRoutes.Waiting(true);
                 return offer.WithRoutes(routes);
             }
+        }
+        else if (member?.Profile is { NativeSettings.Length: > 0 } native && kept?.Offer.Ours != true)
+        {
+            var policy = ProfilePolicy.Decode(native.NativeSettings);
+            var valid = policy is { Protocol: "xray" } && native.Id == "xray-" + policy.Profile
+                && text is not null && native.MatchesVariant(text);
+            var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+            var active = subscriptions.FirstOrDefault(row => row.Name == member.Subscription);
+            var pending = !valid || active is not { LastError.Length: 0, Fault.Length: 0, Stale: false };
+            offer = offer.WithPolicy(valid ? policy : null, pending);
+        }
+        else if (kept is { Misses: > 0 } && offer.Policy is { } cached)
+        {
+            offer = offer.WithPolicy(cached, true);
         }
 
         if (offer.Routes is null && OfferedRoutes.Required(text))

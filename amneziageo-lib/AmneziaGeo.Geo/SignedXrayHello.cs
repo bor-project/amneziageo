@@ -35,7 +35,7 @@ internal static class SignedXrayHello
 
     private static ServerOffer CommonFeatures(ServerOffer offer)
     {
-        var allowed = offer.Features.Where(pair => pair.Key is "xrayProfile" or "xraySources" or OfferedRoutes.Feature
+        var allowed = offer.Features.Where(pair => pair.Key is "xrayProfile" or "xraySources" or OfferedRoutes.Feature or ProfilePolicy.Feature
             or ServerOffer.SubscriptionFeature or ServerOffer.DnsFeature or ServerOffer.SourcesFeature
             or ServerOffer.PresetsFeature or ServerOffer.UpdatesFeature).ToDictionary(StringComparer.Ordinal);
         return new ServerOffer(offer.Version, offer.Client, allowed);

@@ -16,6 +16,20 @@
   </UserControl.Resources>
   <!-- Настройки транспорта конфигурации. -->
   <StackPanel Spacing="14">
+    <StackPanel IsVisible="{Binding HasPolicySource}" Spacing="8">
+      <TextBlock Text="{l:Tr ProfilePolicy_Server}" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap" />
+      <TextBlock Text="{Binding PolicySource}" TextWrapping="Wrap" />
+      <TextBlock Text="{l:Tr ProfilePolicy_Pending}" IsVisible="{Binding PolicyPending}" TextWrapping="Wrap" Classes="muted" />
+      <StackPanel IsVisible="{Binding HasMandatorySettings}" Spacing="3">
+        <TextBlock Text="{l:Tr ProfilePolicy_Required}" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding MandatorySettings}" TextWrapping="Wrap" />
+      </StackPanel>
+      <StackPanel IsVisible="{Binding HasSuggestedSettings}" Spacing="3">
+        <TextBlock Text="{l:Tr ProfilePolicy_Suggested}" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding SuggestedSettings}" TextWrapping="Wrap" />
+      </StackPanel>
+      <Border Classes="rowsep" Margin="0,6,0,0" />
+    </StackPanel>
     <StackPanel IsVisible="{Binding !IsXray}" Spacing="8">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" MinHeight="34">
         <TextBlock Text="{l:Tr Proxies_Title}" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" />
@@ -225,7 +239,7 @@
       <Border Height="1" Background="{DynamicResource AgBorderBrush}" />
 
       <controls:SettingSwitchRow Heading="True" Label="{l:Tr Main_InboundTitle}" Description="{l:Tr Main_InboundHint}"
-                                 IsChecked="{Binding AllowInbound, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                                 SwitchEnabled="{Binding InboundEditable}" IsChecked="{Binding AllowInbound, Mode=TwoWay}" HorizontalAlignment="Stretch" />
 
       <!-- Адрес этой машины в туннеле: встаёт под описанием приёма. -->
       <SelectableTextBlock Text="{Binding TunnelAddress}" FontSize="12.5" TextWrapping="Wrap"

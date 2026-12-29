@@ -6,7 +6,7 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// <summary>
 /// Console link to the agent that lives in this process.
 /// </summary>
-internal sealed class AndroidAgentLink : IAgentLink
+internal sealed class AndroidAgentLink : IAgentLink, INamedConnectionLink
 {
     private readonly AndroidAgentConnection _agent;
 
@@ -28,6 +28,9 @@ internal sealed class AndroidAgentLink : IAgentLink
     /// <inheritdoc/>
     public Task<IpcAck> SendAsync(string op, params string[] args) =>
         _agent.SendCommandRawAsync(new IpcCommand(op, args));
+
+    /// <inheritdoc/>
+    public Task<IpcAck> ConnectNamedAsync(string name) => _agent.ConnectNamedAsync(name);
 
     /// <summary>
     /// Stops forwarding snapshots; the agent itself outlives the command.

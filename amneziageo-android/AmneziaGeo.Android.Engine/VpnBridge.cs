@@ -471,15 +471,16 @@ public static class VpnBridge
     public static bool IsRunning(Context context)
     {
         var manager = (ActivityManager?)context.GetSystemService(Context.ActivityService);
-        foreach (var process in manager?.RunningAppProcesses ?? [])
+        var name = context.PackageName + ProcessSuffix;
+        var uid = global::Android.OS.Process.MyUid();
+        if (manager?.RunningAppProcesses?.Any(process => process.Uid == uid && process.ProcessName == name) == true)
         {
-            if (process.ProcessName is { } name && name.EndsWith(ProcessSuffix, StringComparison.Ordinal))
-            {
-                return true;
-            }
+            return true;
         }
 
-        return false;
+        // Android can omit an unresponsive process from the process list.
+        var services = manager?.GetRunningServices(int.MaxValue);
+        return services?.Any(service => service.Pid > 0 && service.Uid == uid && service.Process == name) == true;
     }
 
     /// <summary>

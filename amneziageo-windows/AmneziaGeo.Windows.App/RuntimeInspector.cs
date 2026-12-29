@@ -42,7 +42,12 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
     /// Renders the effective configuration report. Applied reads the live device, otherwise the report covers
     /// what the next connect would use.
     /// </summary>
-    public async Task<string> RenderAsync(IStateStore store, string config, bool applied, CancellationToken ct)
+    public async Task<string> RenderAsync(
+        IStateStore store,
+        string config,
+        bool applied,
+        CancellationToken ct,
+        bool archive = false)
     {
         var text = new StringBuilder();
         var configText = await store.GetConfigTextAsync(config, ct) ?? string.Empty;
@@ -76,6 +81,14 @@ internal sealed class RuntimeInspector(SettingsStore settings, UapiClient uapi, 
             : $"{(list?.DirectApps.Count ?? 0).ToString(CultureInfo.InvariantCulture)} kept direct");
         var exclusions = routing?.Exclusions ?? (await store.GetConfigExclusionsAsync(config, ct))?.Exclusions;
         Row(text, "exclusions", Oneline(exclusions));
+
+        if (archive)
+        {
+            Section(text, "transport");
+            var endpoint = ProfileImport.Address(configText);
+            Row(text, "endpoint", endpoint);
+            return text.ToString();
+        }
 
         if (isXray)
         {

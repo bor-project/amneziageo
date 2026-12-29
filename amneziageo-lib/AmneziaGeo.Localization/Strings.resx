@@ -3690,4 +3690,22 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="ServerRoutes_Off" xml:space="preserve">
     <value>Off</value>
   </data>
+  <data name="ProfilePolicy_Server" xml:space="preserve">
+    <value>Server settings</value>
+  </data>
+  <data name="ProfilePolicy_Version" xml:space="preserve">
+    <value>{0} · revision {1}</value>
+  </data>
+  <data name="ProfilePolicy_Pending" xml:space="preserve">
+    <value>Settings update pending</value>
+  </data>
+  <data name="ProfilePolicy_Required" xml:space="preserve">
+    <value>Required settings</value>
+  </data>
+  <data name="ProfilePolicy_Suggested" xml:space="preserve">
+    <value>Server recommendations</value>
+  </data>
+  <data name="Agent_RoutingListRequired" xml:space="preserve">
+    <value>Routing is required for “{0}”. Assign another list to that profile before deleting this one.</value>
+  </data>
 </root>

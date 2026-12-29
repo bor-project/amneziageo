@@ -66,14 +66,19 @@ public sealed partial class SubscriptionRefresher
         return routes.Encode();
     }
 
-    private async Task RoutesChangedAsync(PersonalRun run, string name, CancellationToken ct)
+    private async Task RoutesChangedAsync(
+        PersonalRun run,
+        string name,
+        CancellationToken ct,
+        bool settingsChanged = false)
     {
         if (!run.Changed.Contains(name))
         {
             run.Changed.Add(name);
         }
 
-        if (!run.Reconnect.Contains(name) && await RouteApplication.AffectsTunnelAsync(store, name, ct).ConfigureAwait(false))
+        if (!run.Reconnect.Contains(name)
+            && (settingsChanged || await RouteApplication.AffectsTunnelAsync(store, name, ct).ConfigureAwait(false)))
         {
             run.Reconnect.Add(name);
         }

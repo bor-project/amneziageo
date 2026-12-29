@@ -18,7 +18,8 @@ public sealed record BundleSources(
     Func<CancellationToken, Task<string>>? Cache = null,
     Func<CancellationToken, Task<IReadOnlyList<LogRow>>>? Recent = null,
     BundleLibrary? Library = null,
-    Func<CancellationToken, Task<string>>? Gateway = null);
+    Func<CancellationToken, Task<string>>? Gateway = null,
+    BundleConnections? Connections = null);
 
 /// <summary>
 /// The configurations and the list choice of a platform that keeps them outside the store.
@@ -95,19 +96,32 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
             File.Delete(zipPath);
         }
 
-        var summary = header + await LibraryAsync(parts.Note, parts.Library, ct).ConfigureAwait(false);
+        var configs = parts.Library?.Names ?? await store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+        var aliases = new DiagnosticAliases(configs);
+        var library = await LibraryAsync(parts, configs, aliases, ct).ConfigureAwait(false);
+        var summary = aliases.Sanitize(header) + Redact(library);
+        string Format(LogRow row)
+        {
+            var rendered = render(row);
+            return aliases.Sanitize(rendered);
+        }
 
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
-            AddText(zip, "summary.txt", Redact(summary));
-            AddText(zip, "config.txt", Redact(await SectionAsync(parts.Runtime, "the effective configuration", ct).ConfigureAwait(false)));
-            AddText(zip, "cache.txt", Redact(await SectionAsync(parts.Cache, "the live routing cache", ct).ConfigureAwait(false)));
-            AddText(zip, "recent.log", Redact(await RecentAsync(parts.Recent, render, ct).ConfigureAwait(false)));
+            AddText(zip, "summary.txt", summary);
+            var runtime = await SectionAsync(parts.Runtime, "the effective configuration", ct).ConfigureAwait(false);
+            var cache = await SectionAsync(parts.Cache, "the live routing cache", ct).ConfigureAwait(false);
+            var recent = await SectionAsync(token => RecentAsync(parts.Recent, Format, token), "the recent log", ct).ConfigureAwait(false);
+            var safeRuntime = aliases.Sanitize(runtime);
+            var safeCache = aliases.Sanitize(cache);
+            AddText(zip, "config.txt", safeRuntime);
+            AddText(zip, "cache.txt", safeCache);
+            AddText(zip, "recent.log", recent);
 
             if (parts.Gateway is not null)
             {
                 var report = await SectionAsync(parts.Gateway, "the gateway statistics", ct).ConfigureAwait(false);
-                var sanitized = Redact(report);
+                var sanitized = aliases.Sanitize(report);
                 AddText(zip, "gateway.txt", sanitized);
             }
 
@@ -116,13 +130,14 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
                 var temp = Path.Combine(directory, entryName);
                 try
                 {
-                    await logs.ExportAsync(table, temp, row => Redact(render(row)), ct).ConfigureAwait(false);
+                    await logs.ExportAsync(table, temp, Format, ct).ConfigureAwait(false);
                     zip.CreateEntryFromFile(temp, entryName, CompressionLevel.Optimal);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
-                    var message = Redact(ex.Message);
-                    AddText(zip, entryName, $"the '{table}' log could not be read: {message}");
+                    System.Diagnostics.Trace.TraceWarning("Log export unavailable: {0}", ex);
+                    var message = $"the '{table}' log could not be read";
+                    AddText(zip, entryName, message);
                 }
                 finally
                 {
@@ -152,9 +167,10 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         {
             return await source(ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or TimeoutException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return $"{what} could not be read: {ex.Message}";
+            System.Diagnostics.Trace.TraceWarning("Diagnostic section unavailable: {0}", ex);
+            return $"{what} could not be read";
         }
     }
 
@@ -215,17 +231,22 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         {
             return await store.GetTransportProxyStateAsync(ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is InvalidDataException or JsonException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            System.Diagnostics.Trace.TraceWarning("Proxy diagnostics unavailable: {0}", ex);
             return null;
         }
     }
 
     // The library: every config with its transport, geo, dns and exclusions, then the routing lists with their rules.
-    private async Task<string> LibraryAsync(Func<string, CancellationToken, Task<string?>>? note, BundleLibrary? library, CancellationToken ct)
+    private async Task<string> LibraryAsync(
+        BundleSources parts,
+        IReadOnlyList<string> configs,
+        DiagnosticAliases aliases,
+        CancellationToken ct)
     {
         var sb = new StringBuilder();
-        var configs = library?.Names ?? await store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+        ConnectionReport.AppendSettings(sb, parts.Connections);
         var proxies = await ProxyStateAsync(ct).ConfigureAwait(false);
         if (proxies is null)
         {
@@ -235,59 +256,19 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         sb.AppendLine($"[configs] ({configs.Count})");
         foreach (var config in configs)
         {
-            sb.AppendLine($"  {config}:");
-            var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
-            var text = library is null ? await store.GetConfigTextAsync(config, ct).ConfigureAwait(false) : library.Text(config);
-            var isXray = XrayClientProfile.IsConfig(text);
-            if (isXray)
-            {
-                var settings = XrayTunSettings.Resolve(transport);
-                sb.AppendLine("    transport:  Xray TUN");
-                if (XrayClientProfile.Read(text) is { } profile)
-                {
-                    var (protocol, network, security) = profile.PrimaryOutbound;
-                    sb.AppendLine($"    outbound:   {protocol} / {network} / {security}");
-                }
-                sb.AppendLine($"    mtu:        {settings.Mtu}");
-                sb.AppendLine($"    ipv6:       {(settings.Ipv6 ? "on" : "off")}");
-            }
-            else
-            {
-                await AppendAmneziaTransportAsync(sb, config, text, transport, proxies, ct).ConfigureAwait(false);
-                sb.AppendLine($"    ipv6:       {Ipv6Modes.Text(Ipv6Modes.Of(transport))} -> {(Ipv6Plan.Enabled(transport, text) ? "on" : "off")}");
-                sb.AppendLine($"    router:     {(transport?.UseRouter != false ? "on" : "off")}");
-            }
-
-            sb.AppendLine($"    routing:    {(transport?.UseRouting != false ? "on" : "off")}");
-            if (!isXray)
-            {
-                sb.AppendLine($"    inbound:    {(transport?.AllowInbound != true ? "off" : transport.InboundNetwork ? "tunnel network" : "server only")}");
-                sb.AppendLine($"    signal:     {(transport?.AllowSignal != false ? "on" : "off")}");
-            }
-            sb.AppendLine($"    hold:       {(transport?.HoldTraffic != false ? "on" : "off")}");
-
-            var geo = await store.GetTunnelGeoAsync(config, ct).ConfigureAwait(false);
-            if (geo is not null)
-            {
-                sb.AppendLine($"    geo:        split={(geo.GeoSplit ? "on" : "off")}, {geo.Rules.Count} rule(s), {geo.Routes.Count} route(s), {geo.Domains.Count} domain(s)");
-            }
-
-            var dns = await store.GetConfigDnsAsync(config, ct).ConfigureAwait(false);
-            sb.AppendLine($"    dns:        {(string.IsNullOrWhiteSpace(dns?.Servers) ? "auto (system)" : dns!.Servers)}");
-
-            var exclusions = await store.GetConfigExclusionsAsync(config, ct).ConfigureAwait(false);
-            var count = string.IsNullOrWhiteSpace(exclusions?.Exclusions)
-                ? 0
-                : exclusions!.Exclusions.Split(['\n', '\r', ',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries).Length;
-            sb.AppendLine($"    exclusions: {(exclusions is null ? "default (RFC1918 + local subnets)" : $"{count} entr(ies)")}");
-
-            var line = note is null ? null : await note(config, ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(line))
-            {
-                sb.AppendLine($"    last error: {line}");
-            }
+            ct.ThrowIfCancellationRequested();
+            await ConnectionReport.AppendProfileAsync(sb, store, parts, aliases, config, proxies, ct).ConfigureAwait(false);
         }
 
+        var details = await SectionAsync(token => DetailsAsync(parts, token), "routing details", ct).ConfigureAwait(false);
+        var sanitized = aliases.Sanitize(details);
+        sb.Append(sanitized);
+        return sb.ToString();
+    }
+
+    private async Task<string> DetailsAsync(BundleSources parts, CancellationToken ct)
+    {
+        var sb = new StringBuilder();
         var lists = await store.ListRoutingListsAsync(ct).ConfigureAwait(false);
         if (lists.Count > 0)
         {
@@ -308,7 +289,9 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
             }
         }
 
-        var selected = library is null ? await store.GetSelectedRoutingListAsync(ct).ConfigureAwait(false) : library.SelectedList;
+        var selected = parts.Library is null
+            ? await ConfigRouting.SelectedListAsync(store, parts.Connections?.Selected, ct).ConfigureAwait(false)
+            : parts.Library.SelectedList;
         sb.AppendLine();
         sb.AppendLine($"[routing] {(selected is null ? "off (no list)" : $"list {selected}")}");
 
@@ -325,41 +308,6 @@ public sealed class DiagnosticsBundle(IStateStore store, SqliteLogStore logs)
         }
 
         return sb.ToString();
-    }
-
-    private async Task AppendAmneziaTransportAsync(
-        StringBuilder sb,
-        string config,
-        string? text,
-        ConfigTransport? transport,
-        TransportProxyState? proxies,
-        CancellationToken ct)
-    {
-        var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
-        var mtu = transport is { Mtu: > 0 } ? transport.Mtu.ToString(CultureInfo.InvariantCulture) : "default";
-        sb.AppendLine($"    mtu:        {mtu}");
-        sb.AppendLine($"    server:     {(offer.Ours ? $"ours {offer.Version}, offers {string.Join(", ", offer.Features.Keys)}" : "not ours or not asked")}");
-        var selection = proxies?.Selections.FirstOrDefault(one => one.Config == config);
-        if (proxies is null)
-        {
-            sb.AppendLine("    transport:  catalog-unreadable");
-        }
-        else if (selection is not null)
-        {
-            sb.AppendLine(selection.Reference is { } reference
-                ? $"    transport:  proxy {reference.Source}/{reference.Id}"
-                : "    transport:  none (plain UDP)");
-        }
-        else if (transport?.UseWebSocket == true)
-        {
-            sb.AppendLine(WsEndpoint.Of(text, offer, transport) is { } front
-                ? $"    websocket:  on -> {front.Display()} ({WsEndpoint.SourceOf(text, offer).ToString().ToLowerInvariant()})"
-                : "    websocket:  on, the server offers no front");
-        }
-        else
-        {
-            sb.AppendLine("    websocket:  off (plain UDP)");
-        }
     }
 
     // A rule in the form the lists are written in: its role, its kind and its value.

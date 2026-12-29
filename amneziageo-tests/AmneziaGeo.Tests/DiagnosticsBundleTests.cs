@@ -11,7 +11,7 @@ namespace AmneziaGeo.Tests;
 /// The archive handed to support: what it must never carry out of the machine, and what it must carry in.
 /// A key or a password leaking here leaves the user's control the moment the file is sent.
 /// </summary>
-public sealed class DiagnosticsBundleTests : IAsyncLifetime
+public sealed partial class DiagnosticsBundleTests : IAsyncLifetime
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"ageo-diag-{Guid.NewGuid():N}");
     private readonly string _dbPath;
@@ -179,7 +179,8 @@ public sealed class DiagnosticsBundleTests : IAsyncLifetime
 
         using var reader = new StreamReader(zip.GetEntry("summary.txt")!.Open());
         var summary = await reader.ReadToEndAsync();
-        Assert.Contains("srv", summary, StringComparison.Ordinal);
+        Assert.Contains("profile-001:", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("srv", summary, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -253,7 +254,7 @@ public sealed class DiagnosticsBundleTests : IAsyncLifetime
             _store,
             "srv",
             ConfigServices.Target(text)!,
-            ServerOffer.Parse("""{"server":"amneziageo","version":"0.0.1.0","client":"c","features":{"websocket":{"port":8446},"routing":{"allowed":true}}}"""),
+            ServerOffer.Parse("""{"server":"amneziageo","version":"0.0.1.0","client":"c","features":{"websocket":{"port":8446},"routing":{"allowed":true},"hidden-feature-key":{}}}"""),
             DateTimeOffset.UtcNow);
 
         var bundle = new DiagnosticsBundle(_store, _logs);
@@ -266,6 +267,7 @@ public sealed class DiagnosticsBundleTests : IAsyncLifetime
         Assert.Contains("websocket:  on -> 10.0.0.1:8446 (server)", summary, StringComparison.Ordinal);
         Assert.Contains("websocket:  on -> 10.0.0.2:51820 (settings)", summary, StringComparison.Ordinal);
         Assert.Contains("server:     ours 0.0.1.0, offers websocket, routing", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("hidden-feature-key", summary, StringComparison.Ordinal);
         Assert.Contains("websocket:  on, the server offers no front", summary, StringComparison.Ordinal);
         Assert.DoesNotContain("topSecretKey", summary, StringComparison.Ordinal);
     }
@@ -353,7 +355,8 @@ public sealed class DiagnosticsBundleTests : IAsyncLifetime
         using var zip = ZipFile.OpenRead(path);
         var summary = await TextAsync(zip, "summary.txt");
         Assert.Contains("[configs] (1)", summary, StringComparison.Ordinal);
-        Assert.Contains("  phone:", summary, StringComparison.Ordinal);
+        Assert.Contains("  profile-001:", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("  phone:", summary, StringComparison.Ordinal);
         Assert.Contains("mtu:        1380", summary, StringComparison.Ordinal);
         Assert.Contains("websocket:  on -> 10.0.0.1:51820 (settings)", summary, StringComparison.Ordinal);
         Assert.Contains("[routing] list 7", summary, StringComparison.Ordinal);

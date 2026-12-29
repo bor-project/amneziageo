@@ -21,6 +21,7 @@ public static class ConfigTransportChanges
             (Ipv6Mode.Auto, false) => Ipv6Mode.Off,
             (var mode, _) => mode,
         },
+        Choices = ProfileChoice.None,
         UseIpv6 = false,
         UseWebSocket = false,
         WebSocketHost = string.Empty,

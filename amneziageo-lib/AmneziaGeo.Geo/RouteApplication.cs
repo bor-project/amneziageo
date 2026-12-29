@@ -38,7 +38,7 @@ internal sealed class RouteApplication : IDisposable
 
     internal static async Task<bool> AffectsTunnelAsync(IStateStore store, string name, CancellationToken ct)
     {
-        var settings = await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+        var settings = await ClientProfileSettings.TransportAsync(store, name, ct).ConfigureAwait(false);
         return !ConfigRouting.Allowed(settings) || settings?.XrayTun?.FakeDns == XrayFakeDnsMode.Server;
     }
 

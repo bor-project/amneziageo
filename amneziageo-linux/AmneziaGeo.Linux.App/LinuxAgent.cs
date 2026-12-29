@@ -2889,8 +2889,8 @@ internal sealed class LinuxAgent : IDisposable
             return NotFound(args[0]);
         }
 
-        var limit = _selectedTarget is null ? null : await ServerListsOnly.OfAsync(_store, _selectedTarget, ct).ConfigureAwait(false);
-        if (ServerListsOnly.Refusal(limit, listId) is { } refusal)
+        var refusal = await ServerListsOnly.AssignmentRefusalAsync(_store, _selectedTarget, listId, ct).ConfigureAwait(false);
+        if (refusal is not null)
         {
             return refusal;
         }
@@ -2968,7 +2968,8 @@ internal sealed class LinuxAgent : IDisposable
         {
             return new IpcAck(false, "invalid IPv6 mode (auto/on/off)");
         }
-        var ipv6Available = Ipv6Plan.Available(await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false));
+        var profileText = await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false);
+        var ipv6Available = Ipv6Plan.Available(profileText);
         var ipv6 = ipv6Mode == Ipv6Mode.On || ipv6Mode == Ipv6Mode.Auto && ipv6Available;
 
         // A size sent without a mode stands for a choice of its own.
@@ -2998,8 +2999,14 @@ internal sealed class LinuxAgent : IDisposable
 
         var baseTransport = stored ?? new ConfigTransport(args[0], false);
         var webSocketEnabled = IsOn(args[1]);
-        var transport = baseTransport.WithTransportSettings(
+        var requested = baseTransport.WithTransportSettings(
             webSocketEnabled, mtu, ipv6, ipv6Mode.Value, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
+        var transport = await ProfileTransportEdits.MergeAsync(
+            _store, stored, requested, args.Count, profileText, ct).ConfigureAwait(false);
+        if (transport is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
         var proxies = TransportProxyCatalog.For(_store);
         await proxies.EnsureSelectionAsync(args[0], ct).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(_store,
@@ -3055,7 +3062,15 @@ internal sealed class LinuxAgent : IDisposable
 
         var stored = await _store.GetConfigTransportAsync(args[0], ct).ConfigureAwait(false) ?? new ConfigTransport(args[0], false, 0) { Ipv6Mode = Ipv6Mode.Auto };
         var hold = IsOn(args[1]);
-        await _store.SetConfigTransportAsync(stored with { HoldTraffic = hold }, ct).ConfigureAwait(false);
+        var profileText = await _store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false);
+        var change = await ProfileTransportEdits.HoldAsync(
+            _store, stored, hold, profileText, ct).ConfigureAwait(false);
+        if (change is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
+
+        await _store.SetConfigTransportAsync(change, ct).ConfigureAwait(false);
         if (string.Equals(args[0], _boundTarget, StringComparison.Ordinal))
         {
             _hold.Set(hold);
@@ -3115,10 +3130,11 @@ internal sealed class LinuxAgent : IDisposable
         }
 
         var routing = await TunnelRouting.LoadAsync(_store, name, ct).ConfigureAwait(false);
-        var offer = OnOriginal
-            ? await _offers.OfferAsync(name, await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false), ct).ConfigureAwait(false)
-            : null;
-        if (!await _tunnel.ApplyInboundAsync(transport, routing, ct, offer).ConfigureAwait(false))
+        var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        var source = await _offers.OfferAsync(name, text, ct).ConfigureAwait(false);
+        var offer = OnOriginal ? source : null;
+        var applied = ClientProfileSettings.Resolve(name, text, transport, null, source);
+        if (!await _tunnel.ApplyInboundAsync(applied.Transport, routing, ct, offer).ConfigureAwait(false))
         {
             _restartRequired = true;
             _log.Info("agent", "access from the tunnel applies on the next connect");
@@ -3299,6 +3315,12 @@ internal sealed class LinuxAgent : IDisposable
         if (args.Count < 1 || !long.TryParse(args[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
         {
             return Fail();
+        }
+
+        var refusal = await ServerListsOnly.RemovalRefusalAsync(_store, id, ct).ConfigureAwait(false);
+        if (refusal is not null)
+        {
+            return refusal;
         }
 
         await _store.RemoveRoutingListAsync(id, ct).ConfigureAwait(false);
@@ -3831,7 +3853,7 @@ internal sealed class LinuxAgent : IDisposable
             report.Append("endpoint     : ").Append(shownEndpoint).Append('\n');
             if (XrayClientProfile.IsConfig(text))
             {
-                var transport = await _store.GetConfigTransportAsync(configName, ct).ConfigureAwait(false);
+                var transport = await ClientProfileSettings.TransportAsync(_store, configName, ct).ConfigureAwait(false);
                 var settings = XrayTunSettings.Resolve(transport);
                 var ipv6 = settings.Ipv6 ? "on" : "off";
                 report.Append("carrier      : Xray TUN\n");
@@ -4707,16 +4729,26 @@ internal sealed class LinuxAgent : IDisposable
         try
         {
             await _log.FlushAsync(ct).ConfigureAwait(false);
-            var path = await _diagnostics.WriteAsync(
-                Path.Combine(AgentPaths.Root, "diagnostics"),
-                DiagnosticsHeader(),
-                AgentLog.Render,
-                new BundleSources(
-                    null,
-                    async token => (await GetRuntimeConfigAsync(token).ConfigureAwait(false)).Message,
-                    token => Task.FromResult(CacheText()),
-                    token => Task.FromResult(_log.Recent.Snapshot())),
-                ct).ConfigureAwait(false);
+            var sessions = new Dictionary<string, BundleSession>(StringComparer.Ordinal);
+            if (_tunnel.Running && _boundTarget is { Length: > 0 } bound)
+            {
+                var connected = _boundStatus == ConnectionStatus.Connected;
+                sessions[bound] = BundleSession.Capture(connected, _tunnel.RunningTransport, _tunnel.RoutingMode);
+            }
+
+            var connections = new BundleConnections(
+                _selectedTarget, sessions, MultiServer: false, SurviveReboot: _surviveReboot,
+                Reconnect: _periodicReconnect, RetrySeconds: _reconnectIntervalSeconds,
+                OtherVpn: null, Notifications: BundleNotifications.Unsupported,
+                ResolveMtu: MtuPlan.ResolveForLearnedLink, ReadDns: WgConfigEditor.GetDns);
+            var sources = new BundleSources(
+                Runtime: async token => (await GetRuntimeConfigAsync(token).ConfigureAwait(false)).Message,
+                Cache: _ => Task.FromResult(CacheText()),
+                Recent: _ => Task.FromResult(_log.Recent.Snapshot()),
+                Connections: connections);
+            var directory = Path.Combine(AgentPaths.Root, "diagnostics");
+            var header = DiagnosticsHeader();
+            var path = await _diagnostics.WriteAsync(directory, header, AgentLog.Render, sources, ct).ConfigureAwait(false);
             _log.Info("agent", $"diagnostics archive written to {path}; keys and credentials in it are masked");
             return new IpcAck(true, path);
         }
@@ -4732,7 +4764,6 @@ internal sealed class LinuxAgent : IDisposable
     {
         var sb = new StringBuilder();
         sb.AppendLine("AmneziaGeo diagnostics");
-        sb.AppendLine($"generated:       {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine($"app version:     {AgentBuild.Version}");
         sb.AppendLine($"os:              {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($"runtime:         {RuntimeInformation.FrameworkDescription}");
@@ -4742,8 +4773,6 @@ internal sealed class LinuxAgent : IDisposable
         sb.AppendLine($"log level:       {_logLevel}");
         sb.AppendLine($"routing log:     {(_routeLog ? "on" : "off")}");
         sb.AppendLine($"route ttl:       {_routeTtlSeconds}s");
-        sb.AppendLine($"survive reboot:  {(_surviveReboot ? "on" : "off")}");
-        sb.AppendLine($"reconnect:       {(_periodicReconnect ? $"every {_reconnectIntervalSeconds}s" : "off")}");
         sb.AppendLine($"hold traffic:    {(_hold.Guard ? "on" : "off")}");
         sb.AppendLine();
         sb.AppendLine("[state]");
@@ -4790,6 +4819,7 @@ internal sealed class LinuxAgent : IDisposable
         var isXray = XrayClientProfile.IsConfig(text);
         var xray = isXray ? XrayTunSettings.Resolve(transport) : null;
         var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer.Routes);
+        var policy = ConfigPolicy.From(offer);
         var serverRouteRevision = ServerRoutePlan.Revision(offer.Routes);
         var entry = new ConfigEntry(
             name,
@@ -4844,7 +4874,7 @@ internal sealed class LinuxAgent : IDisposable
             TransportProxyEnabled: proxy.Enabled,
             TransportProxyAutomatic: proxy.Automatic,
             IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
-            ServerRouteRevision: serverRouteRevision,
+            ServerRouteRevision: serverRouteRevision, Policy: policy,
             TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             SubscriptionOfferedRevision: staleRevision,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));

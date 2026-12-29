@@ -210,6 +210,73 @@ public sealed class ServerListsOnlyTests : IAsyncLifetime
         Assert.Equal(["office", "office"], told);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ProfilePolicyProtectsListAssignmentForSelectedProfileOnly(bool enabled)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sample = PolicySamples.Sample();
+        var value = enabled ? "1" : "0";
+        var section = PolicySamples.Section("routing", value);
+        var policy = sample with { Sections = [section] };
+        var reply = PolicySamples.Reply(policy);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        await offers.AskAsync("office", Text, ct).ConfigureAwait(false);
+        var refused = enabled ? default(long?) : 3L;
+        var valid = enabled ? 3L : default(long?);
+        var denied = await ServerListsOnly.AssignmentRefusalAsync(_store, "office", refused, ct).ConfigureAwait(false);
+        var allowed = await ServerListsOnly.AssignmentRefusalAsync(_store, "office", valid, ct).ConfigureAwait(false);
+        var other = await ServerListsOnly.AssignmentRefusalAsync(_store, "home", refused, ct).ConfigureAwait(false);
+        Assert.False(denied?.Ok);
+        Assert.Null(allowed);
+        Assert.Null(other);
+
+        var routing = Routing();
+        var baseline = Snapshot(string.Empty, null, selected: 2);
+        var settings = ConfigPolicy.From(reply.Offer);
+        var office = new ConfigEntry("office", "vpn.example", false, "idle", [],
+            UseRouting: enabled, LockedSettings: ProfileChoice.Routing, Policy: settings);
+        var active = baseline with { Configs = [office], SelectedTarget = "office" };
+        routing.Apply(active);
+        Assert.Equal(enabled, routing.HomeRoutingOn);
+        Assert.True(routing.HomeRoutingLocked);
+        Assert.True(routing.RoutingLists[1].Locked);
+        Assert.Equal(!enabled, routing.RoutingLists[0].Locked);
+        var empty = active with { SelectedRoutingList = null };
+        routing.Apply(empty);
+        Assert.Equal(!enabled, routing.HomeRoutingLocked);
+        var home = active with { SelectedTarget = "home" };
+        routing.Apply(home);
+        Assert.False(routing.HomeRoutingLocked);
+        Assert.True(routing.HomeRoutingOn);
+    }
+
+    [Fact]
+    public async Task ProfilePolicyProtectsTheRequiredListOfAnotherProfile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var sample = PolicySamples.Sample();
+        var section = PolicySamples.Section("routing", "1");
+        var policy = sample with { Sections = [section] };
+        var reply = PolicySamples.Reply(policy);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        await offers.AskAsync("office", Text, ct).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "office", 2, ct).ConfigureAwait(false);
+        await ConfigRouting.SelectListAsync(_store, "home", 3, ct).ConfigureAwait(false);
+        await _store.SetSettingAsync(StateKeys.SelectedTarget, "home", ct).ConfigureAwait(false);
+        var denied = await ServerListsOnly.RemovalRefusalAsync(_store, 2, ct).ConfigureAwait(false);
+        Assert.False(denied?.Ok);
+        var external = new Dictionary<string, string> { ["office"] = Text };
+        var mobile = await ServerListsOnly.RemovalRefusalAsync(_store, 2, ct, external).ConfigureAwait(false);
+        Assert.False(mobile?.Ok);
+        var free = await ServerListsOnly.RemovalRefusalAsync(_store, 3, ct).ConfigureAwait(false);
+        Assert.Null(free);
+        await ConfigRouting.SelectListAsync(_store, "office", 3, ct).ConfigureAwait(false);
+        var released = await ServerListsOnly.RemovalRefusalAsync(_store, 2, ct).ConfigureAwait(false);
+        Assert.Null(released);
+    }
+
     [Fact]
     public void UnderTheLimit_TheSwitchesThatLeaveTheListsOfTheServerHold()
     {

@@ -42,7 +42,8 @@ public sealed partial class SubscriptionRefresher
             || member.Profile?.Personal is not { } access || member.Profile.Position != item.Order
             || access.Generation != item.Generation || access.Revision != item.Revision
             || access.Priority != item.Priority || access.PendingRevision.Length != 0
-            || access.InstallingHash.Length != 0 || access.Error.Length != 0 || !CurrentRoutes(item, access))
+            || access.InstallingHash.Length != 0 || access.Error.Length != 0 || !CurrentRoutes(item, access)
+            || !CurrentSettings(item, access))
         {
             return false;
         }
@@ -166,6 +167,9 @@ public sealed partial class SubscriptionRefresher
             throw StaleSnapshot();
         }
 
+        var policy = ReadSettings(manifest, item, access);
+        var previousPolicy = ProfilePolicy.Decode(access?.SettingsPayload);
+        var settingsChanged = available && (policy is null ? previousPolicy is not null : !policy.SameContent(previousPolicy));
         var routes = await ReadRoutesAsync(run, item, access, ct).ConfigureAwait(false);
         var previousRoutes = access?.RoutePayload ?? string.Empty;
         var routesChanged = available && previousRoutes != routes
@@ -181,6 +185,7 @@ public sealed partial class SubscriptionRefresher
             var kept = access with
             {
                 InstallingHash = string.Empty,
+                SettingsPayload = policy?.Encode() ?? string.Empty,
                 RoutePayload = routes,
                 Priority = item.Priority,
                 PendingFile = string.Empty,
@@ -194,9 +199,9 @@ public sealed partial class SubscriptionRefresher
                 await ConfigurationUpdates.ClearAsync(store, name, ct).ConfigureAwait(false);
             }
 
-            if (routesChanged)
+            if (routesChanged || settingsChanged)
             {
-                await RoutesChangedAsync(run, name, ct).ConfigureAwait(false);
+                await RoutesChangedAsync(run, name, ct, settingsChanged).ConfigureAwait(false);
             }
 
             return true;
@@ -247,7 +252,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var preserveOrder = access?.PreserveOrder == true;
-        var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder, routes);
+        var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder, routes, policy);
         if (needsEdit)
         {
             var reserved = prior ?? new SubscriptionMember(source.Name, key, name, false);
@@ -298,9 +303,9 @@ public sealed partial class SubscriptionRefresher
             run.Reconnect.AddRange(result.Rewritten);
         }
 
-        if (routesChanged)
+        if (routesChanged || settingsChanged)
         {
-            await RoutesChangedAsync(run, name, ct).ConfigureAwait(false);
+            await RoutesChangedAsync(run, name, ct, settingsChanged).ConfigureAwait(false);
         }
 
         run.AppliedRequested |= name == selected;
@@ -319,7 +324,8 @@ public sealed partial class SubscriptionRefresher
         string file,
         string hash,
         bool preserveOrder,
-        string routes)
+        string routes,
+        ProfilePolicy? policy)
     {
         var key = item.Id.ToString("D");
         var identity = SubscriptionMerge.PersonalIdentity(text);
@@ -327,6 +333,7 @@ public sealed partial class SubscriptionRefresher
         {
             CredentialHash = identity,
             PreserveOrder = preserveOrder,
+            SettingsPayload = policy?.Encode() ?? string.Empty,
             RoutePayload = routes,
         };
         return new SubscriptionProfile(key, item.Order)

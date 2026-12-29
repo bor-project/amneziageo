@@ -229,6 +229,10 @@ public sealed partial class GeoVpnService : VpnService
 
     // Pushes the alarm of the guard ahead while a session is wanted.
     private readonly Handler _guard = new(Looper.MainLooper!);
+    private readonly Handler _starter = new(Looper.MainLooper!);
+    private Task _startup = Task.CompletedTask;
+    private int _startGeneration;
+    private int _pendingStarts;
 
     private readonly ConcurrentDictionary<int, string> _packages = new();
     private readonly ConcurrentDictionary<(int Protocol, uint Source, ushort SourcePort, uint Destination, ushort DestinationPort), (int Verdict, long Until)> _owners = new();
@@ -443,39 +447,105 @@ public sealed partial class GeoVpnService : VpnService
             }
         }
 
-        // Always-on starts the tunnel with a bare intent and the head is not there to fill it: what the last
-        // connect ran on comes off the disk instead.
-        var redelivery = (flags & StartCommandFlags.Redelivery) != 0;
-        var (carried, invalidProxy) = redelivery ? (default(VpnRequest), false) : Carried(intent);
-        var start = VpnBridge.TakeStartRequest(carried, redelivery,
-            intent?.GetStringExtra(ExtraSessionId), intent?.GetStringExtra(ExtraName), invalidProxy);
+        var command = intent is null ? null : new Intent(intent);
+        var previous = _startup;
+        var generation = _startGeneration;
+        _pendingStarts++;
+        _startup = Task.Run(() => PrepareStartAsync(previous, command, flags, startId, generation));
+        return StartCommandResult.RedeliverIntent;
+    }
+
+    private async Task PrepareStartAsync(
+        Task previous,
+        Intent? command,
+        StartCommandFlags flags,
+        int startId,
+        int generation)
+    {
+        using (command)
+        {
+            await previous.ConfigureAwait(false);
+            if (generation != Volatile.Read(ref _startGeneration))
+            {
+                return;
+            }
+
+            try
+            {
+                var redelivery = (flags & StartCommandFlags.Redelivery) != 0;
+                var explicitConnect = !redelivery && command?.Action == ActionConnect;
+                var sessionId = command?.GetStringExtra(ExtraSessionId);
+                var name = command?.GetStringExtra(ExtraName);
+                var (carried, invalidProxy) = redelivery ? (default(VpnRequest), false) : Carried(command);
+                var asked = carried is not null && !redelivery;
+                var start = VpnBridge.TakeStartRequest(carried, redelivery, sessionId, name, invalidProxy);
+                var plan = start.Request is null ? null : VpnBridge.ReadPlan();
+                _starter.Post(() =>
+                {
+                    if (generation != _startGeneration)
+                    {
+                        return;
+                    }
+
+                    _pendingStarts--;
+                    AcceptStart(start, plan, startId, explicitConnect, asked);
+                });
+            }
+            catch (Exception ex)
+            {
+                using var error = Java.Lang.Throwable.FromException(ex);
+                global::Android.Util.Log.Error("GeoVpnService", "preparing the session failed", error);
+                _starter.Post(() =>
+                {
+                    if (generation == _startGeneration)
+                    {
+                        Teardown(VpnStage.Failed, "session unavailable", nameof(ConnectFailureReason.ServiceStartFailed));
+                    }
+                });
+            }
+        }
+    }
+
+    private void CancelStarts()
+    {
+        Interlocked.Increment(ref _startGeneration);
+        _pendingStarts = 0;
+    }
+
+    private void AcceptStart(
+        (VpnBridge.StartOutcome Outcome, VpnRequest? Request) start,
+        GeoRoutingPlan? plan,
+        int startId,
+        bool explicitConnect,
+        bool asked)
+    {
         if (start.Outcome is VpnBridge.StartOutcome.Superseded or VpnBridge.StartOutcome.Duplicate)
         {
             if (_stage is not (VpnStage.Connecting or VpnStage.Connected))
             {
                 StopSelf(startId);
-                return StartCommandResult.NotSticky;
+                return;
             }
 
-            return StartCommandResult.RedeliverIntent;
+            return;
         }
 
         if (start.Outcome == VpnBridge.StartOutcome.Unavailable)
         {
             Teardown(VpnStage.Failed, "session unavailable", nameof(ConnectFailureReason.ServiceStartFailed));
-            return StartCommandResult.NotSticky;
+            return;
         }
 
         if (start.Outcome is VpnBridge.StartOutcome.InvalidProxy or VpnBridge.StartOutcome.Failed)
         {
             Teardown(VpnStage.Failed, "bad-request", nameof(ConnectFailureReason.TransportRejected));
-            return StartCommandResult.NotSticky;
+            return;
         }
 
         var request = start.Request;
-        if (request is null)
+        if (request is null || plan is null)
         {
-            if (!redelivery && intent?.Action == ActionConnect)
+            if (explicitConnect)
             {
                 Teardown(VpnStage.Failed, "no config", nameof(ConnectFailureReason.ConfigMissing));
             }
@@ -485,19 +555,18 @@ public sealed partial class GeoVpnService : VpnService
                 StopSelf(startId);
             }
 
-            return StartCommandResult.NotSticky;
+            return;
         }
 
         if (request.TransportProxyFault is { Length: > 0 } fault)
         {
             Teardown(VpnStage.Failed, fault, nameof(ConnectFailureReason.TransportRejected));
-            return StartCommandResult.NotSticky;
+            return;
         }
 
         // The dial this connect replaces is taken back before the head hears of the new one.
         Interlocked.Exchange(ref _dial, null)?.Cancel();
         // A request the system delivers again after the process died is not one the head has just made.
-        var asked = carried is not null && (flags & StartCommandFlags.Redelivery) == 0;
         _unattended = !asked;
         _hold.Set(request.HoldTraffic);
         if (_unattended)
@@ -512,7 +581,7 @@ public sealed partial class GeoVpnService : VpnService
         if (!StartForegroundNotification())
         {
             Teardown(VpnStage.Failed, "foreground refused", nameof(ConnectFailureReason.ServiceStartFailed));
-            return StartCommandResult.NotSticky;
+            return;
         }
 
         _retry = 0;
@@ -532,13 +601,13 @@ public sealed partial class GeoVpnService : VpnService
 
         _guard.RemoveCallbacksAndMessages(null);
         PushGuard();
-        Dial(VpnBridge.ReadPlan(), request, repair: false);
-        return StartCommandResult.RedeliverIntent;
+        Dial(plan, request, repair: false);
     }
 
     /// <inheritdoc/>
     public override void OnDestroy()
     {
+        CancelStarts();
         VpnBridge.ClearRunningTransport();
         Alive = false;
         _guard.RemoveCallbacksAndMessages(null);
@@ -4897,6 +4966,11 @@ public sealed partial class GeoVpnService : VpnService
         var shown = intent.GetBooleanExtra(VpnBridge.ExtraWindowShown, false);
         var reopened = shown && !_reportWindowShown;
         _reportWindowShown = shown;
+        if (_pendingStarts > 0)
+        {
+            return;
+        }
+
         if (reopened && _handle >= 0)
         {
             var handle = _handle;
@@ -4940,6 +5014,7 @@ public sealed partial class GeoVpnService : VpnService
             }
         }
 
+        CancelStarts();
         VpnBridge.ClearRunningTransport(sessionId ?? currentSession);
         Interlocked.Exchange(ref _dial, null)?.Cancel();
         _linkHandshake = 0;

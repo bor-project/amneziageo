@@ -135,7 +135,7 @@ public static class XrayHelloVerifier
         var payload = raw.GetRawText();
         var offer = ServerOffer.Parse(payload);
         if (!Matches(offer, ticket) || !offer.Features.ContainsKey(ServerOffer.SubscriptionFeature)
-            && (!raw.TryGetProperty("features", out var features) || features.GetPropertyCount() != 2))
+            && (!raw.TryGetProperty("features", out var features) || features.GetPropertyCount() != offer.Features.Count))
         {
             return null;
         }
@@ -160,8 +160,11 @@ public static class XrayHelloVerifier
 
         if (!offer.Features.ContainsKey(ServerOffer.SubscriptionFeature))
         {
-            return offer.Features.Count == 2 && offer.Features.TryGetValue(OfferedRoutes.Feature, out var routes)
-                && RouteAnnouncement.Read(routes) is not null;
+            var policy = offer.Features.ContainsKey(ProfilePolicy.Feature);
+            var hasRoutes = offer.Features.TryGetValue(OfferedRoutes.Feature, out var routes);
+            var expected = 1 + (policy ? 1 : 0) + (hasRoutes ? 1 : 0);
+            return (policy || hasRoutes) && offer.Features.Count == expected
+                && (!hasRoutes || RouteAnnouncement.Read(routes) is not null);
         }
 
         var subscription = offer.Subscription();

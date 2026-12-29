@@ -2,6 +2,10 @@
 
 Windows and Linux agents run scheduled checks at startup and while the agent is running, including with the window closed. Android checks when the activity enters the foreground and periodically while it remains there. The subscription auto-refresh setting and provider or local interval apply on all three platforms. The VPN can be disconnected. Apple clients have a separate lifecycle.
 
+## Profile settings
+
+See [Settings for a VPN profile](profile-settings.md) for recommendations, required values and update handling.
+
 ## Server routes
 
 Open a configuration and choose **Show** in the **Routing** row. The switch chooses the routing

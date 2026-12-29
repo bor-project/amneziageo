@@ -30,7 +30,8 @@ public static class ServerListsOnly
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        return await OfAsync(store, config, await store.GetConfigTextAsync(config, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
+        return await OfAsync(store, config, text, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -43,6 +44,91 @@ public static class ServerListsOnly
         ArgumentNullException.ThrowIfNull(config);
 
         var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
+        return await LimitAsync(store, config, offer, ct).ConfigureAwait(false);
+    }
+
+    public static async Task<IpcAck?> AssignmentRefusalAsync(
+        IStateStore store,
+        string? config,
+        long? listId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(config))
+        {
+            return null;
+        }
+
+        var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
+        return await AssignmentRefusalAsync(store, config, text, listId, ct).ConfigureAwait(false);
+    }
+
+    public static async Task<IpcAck?> AssignmentRefusalAsync(
+        IStateStore store,
+        string? config,
+        string? text,
+        long? listId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(config))
+        {
+            return null;
+        }
+
+        var offer = await ServerOfferStore.ReadAsync(store, config, text, ct).ConfigureAwait(false);
+        if (offer.Policy is not null)
+        {
+            var profile = ClientProfileSettings.Resolve(config, text, null, null, offer);
+            if (profile.Locked.HasFlag(ProfileChoice.Routing) && profile.Transport?.UseRouting != listId.HasValue)
+            {
+                return ProfileTransportEdits.Refused();
+            }
+        }
+
+        var limit = await LimitAsync(store, config, offer, ct).ConfigureAwait(false);
+        return Refusal(limit, listId);
+    }
+
+    public static async Task<IpcAck?> RemovalRefusalAsync(
+        IStateStore store,
+        long listId,
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? profiles = null)
+    {
+        var names = profiles is null ? await store.ListConfigNamesAsync(ct).ConfigureAwait(false)
+            : profiles.Keys.ToArray();
+        foreach (var name in names)
+        {
+            var selected = await ConfigRouting.SelectedListAsync(store, name, ct).ConfigureAwait(false);
+            if (selected != listId)
+            {
+                continue;
+            }
+
+            var text = profiles is null ? await store.GetConfigTextAsync(name, ct).ConfigureAwait(false)
+                : profiles[name];
+            var offer = await ServerOfferStore.ReadAsync(store, name, text, ct).ConfigureAwait(false);
+            if (offer.Policy is null)
+            {
+                continue;
+            }
+
+            var applied = ClientProfileSettings.Resolve(name, text, null, null, offer);
+            if (applied.Locked.HasFlag(ProfileChoice.Routing) && applied.Transport?.UseRouting == true)
+            {
+                var message = IpcMessage.Key("Agent_RoutingListRequired", name);
+                return new IpcAck(false, message);
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<ListsLimit?> LimitAsync(
+        IStateStore store,
+        string config,
+        ServerOffer offer,
+        CancellationToken ct)
+    {
         if (!offer.PresetsOnly)
         {
             return null;

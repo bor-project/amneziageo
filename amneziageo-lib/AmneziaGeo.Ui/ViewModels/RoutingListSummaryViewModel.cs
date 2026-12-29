@@ -105,13 +105,19 @@ internal sealed partial class RoutingListSummaryViewModel : ViewModelBase
     /// <summary>
     /// Стоит ли тумблер применения на месте: сервер конфигурации разрешает только свои списки.
     /// </summary>
-    public bool Locked => LockedBy.Length > 0;
+    public bool Locked => LockedBy.Length > 0 || PolicyLocked;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Locked))]
+    [NotifyPropertyChangedFor(nameof(ActiveTip))]
+    private bool _policyLocked;
 
     /// <summary>
     /// Подсказка тумблера применения.
     /// </summary>
-    public string ActiveTip => Locked
+    public string ActiveTip => LockedBy.Length > 0
         ? Loc.Instance.Get("Main_ServerListsOnlyOf", LockedBy)
+        : PolicyLocked ? Loc.Instance.Get("Transport_ManagedByServer")
         : Loc.Instance.Get("Main_CardActiveFlag");
 
     /// <summary>

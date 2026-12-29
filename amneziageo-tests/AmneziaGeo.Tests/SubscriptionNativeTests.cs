@@ -251,6 +251,8 @@ public sealed partial class SubscriptionRefreshTests
     private sealed class CatalogHandler : HttpMessageHandler
     {
         private string? _device;
+        public ProfilePolicy? NorthPolicy { get; set; }
+        public bool RequestedSettings { get; private set; }
         public string NorthName { get; set; } = "North";
         public string NorthLinks { get; set; } = Vless + "\n" + Alternate;
         public string SouthLinks { get; set; } = Other;
@@ -279,6 +281,12 @@ public sealed partial class SubscriptionRefreshTests
             }
 
             var uri = request.RequestUri!;
+            if (uri.AbsoluteUri == NativeUrl)
+            {
+                RequestedSettings = request.Headers.TryGetValues(ProfilePolicy.Header, out var values)
+                    && values.Single() == "v1";
+            }
+
             Escaped |= uri.Host != "panel.example";
             var device = request.Headers.TryGetValues("X-Hwid", out var headers) ? headers.Single() : string.Empty;
             _device ??= device;
@@ -327,10 +335,18 @@ public sealed partial class SubscriptionRefreshTests
             var south = Fault == "hash" ? new string('a', 64) : HashText(SouthLinks);
             var address = Fault == "origin" ? "https://other.example/" + North : $"/prefix/feed/id/{North}";
             var awg = HashText(vpn);
-            var items = new[]
+            var standard = new { id = North, name = NorthName, protocol = "xray", revision = north, url = address };
+            var northItem = (object)standard;
+            if (NorthPolicy is not null && RequestedSettings)
+            {
+                var policy = JsonSerializer.SerializeToElement(NorthPolicy, JsonSerializerOptions.Web);
+                northItem = new { standard.id, standard.name, standard.protocol, standard.revision, standard.url, clientSettings = policy };
+            }
+
+            var items = new object[]
             {
                 new { id = "71", name = "Office", protocol = "awg", revision = awg, url = "/prefix/feed/id/71?format=mixed" },
-                new { id = North, name = NorthName, protocol = "xray", revision = north, url = address },
+                northItem,
                 new { id = South, name = "South", protocol = "xray", revision = south, url = $"/prefix/feed/id/{South}" },
             };
             if (Fault == "missing")

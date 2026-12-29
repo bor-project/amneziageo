@@ -25,6 +25,14 @@ public interface IAgentLink
 }
 
 /// <summary>
+/// Connects to a named profile without a separate selection request.
+/// </summary>
+public interface INamedConnectionLink
+{
+    Task<IpcAck> ConnectNamedAsync(string name);
+}
+
+/// <summary>
 /// Ack text that carries a resource key.
 /// </summary>
 public static class AckText

@@ -160,14 +160,22 @@ internal static class StatusCommands
 
         if (args.Count == 1)
         {
-            var selected = await agent.SendAsync(IpcContract.OpSelectConfig, args[0]).ConfigureAwait(false);
+            var name = args[0];
+            if (agent is INamedConnectionLink named)
+            {
+                var connected = await named.ConnectNamedAsync(name).ConfigureAwait(false);
+                return Reply.Report(connected, "connected");
+            }
+
+            var selected = await agent.SendAsync(IpcContract.OpSelectConfig, name).ConfigureAwait(false);
             if (!selected.Ok)
             {
                 return Reply.Report(selected);
             }
         }
 
-        return Reply.Report(await agent.SendAsync(IpcContract.OpSetConnection, "connect").ConfigureAwait(false), "connected");
+        var reply = await agent.SendAsync(IpcContract.OpSetConnection, "connect").ConfigureAwait(false);
+        return Reply.Report(reply, "connected");
     }
 
     private static async Task<int> WatchAsync(IAgentLink agent, CancellationToken ct)

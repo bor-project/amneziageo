@@ -12,6 +12,8 @@ public sealed record SubscriptionItem(
     Uri Url,
     int Position)
 {
+    public JsonElement? ClientSettings { get; init; }
+
     public override string ToString() => Id;
 }
 
@@ -103,7 +105,8 @@ public static partial class SubscriptionCodec
     {
         try
         {
-            using var document = JsonDocument.Parse(body);
+            var options = new JsonDocumentOptions { AllowDuplicateProperties = false };
+            using var document = JsonDocument.Parse(body, options);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("format", out var format)
                 || format.ValueKind != JsonValueKind.Number || !format.TryGetInt32(out var version) || version != 1
@@ -132,6 +135,11 @@ public static partial class SubscriptionCodec
                 }
 
                 var item = new SubscriptionItem(id, name, protocol, revision, url, result.Count);
+                if (row.TryGetProperty(ProfilePolicy.Feature, out var settings))
+                {
+                    item = item with { ClientSettings = settings.Clone() };
+                }
+
                 result.Add(item);
             }
 

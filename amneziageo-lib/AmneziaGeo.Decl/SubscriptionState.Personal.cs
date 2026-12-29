@@ -30,6 +30,7 @@ public sealed record PersonalProfileState(
     string Revision,
     int? Priority)
 {
+    public string SettingsPayload { get; init; } = string.Empty;
     public string RoutePayload { get; init; } = string.Empty;
     public bool PreserveOrder { get; init; }
     public string CredentialHash { get; init; } = string.Empty;

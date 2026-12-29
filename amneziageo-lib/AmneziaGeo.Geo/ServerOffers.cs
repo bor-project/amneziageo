@@ -410,12 +410,21 @@ public sealed partial class ServerOffers
             }
         }
 
+        var binding = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
+        kept = binding.Kept;
+        if (kept?.Offer.Policy is not null && (!reply.Heard || reply.Offer is not { Ours: true }))
+        {
+            var failed = kept with { Misses = kept.Misses + 1, Tried = now };
+            await ServerOfferStore.KeepAsync(_store, config, point, failed, ct).ConfigureAwait(false);
+            var pending = await OfferAsync(config, text, ct).ConfigureAwait(false);
+            return (pending, false);
+        }
+
         if (!reply.Heard)
         {
             if (point is SignedXrayTarget)
             {
-                var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
-                var unchanged = latest ?? new KeptOffer(ServerOffer.None, now, false, 0);
+                var unchanged = kept ?? new KeptOffer(ServerOffer.None, now, false, 0);
                 var failed = unchanged with { Misses = unchanged.Misses + 1, Tried = now };
                 await ServerOfferStore.KeepAsync(_store, config, point, failed, ct).ConfigureAwait(false);
                 return (unchanged.Offer, false);
@@ -456,15 +465,20 @@ public sealed partial class ServerOffers
 
         if (offer.Ours && point is ServiceTarget linked && (offer.Features.ContainsKey(LinkedNodes.Feature) || kept?.Offer.Features.ContainsKey(LinkedNodes.Feature) == true))
         {
-            var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
             var key = Curve25519.IsKey(linked.PrivateKey) ? Curve25519.PublicOf(linked.PrivateKey) : string.Empty;
-            offer = LinkedNodes.Reconcile(offer, latest?.Offer, linked, now, key);
+            offer = LinkedNodes.Reconcile(offer, kept?.Offer, linked, now, key);
         }
 
+        var policyChanged = false;
         if (offer.Ours)
         {
-            var latest = await ServerOfferStore.KeptAsync(_store, config, text, ct).ConfigureAwait(false);
-            offer = ResolveRoutes(offer, latest?.Offer.Routes);
+            var prior = kept?.Offer ?? ServerOffer.None;
+            offer = ResolveRoutes(offer, prior.Routes);
+            if (point is ServiceTarget or SignedXrayTarget)
+            {
+                offer = ProfilePolicy.Reconcile(offer, prior, point);
+                policyChanged = !offer.SamePolicy(prior);
+            }
         }
 
         var proxies = offer.Ours && point is ServiceTarget publisher
@@ -478,10 +492,12 @@ public sealed partial class ServerOffers
         await ServerOfferStore.WriteAsync(_store, config, point, offer, now, ct).ConfigureAwait(false);
         if (offer.Ours)
         {
-            if (offer.Routes?.Revision != kept?.Offer.Routes?.Revision)
+            var routesChanged = offer.Routes?.Revision != kept?.Offer.Routes?.Revision;
+            if (policyChanged || routesChanged)
             {
                 var member = await PersonalRouteSource.FindAsync(_store, config, ct).ConfigureAwait(false);
-                if (member?.Profile?.Personal is not { RoutePayload.Length: > 0 }
+                if (policyChanged && member?.Profile?.Personal is null
+                    || routesChanged && member?.Profile?.Personal is not { RoutePayload.Length: > 0 }
                     && await RouteApplication.AffectsTunnelAsync(_store, config, ct).ConfigureAwait(false))
                 {
                     RoutesChanged?.Invoke(config);
@@ -500,7 +516,7 @@ public sealed partial class ServerOffers
 
         var bound = point switch
         {
-            SignedXrayTarget when offer.Routes is not null && offer.Subscription() is null =>
+            SignedXrayTarget when offer.Subscription() is null =>
                 await SubscriptionBinding.UnbindXrayAsync(_store, config, ct).ConfigureAwait(false),
             SignedXrayTarget => await SubscriptionBinding.BindXrayAsync(_store, config, text, offer, now, ct).ConfigureAwait(false),
             _ => await BindAsync(config, text, offer, ct).ConfigureAwait(false),
@@ -515,7 +531,7 @@ public sealed partial class ServerOffers
                 : $"{config}: the server allows any routing list again", null);
         }
 
-        var settings = point is not ServiceTarget && kept is not null && !SameFeatures(kept.Offer, offer);
+        var settings = policyChanged || point is not ServiceTarget && kept is not null && !SameFeatures(kept.Offer, offer);
         return (offer, bound || listed || limited || proxies || settings || restoredRouting);
     }
 
@@ -528,6 +544,11 @@ public sealed partial class ServerOffers
 
         foreach (var (name, value) in before.Features)
         {
+            if (name == ProfilePolicy.Feature && before.Policy is not null && before.SamePolicy(after))
+            {
+                continue;
+            }
+
             if (!after.Features.TryGetValue(name, out var other) || !System.Text.Json.JsonElement.DeepEquals(value, other))
             {
                 return false;

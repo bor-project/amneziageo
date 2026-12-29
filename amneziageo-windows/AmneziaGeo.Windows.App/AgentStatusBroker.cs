@@ -1592,7 +1592,8 @@ internal partial class AgentStatusBroker(
         {
             return new IpcAck(false, "invalid IPv6 mode (auto/on/off)");
         }
-        var ipv6Available = Ipv6Plan.Available(await store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false));
+        var profileText = await store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false);
+        var ipv6Available = Ipv6Plan.Available(profileText);
         var useIpv6 = ipv6Mode == Ipv6Mode.On || ipv6Mode == Ipv6Mode.Auto && ipv6Available;
 
         // Optional 5th arg: how the MTU is picked; a size sent without it stands for a choice of its own.
@@ -1638,8 +1639,14 @@ internal partial class AgentStatusBroker(
         }
 
         var baseTransport = previous ?? new ConfigTransport(args[0], false);
-        var updated = baseTransport.WithTransportSettings(
+        var requested = baseTransport.WithTransportSettings(
             on, mtu, useIpv6, ipv6Mode.Value, mtuMode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
+        var updated = await ProfileTransportEdits.MergeAsync(
+            store, previous, requested, args.Count, profileText, ct).ConfigureAwait(false);
+        if (updated is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
         var proxies = TransportProxyCatalog.For(store);
         await proxies.EnsureSelectionAsync(args[0], ct).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(store, IsRunningMember(args[0]) ? [args[0]] : [], ct).ConfigureAwait(false);
@@ -1704,7 +1711,15 @@ internal partial class AgentStatusBroker(
 
         var on = args[1].Trim().ToLowerInvariant() is "on" or "1" or "true" or "yes";
         var previous = await store.GetConfigTransportAsync(args[0], ct).ConfigureAwait(false) ?? new ConfigTransport(args[0], false, 0) { Ipv6Mode = Ipv6Mode.Auto };
-        await store.SetConfigTransportAsync(previous with { HoldTraffic = on }, ct).ConfigureAwait(false);
+        var profileText = await store.GetConfigTextAsync(args[0], ct).ConfigureAwait(false);
+        var change = await ProfileTransportEdits.HoldAsync(
+            store, previous, on, profileText, ct).ConfigureAwait(false);
+        if (change is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
+
+        await store.SetConfigTransportAsync(change, ct).ConfigureAwait(false);
         logger.LogInformation("{Name}: a tunnel that has stood is taken down by the user alone: {On}", args[0], on);
         return new IpcAck(true, string.Empty);
     }
@@ -2561,7 +2576,13 @@ internal partial class AgentStatusBroker(
             return new IpcAck(false, "remove-routing-list requires a positive id");
         }
 
-        await store.RemoveRoutingListAsync(id, ct);
+        var refusal = await ServerListsOnly.RemovalRefusalAsync(store, id, ct).ConfigureAwait(false);
+        if (refusal is not null)
+        {
+            return refusal;
+        }
+
+        await store.RemoveRoutingListAsync(id, ct).ConfigureAwait(false);
         await KeepAddressesAsync(id, new HashSet<string>(StringComparer.Ordinal), ct).ConfigureAwait(false);
         logger.LogInformation("removed routing list {Id}", id);
         return new IpcAck(true, $"removed routing list {id}");
@@ -2738,8 +2759,8 @@ internal partial class AgentStatusBroker(
         }
 
         var selectedConfig = await store.GetSettingAsync(StateKeys.SelectedTarget, ct).ConfigureAwait(false);
-        var limit = string.IsNullOrEmpty(selectedConfig) ? null : await ServerListsOnly.OfAsync(store, selectedConfig, ct).ConfigureAwait(false);
-        if (ServerListsOnly.Refusal(limit, listId) is { } refusal)
+        var refusal = await ServerListsOnly.AssignmentRefusalAsync(store, selectedConfig, listId, ct).ConfigureAwait(false);
+        if (refusal is not null)
         {
             return refusal;
         }
@@ -3563,8 +3584,21 @@ internal partial class AgentStatusBroker(
     {
         try
         {
-            var members = RunningMembers();
-            var path = await diagnostics.CollectAsync(members, ct).ConfigureAwait(false);
+            var scope = CurrentScope;
+            var tray = await BuildTrayStatusAsync(scope, ct).ConfigureAwait(false);
+            var active = new Dictionary<string, BundleSession>(StringComparer.Ordinal);
+            if (activeScope.IsOwnedBy(scope.UserRoot, scope.Sid))
+            {
+                foreach (var name in RunningMembers())
+                {
+                    var connected = IsConnectedMember(name);
+                    var held = inspector.HeldSessions(name);
+                    var transport = await RunningTransportState.ReadAsync(scope.Store, name, serviceManager, logger, ct).ConfigureAwait(false);
+                    active[name] = BundleSession.Capture(connected, transport, held.Mode);
+                }
+            }
+
+            var path = await diagnostics.CollectAsync(scope.Store, tray, active, ct).ConfigureAwait(false);
             return new IpcAck(true, path);
         }
         catch (Exception ex)
@@ -4316,11 +4350,12 @@ internal partial class AgentStatusBroker(
                 ?? new TransportProxySelection(name, null, Enabled: false, UserChosen: false);
             var staleRevision = member is null ? null : stale.GetValueOrDefault(member.Subscription);
             var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer.Routes);
+            var policy = ConfigPolicy.From(offer);
             var serverRouteRevision = ServerRoutePlan.Revision(offer.Routes);
             configs.Add(new ConfigEntry(name, ReadEndpoint(configText), geoSettings?.GeoSplit ?? false, status, rules, transport?.UseWebSocket ?? false, configDns?.Servers ?? string.Empty, exclusions, transport?.Mtu ?? 0, Ipv6Plan.Enabled(transport, configText), handshake, reading.RxBitsPerSecond, reading.TxBitsPerSecond, reading.HandshakesPerMinute, shown.LossPercent, shown.RttMs, member?.Subscription ?? string.Empty, member is { Present: false }, WgConfigEditor.GetMtu(configText), transport?.MtuMode ?? MtuMode.Auto, MtuPlan.ResolveForLearnedLink(transport, configText), transport?.UseRouter ?? true, transport?.AllowInbound ?? false, transport?.InboundNetwork ?? false, string.Join(", ", WgConfigEditor.GetAddresses(configText)), WsEndpoint.Of(configText, offer, transport)?.Display() ?? string.Empty, transport?.UseRouting ?? true, transport?.WebSocketHost ?? string.Empty, transport?.WebSocketPort ?? 0, WsEndpoint.SourceOf(configText, offer) == WsSource.Settings, staleRevision is not null, reading.Churning, shown.LossStreak, transport?.AllowSignal ?? true, offer.SignalAllowed, transport?.HoldTraffic ?? true, configDns?.VpnMode ?? VpnDnsMode.Default, configDns?.VpnServers ?? string.Empty, vpnDns.Shown, vpnDns.Network, vpnDns.Server, vpnDns.Default, vpnDns.DefaultNetwork, offer.PresetsOnly, offer.Ours, offeredSubscription?.Fault ?? string.Empty, offeredSubscription?.Detail ?? string.Empty, proxy.Reference, proxy.UserChosen, runningTransport, proxy.Enabled,
                 ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(configText), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(configText),
                 TransportProxyAutomatic: proxy.Automatic, IsXray: XrayClientProfile.IsConfig(configText), LockedSettings: profileSettings.Locked, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText), SubscriptionOfferedRevision: staleRevision, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
-                ServerRouteRevision: serverRouteRevision,
+                ServerRouteRevision: serverRouteRevision, Policy: policy,
                 ActiveVpnNode: bound ? activeVpnNode : null));
         }
 

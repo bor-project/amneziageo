@@ -12,12 +12,13 @@ public enum ProfileChoice
     Hold = 8,
     Signal = 16,
     Dns = 32,
+    Inbound = 64,
 }
 
 /// <summary>
 /// Применяет настройки hello к локальному выбору профиля.
 /// </summary>
-public sealed record ClientProfileSettings(ConfigTransport? Transport, ConfigDns? Dns, ProfileChoice Locked)
+public sealed partial record ClientProfileSettings(ConfigTransport? Transport, ConfigDns? Dns, ProfileChoice Locked)
 {
     public static ClientProfileSettings Resolve(
         string name,
@@ -27,6 +28,11 @@ public sealed record ClientProfileSettings(ConfigTransport? Transport, ConfigDns
         ServerOffer? offer,
         IProfileDefaults? defaults = null)
     {
+        if (offer?.Policy is { } policy)
+        {
+            return Apply(name, text, local, dns, offer, policy, defaults);
+        }
+
         if (!XrayClientProfile.IsConfig(text) || offer is not { Ours: true })
         {
             return new(local, dns, ProfileChoice.None);

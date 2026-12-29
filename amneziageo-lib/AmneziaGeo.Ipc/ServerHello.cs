@@ -129,6 +129,7 @@ public static class ServerHello
         else
         {
             client.MaxResponseContentBufferSize = 2 * OfferedRoutes.Limit;
+            client.DefaultRequestHeaders.Add(ProfilePolicy.Header, "v1");
             client.DefaultRequestHeaders.Add(OfferedRoutes.Header, point.RouteRevision);
         }
 

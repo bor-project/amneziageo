@@ -234,6 +234,7 @@ internal sealed partial class TunnelRunner(
         var node = await store.GetSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false) ?? string.Empty;
         var isXray = XrayClientProfile.IsConfig(config);
         var linked = !isXray && node.Length > 0;
+        var authorityText = config;
         if (linked)
         {
             await store.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false);
@@ -257,10 +258,10 @@ internal sealed partial class TunnelRunner(
         _duties = duties;
 
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
-        var offer = linked ? ServerOffer.None
-            : await ServerOfferStore.ReadAsync(store, name, config, CancellationToken.None).ConfigureAwait(false);
+        var authority = await ServerOfferStore.ReadAsync(store, name, authorityText, CancellationToken.None).ConfigureAwait(false);
+        var offer = linked ? ServerOffer.None : authority;
         var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
-        var effectiveProfile = ClientProfileSettings.Resolve(name, config, transport, dnsChoice, offer);
+        var effectiveProfile = ClientProfileSettings.Resolve(name, authorityText, transport, dnsChoice, authority);
         transport = effectiveProfile.Transport;
         var dnsLocked = effectiveProfile.Locked.HasFlag(ProfileChoice.Dns);
         var serverPlan = ServerRoutePlan.Resolve(offer, transport, isXray, duties.HoldsResolver, dnsLocked);

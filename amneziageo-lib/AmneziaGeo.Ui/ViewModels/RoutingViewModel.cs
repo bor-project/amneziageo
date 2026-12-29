@@ -104,6 +104,7 @@ internal partial class RoutingViewModel : ViewModelBase
 
     // The configuration standing up whose server allows none but its own routing lists, and those lists.
     private string _serverListsOf = string.Empty;
+    private bool? _requiredRouting;
     private IReadOnlyList<long> _serverLists = [];
 
     // What the switch of the open list shows for a moment while a press the server holds is taken back.
@@ -656,6 +657,9 @@ internal partial class RoutingViewModel : ViewModelBase
         }
 
         _serverListsOf = snapshot.ServerListsOf;
+        var selected = snapshot.Configs.FirstOrDefault(entry => entry.Name == snapshot.SelectedTarget);
+        _requiredRouting = selected?.Policy is not null && selected.LockedSettings.HasFlag(ProfileChoice.Routing)
+            ? selected.UseRouting : null;
         _serverLists = snapshot.ServerLists ?? [];
         _foundApps = snapshot.FoundApps;
         RoutingEditor?.ApplyFoundApps(_foundApps);
@@ -709,10 +713,10 @@ internal partial class RoutingViewModel : ViewModelBase
     /// </summary>
     public bool HomeRoutingOn
     {
-        get => SelectedRoutingListId is not null;
+        get => _requiredRouting != false && SelectedRoutingListId is not null;
         set
         {
-            if (value == HomeRoutingOn)
+            if (value == HomeRoutingOn || HomeRoutingLocked)
             {
                 return;
             }
@@ -731,13 +735,15 @@ internal partial class RoutingViewModel : ViewModelBase
     /// <summary>
     /// Стоит ли тумблер главного экрана на месте: сервер конфигурации разрешает только свои списки.
     /// </summary>
-    public bool HomeRoutingLocked => _serverListsOf.Length > 0;
+    public bool HomeRoutingLocked => _serverListsOf.Length > 0 || _requiredRouting == false
+        || _requiredRouting == true && SelectedRoutingListId is not null;
 
     /// <summary>
     /// Подсказка тумблера главного экрана.
     /// </summary>
-    public string HomeRoutingTip => HomeRoutingLocked
+    public string HomeRoutingTip => _serverListsOf.Length > 0
         ? Loc.Instance.Get("Main_ServerListsOnlyOf", _serverListsOf)
+        : HomeRoutingLocked ? Loc.Instance.Get("Transport_ManagedByServer")
         : Loc.Instance.Get("Main_HomeRoutingHint");
 
     /// <summary>
@@ -760,7 +766,7 @@ internal partial class RoutingViewModel : ViewModelBase
     /// <summary>
     /// Whether the open list is the one every config routes by.
     /// </summary>
-    public bool IsOpenListActive => EditRoutingList is { } open && SelectedRoutingListId == open.Id;
+    public bool IsOpenListActive => _requiredRouting != false && EditRoutingList is { } open && SelectedRoutingListId == open.Id;
 
     /// <summary>
     /// Whether every config routes by the open list. Setting it makes the open list the picked one, or leaves
@@ -845,6 +851,7 @@ internal partial class RoutingViewModel : ViewModelBase
         RoutingLists.Clear();
         _shownEntries = new();
         HasRoutingLists = false;
+        _requiredRouting = null;
         SelectedRoutingListId = null;
         RoutingEditor = null;
         RoutingSettings = null;
@@ -929,7 +936,7 @@ internal partial class RoutingViewModel : ViewModelBase
     [RelayCommand]
     private void SelectCard(RoutingListSummaryViewModel? item)
     {
-        if (item is null)
+        if (item is null || item.Locked)
         {
             return;
         }
@@ -1032,7 +1039,8 @@ internal partial class RoutingViewModel : ViewModelBase
         foreach (var row in RoutingLists)
         {
             row.IsSelected = SelectedRoutingListId is { } id && row.Id == id;
-            row.IsLive = row.IsSelected && live;
+            row.PolicyLocked = _requiredRouting == false || _requiredRouting == true && row.IsSelected;
+            row.IsLive = row.IsSelected && live && _requiredRouting != false;
             row.LockedBy = _serverListsOf.Length > 0 && (row.IsSelected || !_serverLists.Contains(row.Id)) ? _serverListsOf : string.Empty;
         }
 

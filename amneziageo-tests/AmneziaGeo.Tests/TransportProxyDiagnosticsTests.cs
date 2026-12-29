@@ -93,7 +93,8 @@ public sealed class TransportProxyDiagnosticsTests : IAsyncLifetime
         using var zip = ZipFile.OpenRead(path);
         using var reader = new StreamReader(zip.GetEntry("summary.txt")!.Open());
         var summary = await reader.ReadToEndAsync();
-        Assert.Contains("transport:  proxy " + reference.Source + "/" + reference.Id, summary, StringComparison.Ordinal);
+        Assert.Contains("transport:  proxy", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain(reference.Id, summary, StringComparison.Ordinal);
         Assert.Contains("transport:  none (plain UDP)", summary, StringComparison.Ordinal);
         Assert.DoesNotContain("websocket:", summary, StringComparison.Ordinal);
         Assert.DoesNotContain(User, summary, StringComparison.Ordinal);
@@ -140,7 +141,8 @@ public sealed class TransportProxyDiagnosticsTests : IAsyncLifetime
         using var reader = new StreamReader(zip.GetEntry("summary.txt")!.Open());
         var summary = await reader.ReadToEndAsync();
         Assert.Contains("transport:  catalog-unreadable", summary, StringComparison.Ordinal);
-        Assert.Contains("proxied", summary, StringComparison.Ordinal);
+        Assert.Contains("profile-001:", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("proxied", summary, StringComparison.Ordinal);
         Assert.DoesNotContain("plain UDP", summary, StringComparison.Ordinal);
         Assert.DoesNotContain(Secret, summary, StringComparison.Ordinal);
         await using var check = connection.CreateCommand();

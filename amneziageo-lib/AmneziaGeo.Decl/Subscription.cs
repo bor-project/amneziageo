@@ -68,6 +68,7 @@ public sealed record SubscriptionProfile(string Id, int Position)
     public string Variants { get; init; } = string.Empty;
     public string AnnouncedHash { get; init; } = string.Empty;
     public string InitialHash { get; init; } = string.Empty;
+    public string NativeSettings { get; init; } = string.Empty;
     public string AppliedHash { get; init; } = string.Empty;
     public PersonalProfileState? Personal { get; init; }
     public string Allowed { get; init; } = string.Empty;

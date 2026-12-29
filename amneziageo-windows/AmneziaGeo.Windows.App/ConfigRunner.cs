@@ -895,7 +895,7 @@ internal sealed partial class ConfigRunner(
     // Reads the hold of the traffic of the configuration into the hold and the ladder.
     private async Task GuardAsync(string config, CancellationToken ct)
     {
-        var transport = await store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+        var transport = await ClientProfileSettings.TransportAsync(store, config, ct).ConfigureAwait(false);
         _hold.Set(transport?.HoldTraffic ?? true);
         _recovery.Held = _hold.Active;
     }
@@ -1873,7 +1873,7 @@ internal sealed partial class ConfigRunner(
         var scoped = store;
         var text = await scoped.GetConfigTextAsync(config, ct).ConfigureAwait(false) ?? string.Empty;
         var offer = await ServerOfferStore.ReadAsync(scoped, config, text, ct).ConfigureAwait(false);
-        var transport = await scoped.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+        var transport = await ClientProfileSettings.TransportAsync(scoped, config, ct).ConfigureAwait(false);
         return TunnelSignal.Of(offer, text, Ipv6Plan.Enabled(transport, text), transport?.AllowSignal ?? true);
     }
 

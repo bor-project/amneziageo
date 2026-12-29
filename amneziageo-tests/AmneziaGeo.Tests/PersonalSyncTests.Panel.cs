@@ -29,6 +29,7 @@ public sealed partial class SubscriptionRefreshTests
         public int Requests { get; set; }
         public bool Compact { get; set; }
         public OfferedRoutes? Routes { get; set; }
+        public ProfilePolicy? Policy { get; set; }
         public int RouteRequests { get; set; }
         public bool CorruptRoutes { get; set; }
 
@@ -45,8 +46,10 @@ public sealed partial class SubscriptionRefreshTests
             var name = Pending ? string.Empty : Name;
             var revision = Pending ? null : HashText(File);
             var url = Pending ? null : Path(root) + "?format=mixed";
+            var policy = Policy is null ? default(JsonElement?) : JsonSerializer.SerializeToElement(Policy, JsonSerializerOptions.Web);
             return new PersonalItem(Id, Server, Protocol, Generation, order, Priority, state, name, revision, url)
             {
+                ClientSettings = policy,
                 LegacyMember = LegacyMember,
                 Routes = Routes is null ? null : RouteSamples.Stamp(Routes, Compact),
             };

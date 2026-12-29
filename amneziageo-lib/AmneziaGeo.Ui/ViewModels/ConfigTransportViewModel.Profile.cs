@@ -27,7 +27,10 @@ internal partial class ConfigTransportViewModel
     [NotifyPropertyChangedFor(nameof(MtuTip))]
     [NotifyPropertyChangedFor(nameof(DnsTip))]
     [NotifyPropertyChangedFor(nameof(Ipv6Tip))]
+    [NotifyPropertyChangedFor(nameof(InboundEditable))]
     private ProfileChoice _lockedSettings;
+
+    public bool InboundEditable => !LockedSettings.HasFlag(ProfileChoice.Inbound);
 
     public bool ShowInbound => !IsXray && InboundAvailable;
     public bool ShowRouter => !IsXray && RouterAvailable;
@@ -71,10 +74,6 @@ internal partial class ConfigTransportViewModel
     public void SetXray(bool isXray)
     {
         IsXray = isXray;
-        if (!isXray)
-        {
-            LockedSettings = ProfileChoice.None;
-        }
     }
 
     /// <summary>
@@ -83,11 +82,7 @@ internal partial class ConfigTransportViewModel
     public void ApplyProfile(ConfigEntry entry)
     {
         SetXray(entry.IsXray);
-        if (!IsXray)
-        {
-            return;
-        }
-
+        ShowPolicy(entry);
         LockedSettings = entry.LockedSettings;
         var serverFakeDns = entry.ServerFakeDns && DnsEditable;
         TunEditor?.SetServerMode(serverFakeDns, UseRouting);
@@ -113,6 +108,13 @@ internal partial class ConfigTransportViewModel
             {
                 _baseUseRouting = entry.UseRouting;
                 UseRouting = _baseUseRouting;
+            }
+
+            if (!IsXray && (!InboundEditable || AllowInbound == _baseAllowInbound))
+            {
+                _baseAllowInbound = entry.AllowInbound;
+                _inboundNetwork = entry.InboundNetwork;
+                AllowInbound = _baseAllowInbound;
             }
 
             if (!SignalEditable || AllowSignal == _baseAllowSignal)

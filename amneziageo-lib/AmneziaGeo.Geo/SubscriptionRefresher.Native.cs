@@ -66,7 +66,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var device = bound ? await XrayOrigin.HwidAsync(store, ct).ConfigureAwait(false) : string.Empty;
-        var identity = $"{address.AbsoluteUri}\n{format}\n{subscription.Pin}\n{device}";
+        var identity = $"{address.AbsoluteUri}\n{format}\n{subscription.Pin}\n{device}\nsettings-v1";
         var bytes = Encoding.UTF8.GetBytes(identity);
         var scope = SubscriptionCodec.Digest(bytes);
         var source = new Source(subscription, address, format, device, scope, members);
@@ -89,6 +89,11 @@ public sealed partial class SubscriptionRefresher
         string known = "")
     {
         request.Headers.TryAddWithoutValidation("Accept", "text/plain, application/json, */*");
+        if (source.Native && request.RequestUri is { Scheme: "https" } uri && SubscriptionCodec.Format(uri) == "mixed")
+        {
+            request.Headers.Add(ProfilePolicy.Header, "v1");
+        }
+
         if (source.Device.Length > 0)
         {
             request.Headers.Add("X-Hwid", source.Device);
@@ -165,7 +170,8 @@ public sealed partial class SubscriptionRefresher
         CancellationToken ct)
     {
         var subscription = source.Subscription;
-        var known = conditional && source.Native && source.Scope == subscription.CacheScope && !subscription.Stale
+        var independentLinks = !source.Authenticated && source.Format is "xray" or "xray-plain";
+        var known = conditional && source.Native && !independentLinks && source.Scope == subscription.CacheScope && !subscription.Stale
             && SubscriptionCodec.IsRevision(subscription.Revision, 32)
             && source.Members.All(member => !member.Present || source.ConfigsBefore[member.ConfigName].Text is not null)
             && source.Members.All(member => !member.Present || member.Profile is not null)
@@ -249,7 +255,8 @@ public sealed partial class SubscriptionRefresher
 
                 var current = previous is null ? null : await library.TextAsync(previous.ConfigName, ct).ConfigureAwait(false);
                 selected = SelectVariant(text, current, held.Allowed);
-                profile = profile with { Variants = text };
+                var settings = NativeSettings(source, item, held);
+                profile = profile with { Variants = text, NativeSettings = settings };
             }
             else if (!text.StartsWith("vpn://", StringComparison.Ordinal))
             {

@@ -213,8 +213,7 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
         await using (lease.ConfigureAwait(false))
         {
             var members = await ReadMembersAsync(lease.Connection, null, null, ct, config).ConfigureAwait(false);
-            return members.FirstOrDefault(row => row.Profile?.Personal is not null
-                && (row.Present || row.Profile.Personal.InstallingHash.Length > 0));
+            return members.FirstOrDefault(PersonalRouteSource.HasProfile);
         }
     }
 

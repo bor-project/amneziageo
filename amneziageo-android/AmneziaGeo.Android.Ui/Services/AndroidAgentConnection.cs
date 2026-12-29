@@ -1218,8 +1218,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var appMode = session.Mode == "off" ? null : session.Mode;
         var packages = appMode is null ? null : session.Packages;
         var engineLog = EngineLogLevel(_logLevel);
-        var ipv6 = Ipv6Plan.Enabled(localTransport, configText);
-        var allowSignal = localTransport?.AllowSignal != false;
+        var ipv6 = Ipv6Plan.Enabled(applied.Transport, configText);
+        var allowSignal = applied.Transport?.AllowSignal != false;
         var signal = TunnelSignal.Of(offer, configText, ipv6, allowSignal);
         var bases = _geoSources.Select(source => source.Url).Append(LinkCause.UpdateBase).ToArray();
         var started = _connectionPreparation.Start(ct, () => StartService(GeoVpnService.ActionConnect, configText,
@@ -1456,7 +1456,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var language = UiPreferences.Load().Language;
         var target = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
         var takes = target is not { Length: > 0 } name
-            || ConfigRouting.Allowed(_transports.GetValueOrDefault(name));
+            || EffectiveTransport(name)?.UseRouting != false;
         var list = takes ? await ListNameAsync(_routingChoices.For(target)).ConfigureAwait(false) ?? string.Empty : string.Empty;
         var lists = takes && (list.Length > 0 || await AnyListAsync().ConfigureAwait(false));
         return new NoticeWords(
@@ -1584,7 +1584,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return;
         }
 
-        if (LookAtTunnel())
+        if (LookAtTunnel() || _boundStatus == ConnectionStatus.Connecting)
         {
             return;
         }
@@ -1759,8 +1759,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         var active = _active;
-        var step = _watch.Look(active, running, active && StillWanted(), MainActivity.Shown,
-            System.Environment.TickCount64);
+        var wanted = active && !running && StillWanted();
+        var step = _watch.Look(active, running, wanted, MainActivity.Shown, System.Environment.TickCount64);
         if (step is not { } taken)
         {
             return false;
@@ -2459,6 +2459,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var xraySettings = isXray ? XrayTunSettings.Resolve(transport) : null;
         var offered = member is null ? null : offer?.Subscription();
         var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer?.Routes);
+        var policy = ConfigPolicy.From(offer);
         var serverRouteRevision = ServerRoutePlan.Revision(offer?.Routes);
         return new ConfigEntry(name, ProfileImport.Address(config), false, StatusFor(name), [],
             WebSocket: transport?.UseWebSocket ?? false,
@@ -2508,7 +2509,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             TransportProxyEnabled: proxySelection?.Enabled ?? true,
             TransportProxyAutomatic: proxySelection?.Automatic ?? false,
             IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
-            ServerRouteRevision: serverRouteRevision,
+            ServerRouteRevision: serverRouteRevision, Policy: policy,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }
@@ -3374,6 +3375,14 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         await EnsureInitAsync().ConfigureAwait(false);
+        var profiles = new Dictionary<string, string>(_configs, StringComparer.Ordinal);
+        var refusal = await ServerListsOnly.RemovalRefusalAsync(
+            _store, id, CancellationToken.None, profiles).ConfigureAwait(false);
+        if (refusal is not null)
+        {
+            return refusal;
+        }
+
         await _store.RemoveRoutingListAsync(id).ConfigureAwait(false);
         MarkRoutingChanged(id);
         _routingChoices.RemoveList(id);
@@ -3879,14 +3888,22 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return new IpcAck(false, Loc.Instance.Get("Transport_InvalidHost"));
         }
 
+        var baseTransport = previous ?? new ConfigTransport(args[0], false);
+        var webSocketEnabled = IsOn(args[1]);
+        var requested = baseTransport.WithTransportSettings(
+            webSocketEnabled, mtu, useIpv6, ipv6Mode.Value, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
+        var profileText = _configs.GetValueOrDefault(args[0]);
+        var updated = await ProfileTransportEdits.MergeAsync(
+            _store, previous, requested, args.Count, profileText, CancellationToken.None).ConfigureAwait(false);
+        if (updated is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
+
         var proxies = TransportProxyCatalog.For(_store);
         await proxies.EnsureSelectionAsync(args[0]).ConfigureAwait(false);
         var proxyChanges = await TransportProxyChanges.CaptureAsync(_store,
             _active && _boundTarget == args[0] ? [args[0]] : []).ConfigureAwait(false);
-        var baseTransport = previous ?? new ConfigTransport(args[0], false);
-        var webSocketEnabled = IsOn(args[1]);
-        var updated = baseTransport.WithTransportSettings(
-            webSocketEnabled, mtu, useIpv6, ipv6Mode.Value, mode, useRouter, allowInbound, inboundNetwork, useRouting, host, port);
         await _store.SetConfigTransportAsync(updated).ConfigureAwait(false);
         await proxies.LegacySettingsAsync(args[0], previous, updated, args.Count > 11 && args[11] == "legacy").ConfigureAwait(false);
         if (_active && string.Equals(_boundTarget, args[0], StringComparison.Ordinal)
@@ -3971,7 +3988,15 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         await EnsureInitAsync().ConfigureAwait(false);
         var previous = await _store.GetConfigTransportAsync(args[0]).ConfigureAwait(false) ?? new ConfigTransport(args[0], false, 0) { Ipv6Mode = Ipv6Mode.Auto };
         var hold = IsOn(args[1]);
-        await _store.SetConfigTransportAsync(previous with { HoldTraffic = hold }).ConfigureAwait(false);
+        var profileText = _configs.GetValueOrDefault(args[0]);
+        var change = await ProfileTransportEdits.HoldAsync(
+            _store, previous, hold, profileText, CancellationToken.None).ConfigureAwait(false);
+        if (change is null)
+        {
+            return ProfileTransportEdits.Refused();
+        }
+
+        await _store.SetConfigTransportAsync(change, CancellationToken.None).ConfigureAwait(false);
         if (_active && string.Equals(_boundTarget, args[0], StringComparison.Ordinal) && hold != previous.HoldTraffic)
         {
             RequireRestart();
@@ -4166,13 +4191,19 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private async Task OfferSettingsChangedAsync(string config)
     {
         var previous = _offered.GetValueOrDefault(config) ?? ServerOffer.None;
+        var before = EffectiveTransport(config);
         await RefreshOffersAsync().ConfigureAwait(false);
-        if (_active && string.Equals(_boundTarget, config, StringComparison.Ordinal)
-            && _transports.GetValueOrDefault(config)?.AllowInbound == true
-            && !previous.SettlesInbound(_offered.GetValueOrDefault(config) ?? ServerOffer.None))
+        if (_active && string.Equals(_boundTarget, config, StringComparison.Ordinal))
         {
-            RequireRestart();
+            var current = _offered.GetValueOrDefault(config) ?? ServerOffer.None;
+            var after = EffectiveTransport(config) ?? ProfileDefaults.BuiltIn.Transport(config);
+            if (ConfigTransportChanges.RequiresRestart(before, after)
+                || after.AllowInbound && !previous.SettlesInbound(current))
+            {
+                RequireRestart();
+            }
         }
+
         await RefreshRunningTransportAsync().ConfigureAwait(false);
         await RefreshSubscriptionMembersAsync().ConfigureAwait(false);
         var pickedList = await ConfigRouting.SelectedListAsync(_store, config).ConfigureAwait(false);
@@ -4204,9 +4235,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return;
         }
 
-        var transport = _transports.GetValueOrDefault(config);
+        var local = _transports.GetValueOrDefault(config);
         var offer = await _offers.OfferAsync(config, request.Config, CancellationToken.None).ConfigureAwait(false);
-        var signal = TunnelSignal.Of(offer, request.Config, request.Ipv6, transport?.AllowSignal != false);
+        var applied = ClientProfileSettings.Resolve(config, request.Config, local, null, offer);
+        var allowSignal = applied.Transport?.AllowSignal != false;
+        var signal = TunnelSignal.Of(offer, request.Config, request.Ipv6, allowSignal);
         if (signal is null || signal.Port == request.SignalPort && signal.AllowDisconnect == request.AllowSignalDisconnect
             && signal.Sources.SequenceEqual(request.SignalFrom ?? [], StringComparer.Ordinal))
         {
@@ -4514,8 +4547,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Fail();
         }
 
-        var limit = _selectedTarget is null ? null : await ServerListsOnly.OfAsync(_store, _selectedTarget, _configs.GetValueOrDefault(_selectedTarget), CancellationToken.None).ConfigureAwait(false);
-        if (ServerListsOnly.Refusal(limit, picked) is { } refusal)
+        var target = _selectedTarget;
+        var text = target is null ? null : _configs.GetValueOrDefault(target);
+        var refusal = await ServerListsOnly.AssignmentRefusalAsync(
+            _store, target, text, picked, CancellationToken.None).ConfigureAwait(false);
+        if (refusal is not null)
         {
             return refusal;
         }
@@ -4576,8 +4612,32 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         return (split.Mode, split.Packages, split.Bypass, true);
     }
 
-    // Возвращает список маршрутизации текущего соединения.
-    private long? RoutedList => _routingChoices.ForConnection(_selectedTarget, _boundTarget, _active, _transports);
+    // Применяет настройки сервера к параметрам подключения.
+    private ConfigTransport? EffectiveTransport(string name)
+    {
+        var local = _transports.GetValueOrDefault(name);
+        var text = _configs.GetValueOrDefault(name);
+        var offer = _offered.GetValueOrDefault(name);
+        return ClientProfileSettings.Resolve(name, text, local, null, offer).Transport;
+    }
+
+    private long? RoutedList
+    {
+        get
+        {
+            var target = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
+            if (target is { Length: > 0 })
+            {
+                var transport = EffectiveTransport(target);
+                if (!ConfigRouting.Allowed(transport))
+                {
+                    return null;
+                }
+            }
+
+            return _routingChoices.For(target);
+        }
+    }
 
     // Поколение и правила выбранного списка, без развёрнутых корзин.
     private async Task<RoutingListStamp?> ReadListStampAsync() =>
@@ -4732,8 +4792,9 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     // Ranges the tunnel may reach this device from; empty unless the target answers what arrives from it.
     private IReadOnlyList<string> InboundRanges()
     {
-        if (_selectedTarget is not { Length: > 0 } name
-            || _transports.GetValueOrDefault(name) is not { AllowInbound: true } transport
+        var name = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
+        if (name is not { Length: > 0 }
+            || EffectiveTransport(name) is not { AllowInbound: true } transport
             || !_configs.TryGetValue(name, out var text))
         {
             return [];
@@ -5303,7 +5364,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     // service that owns it, so the leg under the tunnel is skipped rather than measured through the tunnel.
     private async Task<IpcAck> CheckChannelAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
-        var config = _selectedTarget;
+        var config = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
         if (string.IsNullOrEmpty(config))
         {
             return new IpcAck(false, IpcMessage.Key("Agent_NoConfigSelected"));
@@ -5312,7 +5373,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         // Configs live in this agent's own JSON; the store the desktop agents read them from is empty here.
         var text = _configs.GetValueOrDefault(config, string.Empty);
         var running = VpnBridge.IsRunning(Application.Context);
-        var transport = await _store.GetConfigTransportAsync(config, ct).ConfigureAwait(false);
+        var transport = EffectiveTransport(config);
+        var configuredMtu = XrayClientProfile.IsConfig(text)
+            ? XrayTunSettings.Resolve(transport).Mtu
+            : text.Length == 0 ? 0 : MtuPlan.ResolveForLink(transport, text);
         var cachedOffer = _offered.GetValueOrDefault(config);
         var carrier = await ServerProbe.EndpointAsync(_store, config, text, transport, ct, cachedOffer).ConfigureAwait(false);
         var speed = await _offers.SpeedAsync(config, text, ct).ConfigureAwait(false);
@@ -5328,7 +5392,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             running && _handshakeUnix > 0 ? (int)Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeSeconds() - _handshakeUnix) : -1,
             running ? _link.HandshakesPerMinute : -1,
             SourceHost: args.Count > 0 && args[0].Length > 0 ? args[0] : BusiestHost(),
-            ConfiguredMtu: text.Length == 0 ? 0 : MtuPlan.ResolveForLink(transport, text),
+            ConfiguredMtu: configuredMtu,
             CarrierPort: carrier.Port,
             TunnelSpeedUrl: ServerOffers.Download(speed, true),
             DirectSpeedUrl: ServerOffers.Download(speed, false),
@@ -5399,18 +5463,19 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private async Task<IpcAck> ProbeServersAsync(CancellationToken ct)
     {
         var running = VpnBridge.IsRunning(Application.Context);
+        var target = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
         var servers = new List<SweepServer>();
         foreach (var name in OrderedNames())
         {
             var text = _configs.GetValueOrDefault(name, string.Empty);
-            var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+            var transport = EffectiveTransport(name);
             var cachedOffer = _offered.GetValueOrDefault(name);
             var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct, cachedOffer).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
                 carrier.Port,
-                running && string.Equals(name, _selectedTarget, StringComparison.Ordinal)));
+                running && string.Equals(name, target, StringComparison.Ordinal)));
         }
 
         // Телефон несёт весь tun: поднятый туннель забирает дефолт у любого замера отсюда.
@@ -5434,18 +5499,19 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private async Task<IpcAck> CheckServersAsync(CancellationToken ct)
     {
         var running = VpnBridge.IsRunning(Application.Context);
+        var target = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
         var servers = new List<SweepServer>();
         foreach (var name in OrderedNames())
         {
             var text = _configs.GetValueOrDefault(name, string.Empty);
-            var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+            var transport = EffectiveTransport(name);
             var cachedOffer = _offered.GetValueOrDefault(name);
             var carrier = await ServerProbe.EndpointAsync(_store, name, text, transport, ct, cachedOffer).ConfigureAwait(false);
             servers.Add(new SweepServer(
                 name,
                 await ResolveAsync(carrier.Host, ct).ConfigureAwait(false),
                 carrier.Port,
-                running && string.Equals(name, _selectedTarget, StringComparison.Ordinal)));
+                running && string.Equals(name, target, StringComparison.Ordinal)));
         }
 
         // The phone carries the whole tun, so a tunnel that runs is the default route for every probe here.
@@ -5629,14 +5695,30 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             var bundle = new DiagnosticsBundle(_store, _log.Store);
             var held = VpnBridge.ReadSessions(SessionWindowSeconds);
             var texts = new Dictionary<string, string>(_configs, StringComparer.Ordinal);
-            var path = await bundle.WriteAsync(
-                DiagnosticsDirectory(),
-                DiagnosticsHeader(held),
-                AndroidAgentLog.Render,
-                new BundleSources(
-                    Cache: _ => Task.FromResult(held.Sessions.Count == 0 ? "the tunnel holds nothing right now" : held.Render()),
-                    Recent: _ => Task.FromResult(RecentLog.Merge(_log.Recent.Snapshot(), RecentLog.Parse(VpnBridge.ReadRecent()))),
-                    Library: new BundleLibrary([.. _order.Where(texts.ContainsKey)], name => texts.GetValueOrDefault(name), _selectedRoutingList))).ConfigureAwait(false);
+            var names = OrderedNames();
+            var library = new BundleLibrary(names, name => texts.GetValueOrDefault(name), _selectedRoutingList);
+            var sessions = new Dictionary<string, BundleSession>(StringComparer.Ordinal);
+            if (_active && _boundTarget is { Length: > 0 } bound)
+            {
+                var connected = _boundStatus == ConnectionStatus.Connected;
+                var transport = VpnBridge.ReadRunningTransport(bound);
+                sessions[bound] = BundleSession.Capture(connected, transport, held.Mode);
+            }
+
+            var notifications = _tunnelNotice == TunnelNoticeModes.Brief ? BundleNotifications.Brief : BundleNotifications.Full;
+            var connections = new BundleConnections(
+                _selectedTarget, sessions, MultiServer: false, SurviveReboot: null,
+                Reconnect: true, RetrySeconds: ConnectRetry.CeilingSeconds, OtherVpn: null,
+                Notifications: notifications, ResolveMtu: MtuPlan.ResolveForLearnedLink, ReadDns: WgConfigEditor.GetDns,
+                RouterAvailable: true, InboundAvailable: false);
+            var sources = new BundleSources(
+                Cache: _ => Task.FromResult(held.Sessions.Count == 0 ? "the tunnel holds nothing right now" : held.Render()),
+                Recent: _ => Task.FromResult(RecentLog.Merge(_log.Recent.Snapshot(), RecentLog.Parse(VpnBridge.ReadRecent()))),
+                Library: library,
+                Connections: connections);
+            var directory = DiagnosticsDirectory();
+            var header = DiagnosticsHeader(held);
+            var path = await bundle.WriteAsync(directory, header, AndroidAgentLog.Render, sources).ConfigureAwait(false);
             _log.Info("agent", $"diagnostics archive written to {path}; keys and credentials in it are masked");
             return new IpcAck(true, path);
         }
@@ -5661,7 +5743,6 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("AmneziaGeo diagnostics");
-        sb.AppendLine($"generated:       {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine($"app version:     {AppVersion}");
         sb.AppendLine($"android:         {Build.VERSION.Release} (api {(int)Build.VERSION.SdkInt})");
         sb.AppendLine($"device:          {Build.Manufacturer} {Build.Model}");
@@ -5913,12 +5994,30 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             await SetConnectionAsync("disconnect").ConfigureAwait(false);
         }
 
-        Journal(SwitchLog.Config(_selectedTarget, name));
+        RememberSelection(name);
+        WarmSelectedOffer();
+        return Ok();
+    }
+
+    internal async Task<IpcAck> ConnectNamedAsync(string name)
+    {
+        await PreloadAsync().ConfigureAwait(false);
+        if (string.IsNullOrEmpty(name) || !_configs.ContainsKey(name))
+        {
+            return Fail();
+        }
+
+        RememberSelection(name);
+        return await SetConnectionAsync("connect", name).ConfigureAwait(false);
+    }
+
+    private void RememberSelection(string? name)
+    {
+        var line = SwitchLog.Config(_selectedTarget, name);
+        Journal(line);
         SelectTarget(name);
         Save();
         PushSnapshot();
-        WarmSelectedOffer();
-        return Ok();
     }
 
     private void WarmSelectedOffer()
@@ -6601,7 +6700,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     // Возвращает режим обработки соединений конфигурации.
     private bool RouterEnabled(string? target = null) =>
-        (target ?? _selectedTarget) is not { Length: > 0 } name || _transports.GetValueOrDefault(name)?.UseRouter != false;
+        (target ?? _selectedTarget) is not { Length: > 0 } name || EffectiveTransport(name)?.UseRouter != false;
 
     // The packages a routing list names, without the marker they are stored under.
     private static string[] AppPackages(IReadOnlyList<string>? apps)
@@ -6910,7 +7009,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private async Task<IpcAck> GetRuntimeConfigAsync()
     {
         await EnsureInitAsync().ConfigureAwait(false);
-        var configName = _selectedTarget;
+        var configName = ConfigRoutingMemory.ConnectionTarget(_selectedTarget, _boundTarget, _active);
         var report = new System.Text.StringBuilder();
         report.Append("config       : ").Append(configName ?? "(none)").Append('\n');
         report.Append("status       : ").Append(_boundStatus).Append('\n');
@@ -6922,7 +7021,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             report.Append("endpoint     : ").Append(address).Append('\n');
             if (XrayClientProfile.IsConfig(configText))
             {
-                var transport = _transports.GetValueOrDefault(configName);
+                var transport = EffectiveTransport(configName);
                 var settings = XrayTunSettings.Resolve(transport);
                 var ipv6 = settings.Ipv6 ? "on" : "off";
                 report.Append("carrier      : Xray TUN\n");
@@ -6931,7 +7030,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             }
         }
 
-        var (appMode, appPkgs, bypassPkgs) = await ResolveAppSplitFromRoutingAsync(RouterEnabled());
+        var useRouter = RouterEnabled(configName);
+        var (appMode, appPkgs, bypassPkgs) = await ResolveAppSplitFromRoutingAsync(useRouter).ConfigureAwait(false);
         report.Append("app rules    : ").Append(AppRulesLine(appMode, appPkgs.Length, AttributedNow())).Append('\n');
         report.Append("apps off tun : ").Append(bypassPkgs.Length == 0 ? "none" : string.Join(", ", bypassPkgs)).Append('\n');
         AppendRoutingReport(report);

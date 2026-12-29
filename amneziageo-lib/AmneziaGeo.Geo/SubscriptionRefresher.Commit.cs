@@ -113,7 +113,8 @@ public sealed partial class SubscriptionRefresher
                         await ConfigurationUpdates.ClearAsync(store, member.ConfigName, ct).ConfigureAwait(false);
                     }
                 }
-                return new(0, 0, 0, []);
+                var changed = ChangedSettings(before, after);
+                return new(0, changed.Count, 0, changed);
             }
 
             return await WriteNativeAsync(held, next, snapshot, plan, ct).ConfigureAwait(false);
@@ -209,7 +210,8 @@ public sealed partial class SubscriptionRefresher
             var fingerprint = ConfigurationRevision.Of(text);
             profile = profile with { InitialHash = string.Empty, AppliedHash = fingerprint };
             var changed = !SubscriptionMerge.SameText(current, text);
-            if (onlyConfig is not null && onlyConfig != name && (changed || prior is null || !prior.Present))
+            if (onlyConfig is not null && onlyConfig != name
+                && (changed || prior is null || !prior.Present || prior.Profile?.NativeSettings != profile.NativeSettings))
             {
                 complete = false;
                 if (prior is not null)
@@ -402,7 +404,9 @@ public sealed partial class SubscriptionRefresher
             await ConfigurationUpdates.ClearAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
         }
 
-        return new SubscriptionResult(added, rewritten.Count, plan.Missing.Count, rewritten);
+        var settings = ChangedSettings(snapshot.Baseline, plan.Members);
+        var changed = rewritten.Union(settings, StringComparer.Ordinal).ToArray();
+        return new SubscriptionResult(added, changed.Length, plan.Missing.Count, changed);
     }
 
     private Task WriteTextAsync(string name, string? before, string? after)

@@ -109,6 +109,7 @@ public static class ConfigRouting
     {
         ArgumentNullException.ThrowIfNull(store);
 
-        return Allowed(await store.GetConfigTransportAsync(name, ct).ConfigureAwait(false));
+        var transport = await ClientProfileSettings.TransportAsync(store, name, ct).ConfigureAwait(false);
+        return Allowed(transport);
     }
 }

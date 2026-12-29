@@ -21,8 +21,6 @@ internal partial class ConfigItemViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CardActionText))]
     [NotifyPropertyChangedFor(nameof(ProbeText))]
     [NotifyPropertyChangedFor(nameof(ProbeBrush))]
-    [NotifyPropertyChangedFor(nameof(CardPowerBrush))]
-    [NotifyPropertyChangedFor(nameof(CardStatusBrush))]
     [NotifyPropertyChangedFor(nameof(ProfileTags))]
     private bool _isXray;
 
@@ -395,7 +393,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// <summary>
     /// Цвет кнопки работающего туннеля.
     /// </summary>
-    public IBrush CardPowerBrush => CardPowerOn ? Profile.ConnectedBrush : Brushes.White;
+    public IBrush CardPowerBrush => CardPowerOn ? StatusLabels.ConnectedBrush : Brushes.White;
 
     /// <summary>
     /// Обводка круга: цвет переключения на переходе и у замолчавшего сервера, серая у выключенного.
@@ -422,7 +420,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// </summary>
     public virtual IBrush CardStatusBrush => Status switch
     {
-        ConnectionStatus.Connected => PowerSilent ? PowerAmber : Profile.ConnectedBrush,
+        ConnectionStatus.Connected => PowerSilent ? PowerAmber : StatusLabels.ConnectedBrush,
         ConnectionStatus.Connecting or ConnectionStatus.Disconnecting => PowerAmber,
         ConnectionStatus.Failed => _dead,
         _ => _idle,

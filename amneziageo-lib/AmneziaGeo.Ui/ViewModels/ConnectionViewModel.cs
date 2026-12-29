@@ -75,19 +75,12 @@ internal partial class ConnectionViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanToggleConnection))]
     [NotifyCanExecuteChangedFor(nameof(ToggleConnectionCommand))]
     [NotifyCanExecuteChangedFor(nameof(ConnectConfigCommand))]
-    [NotifyPropertyChangedFor(nameof(UseXrayRoutingAccent))]
     private bool _isTunnelActive;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(AgentStatusText))]
     [NotifyCanExecuteChangedFor(nameof(ConnectConfigCommand))]
     private string? _boundTarget;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ConnectCircleBrush))]
-    [NotifyPropertyChangedFor(nameof(ConnectStatusBrush))]
-    [NotifyPropertyChangedFor(nameof(UseXrayRoutingAccent))]
-    private bool _connectedViaXray;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowActiveVpnText))]
@@ -110,7 +103,6 @@ internal partial class ConnectionViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanToggleConnection))]
     [NotifyCanExecuteChangedFor(nameof(ToggleConnectionCommand))]
     [NotifyCanExecuteChangedFor(nameof(ConnectConfigCommand))]
-    [NotifyPropertyChangedFor(nameof(UseXrayRoutingAccent))]
     private string _boundStatus = ConnectionStatus.Disconnected;
 
     [ObservableProperty]
@@ -119,10 +111,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     private ConfigItemViewModel? _ActiveConfig;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(UseXrayRoutingAccent))]
     private ConfigChoice? _ActiveConfigChoice = ConfigChoice.None;
-
-    public bool UseXrayRoutingAccent => ConnState == 2 ? ConnectedViaXray : ActiveConfigChoice?.IsXray == true;
 
     // False until the first snapshot lands, so the card shows a loader instead of the indeterminate button.
     [ObservableProperty]
@@ -706,9 +695,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     // the user with no in-window retry. It clears on its own once the disconnect completes (#14).
     public bool CanDismissNotice => !DisconnectFailed;
 
-    private ProfilePresentation ConnectedProfile => ProfilePresentation.Select(ConnectedViaXray);
-
-    public IBrush ConnectCircleBrush => ConnState == 2 && !ServerSilent ? ConnectedProfile.ConnectedBrush : Brushes.White;
+    public IBrush ConnectCircleBrush => ConnState == 2 && !ServerSilent ? StatusLabels.ConnectedBrush : Brushes.White;
 
     public IBrush ConnectCircleBorderBrush => ServerSilent ? _orange : ConnState switch
     {
@@ -726,7 +713,7 @@ internal partial class ConnectionViewModel : ViewModelBase
 
     public IBrush ConnectStatusBrush => ServerSilent || ShowNamesUnrouted || ShowProtectionWarning ? _orange : ConnState switch
     {
-        2 => ConnectedProfile.ConnectedStatusBrush,
+        2 => StatusLabels.ConnectedBrush,
         1 => _orange,
         _ => _textGray,
     };
@@ -813,9 +800,6 @@ internal partial class ConnectionViewModel : ViewModelBase
         // First snapshot: the card leaves the loading state for the real connection UI.
         IsReady = true;
         BoundTarget = snapshot.BoundTarget;
-        var carrier = snapshot.MultiServer && snapshot.Fleet?.Carrier is { Length: > 0 } fleetCarrier
-            ? fleetCarrier : snapshot.BoundTarget;
-        ConnectedViaXray = snapshot.Configs.Any(entry => entry.Name == carrier && entry.IsXray);
         BoundStatus = snapshot.BoundStatus;
         ActiveVpnText = ReadActiveVpn(snapshot);
         RetryAttempt = _host.ShowHomeFleet ? 0 : snapshot.RetryAttempt;

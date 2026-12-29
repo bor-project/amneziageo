@@ -22,7 +22,7 @@
       <StackPanel Spacing="6">
         <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
           <TextBlock Classes="muted" Text="{l:Tr Proxies_Protocol}" TextWrapping="Wrap" />
-          <TextBlock Grid.Column="1" Text="{Binding Protocol}" Foreground="#15965D" FontWeight="SemiBold" TextWrapping="Wrap" />
+          <TextBlock Grid.Column="1" Text="{Binding Protocol}" FontWeight="SemiBold" TextWrapping="Wrap" />
         </Grid>
         <Grid ColumnDefinitions="2*,3*" ColumnSpacing="12">
           <TextBlock Classes="muted" Text="{l:Tr Proxies_Host}" TextWrapping="Wrap" />

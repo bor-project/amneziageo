@@ -32,6 +32,22 @@ public sealed class UiPreferencesPersistenceTests
     }
 
     [Fact]
+    public void ExistingPreferencesKeepBothHomeSectionsVisibleAfterUpgrade()
+    {
+        var directory = NewDirectory();
+        var path = Path.Combine(directory, "state.db");
+        var store = new LocalKeyValueStore(path);
+        var previous = new Dictionary<string, string>(StringComparer.Ordinal) { ["routing-warnings"] = "0" };
+        store.Save("ui", previous);
+
+        var loaded = UiPreferences.Load(directory);
+
+        Assert.False(loaded.RoutingWarnings);
+        Assert.True(loaded.ShowHomeRouting);
+        Assert.True(loaded.ShowHomeProxy);
+    }
+
+    [Fact]
     public void ImportsLegacyPreferencesOnlyFromTheSelectedDirectory()
     {
         var directory = NewDirectory();

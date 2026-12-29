@@ -402,9 +402,6 @@
     <Style Selector="Border.powerglow.on">
       <Setter Property="BoxShadow" Value="0 0 10 0 #802A6FDB" />
     </Style>
-    <Style Selector="Border.powerglow.on.xray">
-      <Setter Property="BoxShadow" Value="0 0 10 0 #80087E63" />
-    </Style>
 
     <!-- Применение списка: хром кнопки снят, вид держит тумблер внутри. -->
     <Style Selector="Button.cardpick">
@@ -1091,7 +1088,6 @@
           <Color x:Key="AgAccentSoft">#1A2a6fdb</Color>
           <Color x:Key="AgInset">#f0f2f5</Color>
           <Color x:Key="AgHover">#eef0f3</Color>
-          <Color x:Key="AgUp">#1f9d57</Color>
           <Color x:Key="AgDown">#e0533d</Color>
           <Color x:Key="AgWarn">#cf9a17</Color>
           <Color x:Key="AgWarnSoft">#24cf9a17</Color>
@@ -1114,7 +1110,6 @@
           <Color x:Key="AgAccentSoft">#294d8df0</Color>
           <Color x:Key="AgInset">#22272f</Color>
           <Color x:Key="AgHover">#1e232b</Color>
-          <Color x:Key="AgUp">#34c77b</Color>
           <Color x:Key="AgDown">#f1664c</Color>
           <Color x:Key="AgWarn">#e6b23a</Color>
           <Color x:Key="AgWarnSoft">#29e6b23a</Color>
@@ -1138,7 +1133,7 @@
       <SolidColorBrush x:Key="AgAccentSoftBrush" Color="{DynamicResource AgAccentSoft}" />
       <SolidColorBrush x:Key="AgInsetBrush" Color="{DynamicResource AgInset}" />
       <SolidColorBrush x:Key="AgHoverBrush" Color="{DynamicResource AgHover}" />
-      <SolidColorBrush x:Key="AgUpBrush" Color="{DynamicResource AgUp}" />
+      <SolidColorBrush x:Key="AgUpBrush" Color="{DynamicResource AgAccent}" />
       <SolidColorBrush x:Key="AgDownBrush" Color="{DynamicResource AgDown}" />
       <SolidColorBrush x:Key="AgWarnBrush" Color="{DynamicResource AgWarn}" />
       <SolidColorBrush x:Key="AgWarnSoftBrush" Color="{DynamicResource AgWarnSoft}" />

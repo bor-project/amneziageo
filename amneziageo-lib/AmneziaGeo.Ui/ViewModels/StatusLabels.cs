@@ -9,7 +9,7 @@ namespace AmneziaGeo.Ui.ViewModels;
 /// </summary>
 internal static class StatusLabels
 {
-    private static readonly IBrush _blue = new SolidColorBrush(Color.FromRgb(0x2A, 0x6F, 0xDB));
+    public static IBrush ConnectedBrush { get; } = new SolidColorBrush(0xFF2A6FDB);
     private static readonly IBrush _amber = new SolidColorBrush(Color.FromRgb(0xC8, 0x7A, 0x00));
     private static readonly IBrush _red = new SolidColorBrush(Color.FromRgb(0xC0, 0x39, 0x2B));
     private static readonly IBrush _gray = new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80));
@@ -38,7 +38,7 @@ internal static class StatusLabels
     {
         return status switch
         {
-            ConnectionStatus.Connected => _blue,
+            ConnectionStatus.Connected => ConnectedBrush,
             ConnectionStatus.Connecting or ConnectionStatus.Disconnecting => _amber,
             ConnectionStatus.Failed => _red,
             _ => _gray,

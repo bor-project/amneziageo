@@ -57,6 +57,52 @@ public sealed class TransportProxyUiTests
             && command.Args[0] == other.Name);
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void HomeVisibilityPersistsWithoutChangingRoutingOrProxy(
+        bool showRouting,
+        bool showProxy)
+    {
+        var folder = Path.GetRandomFileName();
+        var directory = Path.Combine(TestStorage.Root, folder);
+        var preferences = new UiPreferences(true, directory)
+        {
+            ShowHomeRouting = !showRouting,
+            ShowHomeProxy = !showProxy,
+        };
+        using var agent = new Agent();
+        var host = new MainWindowViewModel(agent, preferences);
+        var plan = new ProxyFailoverPlan(true, true, [First, Second], [], []);
+        var vpn = new ConfigEntry("vpn", "vpn.example:51820", false, ConnectionStatus.Connected, [],
+            TransportProxy: First, TransportProxyPlan: plan);
+        var list = new RoutingListEntry(7, "office", 0, 0, 0);
+        var snapshot = new StatusSnapshot("1", vpn.Name, [vpn], [list], BoundStatus: vpn.Status,
+            SelectedTarget: vpn.Name, SelectedRoutingList: list.Id, ServerListsOf: vpn.Name, ServerLists: [list.Id]);
+        host.Config.Apply(snapshot);
+        host.Routing.Apply(snapshot);
+        host.Home.Apply(snapshot);
+        agent.Commands.Clear();
+
+        host.General.ShowHomeRouting = showRouting;
+        Assert.NotEqual(showProxy, host.General.ShowHomeProxy);
+        host.General.ShowHomeProxy = showProxy;
+
+        Assert.Empty(agent.Commands);
+        Assert.True(host.Routing.HomeRoutingOn);
+        Assert.True(host.Routing.HomeRoutingLocked);
+        Assert.Equal(list.Name, host.Routing.HomeRoutingList);
+        var active = Assert.IsType<ConfigItemViewModel>(host.Home.ActiveConfig);
+        Assert.True(active.ProxyEnabled);
+        Assert.Equal(First, active.SelectedProxyReference);
+        var loaded = UiPreferences.Load(directory);
+        var reopened = new GeneralViewModel(agent, loaded);
+        Assert.Equal(showRouting, reopened.ShowHomeRouting);
+        Assert.Equal(showProxy, reopened.ShowHomeProxy);
+    }
+
     [Fact]
     public void HomeProxyIsOnlyAvailableForAmneziaWg()
     {

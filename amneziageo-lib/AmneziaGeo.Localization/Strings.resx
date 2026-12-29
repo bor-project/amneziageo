@@ -367,6 +367,12 @@
   <data name="General_RoutingWarningsTip" xml:space="preserve">
     <value>The card label and the note of a list that sends every app or all UDP through the VPN</value>
   </data>
+  <data name="General_ShowHomeRouting" xml:space="preserve">
+    <value>Show routing on the home screen</value>
+  </data>
+  <data name="General_ShowHomeProxy" xml:space="preserve">
+    <value>Show proxy on the home screen</value>
+  </data>
   <data name="Lang_System" xml:space="preserve">
     <value>System</value>
   </data>

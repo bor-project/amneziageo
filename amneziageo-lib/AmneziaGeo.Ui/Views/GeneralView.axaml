@@ -58,6 +58,10 @@
                              IsChecked="{Binding RoutingWarnings, Mode=TwoWay}"
                              ToolTip.Tip="{l:Tr General_RoutingWarningsTip}" />
              </Grid>
+             <controls:SettingSwitchRow Label="{l:Tr General_ShowHomeRouting}"
+                                        IsChecked="{Binding ShowHomeRouting, Mode=TwoWay}" />
+             <controls:SettingSwitchRow Label="{l:Tr General_ShowHomeProxy}"
+                                        IsChecked="{Binding ShowHomeProxy, Mode=TwoWay}" />
            </StackPanel>
 
            <!-- Работа в фоне: что система разрешает приложению без окна. -->

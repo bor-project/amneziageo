@@ -55,6 +55,7 @@ public sealed partial class App : Avalonia.Application
     {
         if (_mainView is { } built)
         {
+            RefreshHandScale(built);
             return built;
         }
 
@@ -177,6 +178,21 @@ public sealed partial class App : Avalonia.Application
             mainView.LayoutUpdated -= ReportMainContent;
             MainContentReady = true;
             MainActivity.Current?.ReportStartupReady();
+        }
+    }
+
+    private static void RefreshHandScale(Control host)
+    {
+        if (host is not Border { Child: LayoutTransformControl frame })
+        {
+            return;
+        }
+
+        var scale = HandScale();
+        if (scale != UiPlatform.HandScale)
+        {
+            UiPlatform.HandScale = scale;
+            frame.LayoutTransform = new ScaleTransform(scale, scale);
         }
     }
 

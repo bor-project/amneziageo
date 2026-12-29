@@ -9,6 +9,20 @@
              x:DataType="vm:ConfigItemViewModel"
              Design.DataContext="{x:Static vm:DesignData.ConfigCard}"
              Design.Width="340">
+  <UserControl.Styles>
+    <Style Selector="Border.cardtag.amneziawg">
+      <Setter Property="Background" Value="{DynamicResource AgProfileWgTint}" />
+    </Style>
+    <Style Selector="Border.cardtag.amneziawg TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileWgText}" />
+    </Style>
+    <Style Selector="Border.cardtag.xray">
+      <Setter Property="Background" Value="{DynamicResource AgProfileXrayTint}" />
+    </Style>
+    <Style Selector="Border.cardtag.xray TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
+    </Style>
+  </UserControl.Styles>
   <!-- Действия карточки стоят на кнопках. На телевизоре тело служит входом, дальше пульт ходит
        по этим же контролам. -->
   <Button x:Name="FacePart" Classes="serverrow noclick" VerticalAlignment="Stretch" VerticalContentAlignment="Stretch">
@@ -18,12 +32,7 @@
               Margin="12,10">
           <!-- Имя с адресом занимают строку целиком. -->
           <StackPanel Grid.Row="0" Grid.Column="0" Classes="cardhead" VerticalAlignment="Center">
-            <StackPanel.Styles>
-              <Style Selector="TextBlock.xray">
-                <Setter Property="Foreground" Value="#15965D" />
-              </Style>
-            </StackPanel.Styles>
-            <TextBlock Classes.xray="{Binding IsXray}" Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
                        TextTrimming="CharacterEllipsis" />
             <TextBlock Text="{Binding CardAddress}" FontSize="11" Classes="muted"
                        TextTrimming="CharacterEllipsis" IsVisible="{Binding HasAddress}" />
@@ -39,7 +48,7 @@
                        Width="64" Height="64" Stroke="{Binding CardPowerForeground}"
                        StrokeThickness="4" StrokeDashArray="12,29" StrokeLineCap="Round"
                        HorizontalAlignment="Center" VerticalAlignment="Center" />
-              <Border Classes="powerglow" Classes.on="{Binding CardPowerOn}" Classes.xray="{Binding IsXray}"
+              <Border Classes="powerglow" Classes.on="{Binding CardPowerOn}"
                       Width="58" Height="58" CornerRadius="29"
                       Background="{Binding CardPowerBrush}"
                       BorderBrush="{Binding CardPowerBorderBrush}" BorderThickness="2"

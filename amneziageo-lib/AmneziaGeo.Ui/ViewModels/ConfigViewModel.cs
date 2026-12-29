@@ -1765,8 +1765,7 @@ internal partial class ConfigViewModel : ViewModelBase
             var existing = options.Skip(head).FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.Ordinal));
             if (existing is null)
             {
-                var isXray = _transportEntries.TryGetValue(name, out var entry) && entry.IsXray;
-                var choice = new ConfigChoice(name) { IsXray = isXray };
+                var choice = new ConfigChoice(name);
                 var insertAt = Math.Min(slot, options.Count);
                 options.Insert(insertAt, choice);
                 continue;

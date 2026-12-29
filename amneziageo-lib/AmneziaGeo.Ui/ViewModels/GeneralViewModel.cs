@@ -107,6 +107,12 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     private bool _routingWarnings;
 
     [ObservableProperty]
+    private bool _showHomeRouting;
+
+    [ObservableProperty]
+    private bool _showHomeProxy;
+
+    [ObservableProperty]
     private string _appVersion = "AmneziaGeo -";
 
     [ObservableProperty]
@@ -262,6 +268,8 @@ internal sealed partial class GeneralViewModel : ViewModelBase
         _selectedThemeIndex = IndexForTheme(prefs.Theme);
         _selectedLanguageIndex = IndexForLanguage(prefs.Language);
         _routingWarnings = prefs.RoutingWarnings;
+        _showHomeRouting = prefs.ShowHomeRouting;
+        _showHomeProxy = prefs.ShowHomeProxy;
         NoticeChoice = OperatingSystem.IsAndroid() && !UiPlatform.IsTelevision
             ? new TunnelNoticeChoice(mode => _ = SetSettingAsync(SettingKeys.TunnelNotice, mode))
             : null;
@@ -1487,6 +1495,18 @@ internal sealed partial class GeneralViewModel : ViewModelBase
     partial void OnRoutingWarningsChanged(bool value)
     {
         _prefs.RoutingWarnings = value;
+        _prefs.Save();
+    }
+
+    partial void OnShowHomeRoutingChanged(bool value)
+    {
+        _prefs.ShowHomeRouting = value;
+        _prefs.Save();
+    }
+
+    partial void OnShowHomeProxyChanged(bool value)
+    {
+        _prefs.ShowHomeProxy = value;
         _prefs.Save();
     }
 

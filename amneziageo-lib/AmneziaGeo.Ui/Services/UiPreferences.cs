@@ -105,6 +105,10 @@ internal sealed class UiPreferences
     /// </summary>
     public bool RoutingWarnings { get; set; } = true;
 
+    public bool ShowHomeRouting { get; set; } = true;
+
+    public bool ShowHomeProxy { get; set; } = true;
+
     /// <summary>
     /// Регионы наборов, коды через запятую.
     /// </summary>
@@ -225,6 +229,8 @@ internal sealed class UiPreferences
             ["last-routing-list"] = LastRoutingList.ToString(CultureInfo.InvariantCulture),
             ["always-on-mode"] = AlwaysOnMode ? "1" : "0",
             ["routing-warnings"] = RoutingWarnings ? "1" : "0",
+            ["show-home-routing"] = ShowHomeRouting ? "1" : "0",
+            ["show-home-proxy"] = ShowHomeProxy ? "1" : "0",
             ["proxy-card-order"] = JsonSerializer.Serialize(ProxyCardOrder, IpcJson.Options),
             ["preset-regions"] = PresetRegions,
             ["region-auto"] = RegionAuto,
@@ -289,6 +295,16 @@ internal sealed class UiPreferences
         if (values.TryGetValue("routing-warnings", out var warnings))
         {
             prefs.RoutingWarnings = warnings != "0";
+        }
+
+        if (values.TryGetValue("show-home-routing", out var showHomeRouting))
+        {
+            prefs.ShowHomeRouting = showHomeRouting != "0";
+        }
+
+        if (values.TryGetValue("show-home-proxy", out var showHomeProxy))
+        {
+            prefs.ShowHomeProxy = showHomeProxy != "0";
         }
 
         if (values.TryGetValue("proxy-card-order", out var proxyCardOrder))

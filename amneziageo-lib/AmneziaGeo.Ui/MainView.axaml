@@ -20,23 +20,6 @@
     <Style Selector="TextBlock.profilename">
       <Setter Property="Foreground" Value="{DynamicResource AgProfileWgText}" />
     </Style>
-    <Style Selector="TextBlock.profilename.xray">
-      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
-    </Style>
-    <Style Selector="Button.rolebadge.primary.xray">
-      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
-    </Style>
-    <Style Selector="ToggleSwitch.xray /template/ Border#OuterBorder">
-      <Setter Property="BorderBrush" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
-    </Style>
-    <Style Selector="ToggleSwitch.xray /template/ Border#SwitchKnobBounds">
-      <Setter Property="Background" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
-      <Setter Property="BorderBrush" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
-      <Setter Property="BoxShadow" Value="0 0 11 0 #80087E63" />
-    </Style>
-    <Style Selector="ToggleSwitch.xray /template/ Ellipse:not(#SwitchKnobOn)">
-      <Setter Property="Fill" Value="{x:Static vm:ProfilePresentation.XrayConnectedBrush}" />
-    </Style>
   </UserControl.Styles>
 
   <UserControl.Resources>
@@ -109,17 +92,13 @@
           <ScrollViewer x:Name="HomeScroll" Margin="4,1,4,3" IsVisible="{Binding Home.IsReady}"
                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
 
-              <Grid RowDefinitions="*,Auto" MinHeight="{Binding #HomeScroll.Bounds.Height}">
-                <!-- Narrow screen gives the column the width it has: the fixed one is wider than a phone screen
-                     and put the picker and its label past both edges. -->
-                <StackPanel Spacing="14" VerticalAlignment="Center" Margin="8,0"
-                            Width="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w340}"
-                            HorizontalAlignment="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchC}">
-                  <Button x:Name="HomePowerButton" Classes="powerbig" HorizontalAlignment="Center"
-                          FocusAdorner="{x:Null}"
-                          Command="{Binding Home.ToggleConnectionCommand}"
-                          IsEnabled="{Binding Home.CanToggleConnection}"
-                          ToolTip.Tip="{Binding Home.ConnectHint}" ToolTip.ShowOnDisabled="True">
+              <controls:HomePanel MinHeight="{Binding #HomeScroll.Bounds.Height}">
+                <Button x:Name="HomePowerButton" Classes="powerbig" Margin="8,0" HorizontalAlignment="Center"
+                        FocusAdorner="{x:Null}"
+                        Command="{Binding Home.ToggleConnectionCommand}"
+                        IsEnabled="{Binding Home.CanToggleConnection}"
+                        ToolTip.Tip="{Binding Home.ConnectHint}" ToolTip.ShowOnDisabled="True">
+                  <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
                     <Grid Width="168" Height="168">
                       <Ellipse Width="168" Height="168" Stroke="{DynamicResource AgBorderBrush}"
                                StrokeThickness="1" Opacity="0.7" />
@@ -160,8 +139,14 @@
                                Stroke="{Binding Home.ConnectStatusBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Grid>
-                  </Button>
+                  </Viewbox>
+                </Button>
 
+                <!-- Narrow screen gives the column the width it has: the fixed one is wider than a phone screen
+                     and put the picker and its label past both edges. -->
+                <StackPanel Spacing="14" Margin="8,14,8,0"
+                            Width="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=w340}"
+                            HorizontalAlignment="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=stretchC}">
                   <!-- Status and hint wrap inside the column, so a long hint neither clips nor widens it. -->
                   <StackPanel HorizontalAlignment="Center" Spacing="4">
                     <!-- The status and the mark of settings waiting for a reconnect beside it. -->
@@ -184,31 +169,33 @@
                                IsVisible="{Binding Home.ShowRetryPathError}" />
                     <!-- What the live tunnel answers in, carries and loses: the card's icons and short values,
                          the words in the tooltips. -->
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="14" Margin="0,2,0,0"
-                                IsVisible="{Binding Home.ShowLinkStatus}"
-                                controls:LinkCard.ConfigName="{Binding Home.BoundTarget}">
-                      <StackPanel Orientation="Horizontal" Spacing="5">
+                    <WrapPanel ItemsAlignment="Center" ItemSpacing="14" LineSpacing="4" Margin="0,2,0,0"
+                               IsVisible="{Binding Home.ShowLinkStatus}"
+                               controls:LinkCard.ConfigName="{Binding Home.BoundTarget}">
+                      <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5">
                         <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13"
                                   Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding Home.CardProbeText}" Foreground="{Binding Home.CardProbeBrush}"
+                        <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="{Binding Home.CardProbeText}" Foreground="{Binding Home.CardProbeBrush}"
                                    FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                      </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="5"
-                                  IsVisible="{Binding Home.ShowLinkSpeed}"
-                                  ToolTip.Tip="{Binding Home.LinkSpeedText}">
-                        <PathIcon Data="{DynamicResource AgCardTrafficGeometry}" Width="13" Height="13"
-                                  Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding Home.CardSpeedText}" Classes="muted" FontSize="12.5"
-                                   VerticalAlignment="Center" />
-                      </StackPanel>
-                      <StackPanel Orientation="Horizontal" Spacing="5"
-                                  ToolTip.Tip="{Binding Home.LinkLossText}">
-                        <PathIcon Data="{DynamicResource AgCardLossGeometry}" Width="13" Height="13"
-                                  Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding Home.CardLossText}" Foreground="{Binding Home.CardLossBrush}"
-                                   FontSize="12.5" VerticalAlignment="Center" />
-                      </StackPanel>
-                    </StackPanel>
+                      </Grid>
+                      <WrapPanel ItemsAlignment="Center" ItemSpacing="14" LineSpacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="5"
+                                    IsVisible="{Binding Home.ShowLinkSpeed}"
+                                    ToolTip.Tip="{Binding Home.LinkSpeedText}">
+                          <PathIcon Data="{DynamicResource AgCardTrafficGeometry}" Width="13" Height="13"
+                                    Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding Home.CardSpeedText}" Classes="muted" FontSize="12.5"
+                                     VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="5"
+                                    ToolTip.Tip="{Binding Home.LinkLossText}">
+                          <PathIcon Data="{DynamicResource AgCardLossGeometry}" Width="13" Height="13"
+                                    Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
+                          <TextBlock Text="{Binding Home.CardLossText}" Foreground="{Binding Home.CardLossBrush}"
+                                     FontSize="12.5" VerticalAlignment="Center" />
+                        </StackPanel>
+                      </WrapPanel>
+                    </WrapPanel>
                     <!-- The tunnel keeps re-establishing its session instead of carrying anything. -->
                     <TextBlock Text="{Binding Home.LinkChurnText}" FontSize="12" FontWeight="SemiBold"
                                TextAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Home.LinkChurnBrush}"
@@ -281,15 +268,15 @@
                             <Panel Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center">
                               <Ellipse Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
                                        Fill="{Binding CardStatusBrush}" />
-                              <Ellipse IsVisible="{Binding IsCarrier}" Stroke="{Binding Profile.ConnectedBrush}"
+                              <Ellipse IsVisible="{Binding IsCarrier}" Stroke="{DynamicResource AgAccentBrush}"
                                        StrokeThickness="1.5" Fill="Transparent"
                                        ToolTip.Tip="{l:Tr Main_ActiveVpn}" AutomationProperties.Name="{l:Tr Main_ActiveVpn}" />
                             </Panel>
                             <StackPanel Grid.Column="1" Spacing="2">
-                              <TextBlock Classes="profilename" Classes.xray="{Binding IsXray}" Text="{Binding Name}"
+                              <TextBlock Classes="profilename" Text="{Binding Name}"
                                          FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                               <controls:TagStrip Spacing="4" RowSpacing="3">
-                                <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}" Classes.xray="{Binding IsXray}"
+                                <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
                                         HorizontalAlignment="Left" VerticalAlignment="Center" IsEnabled="{Binding RolesFree}"
                                         Click="OnPickHomeSlot">
                                   <StackPanel Orientation="Horizontal" Spacing="4">
@@ -361,10 +348,11 @@
 
                   <!-- Config picker: the same pick the config catalogue carries. -->
                   <StackPanel Spacing="6">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding ShowHomePicker}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8" IsVisible="{Binding ShowHomePicker}">
                       <TextBlock Text="{l:Tr Main_HomeServerLabel}" Classes="muted" FontSize="11.5"
                                  FontWeight="SemiBold" VerticalAlignment="Center" />
-                      <controls:CardTags Grid.Column="1" Tags="{Binding Home.ActiveConfig.ProfileTags, FallbackValue={x:Null}}"
+                      <controls:CardTags Grid.Column="1" HorizontalAlignment="Left"
+                                         Tags="{Binding Home.ActiveConfig.ProfileTags, FallbackValue={x:Null}}"
                                          Stops="False" VerticalAlignment="Center" />
                     </Grid>
                     <controls:AdaptiveComboBox Classes="field" HorizontalAlignment="Stretch"
@@ -373,7 +361,7 @@
                               SelectedItem="{Binding Home.ActiveConfigChoice, Mode=TwoWay}">
                       <controls:AdaptiveComboBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:ConfigChoice">
-                          <TextBlock Classes.profilename="{Binding IsReal}" Classes.xray="{Binding IsXray}"
+                          <TextBlock Classes.profilename="{Binding IsReal}"
                                      Text="{Binding Name}" />
                         </DataTemplate>
                       </controls:AdaptiveComboBox.ItemTemplate>
@@ -396,8 +384,13 @@
 
                   <!-- Маршрутизация: тумблер включает, имя списка ведёт в раздел. Подпись стоит своей строкой,
                        как у блока серверов над ней. -->
-                  <StackPanel IsVisible="{Binding HasConfigs}"
-                              Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
+                  <StackPanel Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
+                    <StackPanel.IsVisible>
+                      <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="General.ShowHomeRouting" />
+                        <Binding Path="HasConfigs" />
+                      </MultiBinding>
+                    </StackPanel.IsVisible>
                     <TextBlock Text="{l:Tr Main_RoutingSection}" Classes="muted"
                                FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
@@ -413,14 +406,23 @@
                                     VerticalAlignment="Center" />
                         </Grid>
                       </Button>
-                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Classes.xray="{Binding Home.UseXrayRoutingAccent}"
+                      <ToggleSwitch Grid.Column="1" VerticalAlignment="Center"
                                     IsChecked="{Binding Routing.HomeRoutingOn, Mode=TwoWay}"
                                     IsEnabled="{Binding !Routing.HomeRoutingLocked}"
                                     ToolTip.Tip="{Binding Routing.HomeRoutingTip}" ToolTip.ShowOnDisabled="True" />
                     </Grid>
                   </StackPanel>
-                  <StackPanel IsVisible="{Binding Home.ActiveConfig.Profile.SupportsTransportProxy, FallbackValue=False}"
-                              Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
+                  <StackPanel Spacing="{Binding IsCompact, Converter={x:Static svc:CompactConverter.Instance}, ConverterParameter=gap6}">
+                    <StackPanel.IsVisible>
+                      <MultiBinding Converter="{x:Static BoolConverters.And}">
+                        <Binding Path="General.ShowHomeProxy" />
+                        <Binding Path="Home.ActiveConfig.Profile.SupportsTransportProxy">
+                          <Binding.FallbackValue>
+                            <x:Boolean>False</x:Boolean>
+                          </Binding.FallbackValue>
+                        </Binding>
+                      </MultiBinding>
+                    </StackPanel.IsVisible>
                     <TextBlock Text="{l:Tr Proxies_Title}" Classes="muted"
                                FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
@@ -444,9 +446,9 @@
                     </Grid>
                   </StackPanel>
                 </StackPanel>
-                <TextBlock x:Name="HomeVersion" Grid.Row="1" HorizontalAlignment="Right"
+                <TextBlock x:Name="HomeVersion" HorizontalAlignment="Right"
                            Margin="8,4,8,5" FontSize="11" Classes="muted" IsHitTestVisible="False" />
-              </Grid>
+              </controls:HomePanel>
           </ScrollViewer>
 
           <Panel IsVisible="{Binding !Home.IsReady}">

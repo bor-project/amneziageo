@@ -19,7 +19,9 @@ internal static class PersonalStatus
             throw new InvalidOperationException("configuration-update-stale");
         }
 
-        return new PersonalSnapshot(prior, data.Envelope, held.Offered);
+        var confirmation = prior.State is "blocked" or "revoked" && data.ReportedVersion < prior.Version
+            ? data.PendingConfirmation : null;
+        return new PersonalSnapshot(prior, data.Envelope, held.Offered) { Confirmation = confirmation };
     }
 
     internal static PersonalUsage? RestoreUsage(PersonalSubscriptionState state, PersonalManifest manifest)

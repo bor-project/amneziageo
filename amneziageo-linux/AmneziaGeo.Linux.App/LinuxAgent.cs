@@ -680,6 +680,7 @@ internal sealed class LinuxAgent : IDisposable
 
             if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription
                 or IpcContract.OpRetrySubscriptionProfile or IpcContract.OpApplyConfigUpdate
+                || command.Op == IpcContract.OpListSubscriptions && command.Args is [IpcContract.SubscriptionUsage, _, _]
                 || command.Op == IpcContract.OpServerOffer && command.Args.Count > 0)
             {
                 return await RunAsync(command, ct, retry).ConfigureAwait(false);

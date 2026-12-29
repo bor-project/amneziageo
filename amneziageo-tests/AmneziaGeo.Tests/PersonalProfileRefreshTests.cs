@@ -21,6 +21,7 @@ public sealed partial class SubscriptionRefreshTests
 
         public bool InterruptAdd { get; set; }
         public string? Active { get; set; }
+        public Action? Withdrawing { get; set; }
         public List<string> Candidates { get; } = [];
         public List<(string Name, int? Priority)> Recommendations { get; } = [];
         public bool IsRunning(string name) => Active == name;
@@ -31,6 +32,7 @@ public sealed partial class SubscriptionRefreshTests
             IReadOnlyList<(string Name, int? Priority)> backups,
             CancellationToken ct)
         {
+            Withdrawing?.Invoke();
             foreach (var name in names)
             {
                 await _catalog.DropAsync(name, ct).ConfigureAwait(false);

@@ -7,6 +7,8 @@ namespace AmneziaGeo.Geo;
 
 internal sealed record PersonalSnapshot(PersonalManifest Manifest, string Envelope, string Etag)
 {
+    public PersonalConfirmation? Confirmation { get; init; }
+
     public override string ToString() => Manifest.ToString();
 }
 
@@ -18,6 +20,7 @@ internal sealed class PersonalFeedClient
     private enum RequestKind
     {
         Profile,
+        RoutedProfile,
         Index,
         Usage,
     }
@@ -53,7 +56,20 @@ internal sealed class PersonalFeedClient
         _addresses = Addresses(cached, invitation.Endpoint);
     }
 
-    internal PersonalSnapshot? Cached { get; }
+    internal PersonalSnapshot? Cached { get; private set; }
+
+    internal bool NeedsIndexRefresh { get; private set; }
+
+    internal async Task<PersonalSnapshot?> ReadNewerAsync(
+        PersonalSnapshot current,
+        CancellationToken ct)
+    {
+        Cached = current;
+        _refreshIndex = false;
+        NeedsIndexRefresh = false;
+        var next = await AttemptAsync(ReadIndexAsync, ct, RequestKind.Index).ConfigureAwait(false);
+        return next.Manifest.Version > current.Manifest.Version ? next : null;
+    }
 
     internal static async Task<PersonalFeedClient> OpenAsync(
         GeoHttp http,
@@ -127,7 +143,16 @@ internal sealed class PersonalFeedClient
         return addresses.ToArray();
     }
 
-    internal Task<PersonalSnapshot> ReadAsync(CancellationToken ct) => AttemptAsync(ReadIndexAsync, ct, RequestKind.Index);
+    internal Task<PersonalSnapshot> ReadAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Cached is { Confirmation: not null } pending && !_refreshIndex)
+        {
+            return Task.FromResult(pending);
+        }
+
+        return AttemptAsync(ReadIndexAsync, ct, RequestKind.Index);
+    }
 
     private async Task<PersonalSnapshot> ReadIndexAsync(Uri endpoint, CancellationToken ct)
     {
@@ -142,6 +167,11 @@ internal sealed class PersonalFeedClient
             var manifest = PersonalCodec.Verify(_invitation, bytes, response.Etag, Cached?.Manifest.Device, version, previousTag);
             var envelope = Encoding.UTF8.GetString(bytes);
             snapshot = new PersonalSnapshot(manifest, envelope, response.Etag);
+            if (manifest.State is "blocked" or "revoked" && endpoint != _invitation.Endpoint && Cached is { } previous)
+            {
+                var confirmation = new PersonalConfirmation(endpoint.AbsoluteUri, previous.Envelope);
+                snapshot = snapshot with { Confirmation = confirmation };
+            }
             _transport = new PersonalTransport(_http, _store, _invitation, _installation, manifest.Mirrors);
         }
 
@@ -210,19 +240,59 @@ internal sealed class PersonalFeedClient
     }
 
     internal Task<byte[]> RoutesAsync(PersonalItem item, CancellationToken ct) =>
-        AttemptAsync((address, token) => _transport.RoutesAsync(address, item, token), ct);
+        AttemptAsync((address, token) => _transport.RoutesAsync(address, item, token), ct, RequestKind.RoutedProfile);
 
-    internal Task<byte[]> FileAsync(PersonalItem item, CancellationToken ct) =>
-        AttemptAsync((address, token) => _transport.FileAsync(address, item, token), ct);
+    internal Task<byte[]> FileAsync(PersonalItem item, CancellationToken ct)
+    {
+        var kind = item.Routes is null ? RequestKind.Profile : RequestKind.RoutedProfile;
+        return AttemptAsync((address, token) => _transport.FileAsync(address, item, token), ct, kind);
+    }
 
     internal Task ConfirmAsync(PersonalSnapshot snapshot, CancellationToken ct)
     {
+        if (snapshot.Confirmation is { } confirmation)
+        {
+            return ConfirmWithdrawalAsync(snapshot, confirmation, ct);
+        }
+
         return AttemptAsync(ReportAsync, ct);
 
         async Task<bool> ReportAsync(Uri address, CancellationToken token)
         {
             await _transport.ConfirmAsync(address, snapshot.Etag, snapshot.Manifest.Version, token).ConfigureAwait(false);
             return true;
+        }
+    }
+
+    private async Task ConfirmWithdrawalAsync(
+        PersonalSnapshot snapshot,
+        PersonalConfirmation confirmation,
+        CancellationToken ct)
+    {
+        var manifest = snapshot.Manifest;
+        var bytes = Encoding.UTF8.GetBytes(confirmation.AuthorizationEnvelope);
+        var digest = SubscriptionCodec.Digest(bytes);
+        var tag = digest[..32];
+        var prior = PersonalCodec.Verify(_invitation, bytes, tag, manifest.Device, 0, string.Empty);
+        var addresses = prior.Mirrors.Select(url => new Uri(url));
+        var endpoint = addresses.SingleOrDefault(url => url.AbsoluteUri == confirmation.Endpoint);
+        if (manifest.State is not ("blocked" or "revoked") || prior.Version >= manifest.Version || endpoint is null)
+        {
+            throw new InvalidOperationException("configuration-update-invalid");
+        }
+
+        var authorized = new[] { endpoint.AbsoluteUri };
+        var transport = new PersonalTransport(_http, _store, _invitation, _installation, authorized);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(_timeout);
+        try
+        {
+            await transport.ConfirmAsync(endpoint, snapshot.Etag, manifest.Version, limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            _http.ReportPersonalFailure(ex);
+            throw new InvalidOperationException(SubscriptionEntry.ConnectionInterrupted);
         }
     }
 
@@ -242,6 +312,7 @@ internal sealed class PersonalFeedClient
             }
         }
 
+        var unavailable = false;
         var denied = 0;
         var failure = SubscriptionEntry.ConnectionInterrupted;
         foreach (var endpoint in _addresses)
@@ -257,6 +328,12 @@ internal sealed class PersonalFeedClient
             {
                 _http.ReportPersonalFailure(ex);
             }
+            catch (InvalidOperationException ex) when (!readIndex
+                && ex.Message is "personal-http-404" or "personal-http-409" or "configuration-update-stale")
+            {
+                NeedsIndexRefresh = true;
+                throw;
+            }
             catch (InvalidOperationException ex) when (readIndex && ex.Message is "configuration-update-stale" or "configuration-update-invalid")
             {
                 _http.ReportPersonalFailure(ex);
@@ -270,7 +347,13 @@ internal sealed class PersonalFeedClient
             catch (InvalidOperationException ex) when (ex.Message is SubscriptionEntry.ConnectionInterrupted or "personal-http-503")
             {
                 _http.ReportPersonalFailure(ex);
+                unavailable |= ex.Message == "personal-http-503";
             }
+        }
+
+        if (unavailable && kind == RequestKind.RoutedProfile)
+        {
+            NeedsIndexRefresh = true;
         }
 
         if (kind == RequestKind.Usage && denied == _addresses.Length)

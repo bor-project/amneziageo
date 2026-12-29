@@ -187,6 +187,66 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task PersonalUsageFinishesDuringWithdrawalWithoutRestoringRevokedCounters()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel { Usage = sample => sample };
+        using var http = SubscriptionHttp.For(panel);
+        var runtime = new RunningLibrary(_library);
+        var service = new SubscriptionService(http, _store, runtime) { XrayImportEnabled = true };
+        var first = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(first.Ack.Ok, first.Ack.Message);
+        var saved = await Stored().ConfigureAwait(false);
+        Assert.NotEmpty(saved.Personal!.UsageEnvelope);
+        runtime.Active = "Office";
+
+        panel.Usage = sample => sample with
+        {
+            AsOfUtc = sample.AsOfUtc?.AddSeconds(1),
+            Total = sample.Total with { Upload = GiB + 1 },
+        };
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        panel.PauseUsage = release;
+        panel.ReadingUsage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var limit = TimeSpan.FromSeconds(3);
+        deadline.CancelAfter(limit);
+        var token = deadline.Token;
+        var reading = ReadTrafficAsync(service, saved, token);
+        await panel.ReadingUsage.Task.WaitAsync(token).ConfigureAwait(false);
+        runtime.Withdrawing = () =>
+        {
+            Assert.False(reading.IsCompleted);
+            release.SetResult();
+        };
+        panel.State = "revoked";
+        panel.Version = 2;
+        panel.Awg.Withdrawn = panel.Awg.Generation;
+        panel.Xray.Withdrawn = panel.Xray.Generation;
+        var refresh = service.RefreshAsync(PersonalSource, token);
+        var commands = Task.WhenAll(reading, refresh);
+        await commands.WaitAsync(token).ConfigureAwait(false);
+
+        var outcome = await refresh.ConfigureAwait(false);
+        Assert.True(outcome.Ack.Ok, outcome.Ack.Message);
+        Assert.True(release.Task.IsCompletedSuccessfully);
+        Assert.Equal([1L, 2L], panel.Reports);
+        Assert.Equal(2, panel.UsageRequests);
+        Assert.Null(runtime.Active);
+        Assert.Empty(_library.Names);
+        var answer = await reading.ConfigureAwait(false);
+        Assert.True(answer.Ok, answer.Message);
+        var entry = ParseUsageEntry(answer);
+        Assert.Equal("revoked", entry.State);
+        Assert.Null(entry.Usage);
+        var stored = await Stored().ConfigureAwait(false);
+        Assert.NotNull(stored.Personal);
+        Assert.Equal("revoked", stored.Personal.State);
+        Assert.Equal(2, stored.Personal.ReportedVersion);
+        Assert.Empty(stored.Personal.UsageEnvelope);
+    }
+
+    [Fact]
     public async Task PersonalUsageDoesNotResurrectAnUnboundInstallation()
     {
         var ct = TestContext.Current.CancellationToken;

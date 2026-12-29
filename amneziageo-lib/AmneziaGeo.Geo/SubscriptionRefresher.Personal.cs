@@ -121,43 +121,41 @@ public sealed partial class SubscriptionRefresher
                 return new SubscriptionResult(0, 0, 0, [], XrayLinkCodec.ImportUnavailableMessageKey);
             }
 
-            var before = await store.ListSubscriptionMembersAsync(initial.Name, ct).ConfigureAwait(false);
-            var withdrawn = CheckGenerations(held?.Personal, manifest, before);
-            RestoreProfileErrors(run, manifest);
-            var priorUsage = manifest.State == "allowed" && snapshot.Etag == held?.Offered
-                ? held.Personal : null;
-            var data = new PersonalSubscriptionState(link, manifest.Device, manifest.Version, manifest.State, snapshot.Envelope)
+            var automatic = !request.Selective && !request.Preview;
+            var attempt = 0;
+            while (true)
             {
-                AppliedVersion = held?.Personal?.AppliedVersion ?? 0,
-                ReportedVersion = held?.Personal?.ReportedVersion ?? 0,
-                FirstName = held is null ? request.SoleName : held.Personal?.FirstName,
-                AppliedAt = held?.Personal?.AppliedAt,
-                LastSuccessAt = PersonalHistory.LastSuccess(initial),
-                History = held?.Personal?.History ?? "[]",
-                UsageEnvelope = priorUsage?.UsageEnvelope ?? string.Empty,
-                UsageStale = priorUsage?.UsageStale ?? false,
-                Withdrawals = JsonSerializer.Serialize(withdrawn),
-                ItemErrors = JsonSerializer.Serialize(run.Errors),
-                Retry = true,
-            };
-            var updated = initial with
-            {
-                Title = manifest.Title,
-                Offered = snapshot.Etag,
-                CheckedAt = DateTimeOffset.UtcNow,
-                Personal = data,
-            };
-            if (!await SubscriptionBatch.ReplaceAsync(store, held, updated, before, before, ct).ConfigureAwait(false))
-            {
-                return Stale();
+                if (!await ApplySnapshotAsync(run, snapshot, link, ct).ConfigureAwait(false))
+                {
+                    return Stale();
+                }
+
+                var waiting = attempt > 0 && Pending(snapshot);
+                if (!automatic || !client.NeedsIndexRefresh && !waiting)
+                {
+                    break;
+                }
+
+                var next = default(PersonalSnapshot);
+                while (next is null && attempt < 3)
+                {
+                    attempt++;
+                    var delay = TimeSpan.FromMilliseconds(350 * attempt);
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                    next = await client.ReadNewerAsync(snapshot, ct).ConfigureAwait(false);
+                }
+
+                if (next is null)
+                {
+                    break;
+                }
+
+                snapshot = next;
+                run.Error = string.Empty;
+                run.Errors.Clear();
+                run.Files.Clear();
             }
 
-            run.History.Begin(initial, client.Cached?.Manifest, before, manifest);
-            run.Current = updated;
-            run.Stored = true;
-            await WithdrawAsync(run, manifest, withdrawn, ct).ConfigureAwait(false);
-            var complete = await ApplyPersonalAsync(run, manifest, ct).ConfigureAwait(false);
-            await FinishPersonalAsync(run, snapshot, complete, ct).ConfigureAwait(false);
             if (request.RetryProfile is { } id && run.Error.Length == 0
                 && !manifest.Items.Any(item => item.Id == id && item.State == "ready"))
             {
@@ -185,6 +183,59 @@ public sealed partial class SubscriptionRefresher
 
             return run.Result();
         }
+    }
+
+    private static bool Pending(PersonalSnapshot snapshot) =>
+        snapshot.Manifest.State == "allowed" && snapshot.Manifest.Items.Any(item => item.State == "pending");
+
+    private async Task<bool> ApplySnapshotAsync(
+        PersonalRun run,
+        PersonalSnapshot snapshot,
+        string link,
+        CancellationToken ct)
+    {
+        var request = run.Request;
+        var manifest = snapshot.Manifest;
+        var initial = run.Current;
+        var held = initial.Personal is null ? null : initial;
+        var before = await store.ListSubscriptionMembersAsync(initial.Name, ct).ConfigureAwait(false);
+        var withdrawn = CheckGenerations(held?.Personal, manifest, before);
+        RestoreProfileErrors(run, manifest);
+        var priorUsage = manifest.State == "allowed" && snapshot.Etag == held?.Offered
+            ? held.Personal : null;
+        var data = new PersonalSubscriptionState(link, manifest.Device, manifest.Version, manifest.State, snapshot.Envelope)
+        {
+            AppliedVersion = held?.Personal?.AppliedVersion ?? 0,
+            ReportedVersion = held?.Personal?.ReportedVersion ?? 0,
+            PendingConfirmation = snapshot.Confirmation,
+            FirstName = held is null ? request.SoleName : held.Personal?.FirstName,
+            AppliedAt = held?.Personal?.AppliedAt,
+            LastSuccessAt = PersonalHistory.LastSuccess(initial),
+            History = held?.Personal?.History ?? "[]",
+            UsageEnvelope = priorUsage?.UsageEnvelope ?? string.Empty,
+            UsageStale = priorUsage?.UsageStale ?? false,
+            Withdrawals = JsonSerializer.Serialize(withdrawn),
+            ItemErrors = JsonSerializer.Serialize(run.Errors),
+            Retry = true,
+        };
+        var updated = initial with
+        {
+            Title = manifest.Title,
+            Offered = snapshot.Etag,
+            CheckedAt = DateTimeOffset.UtcNow,
+            Personal = data,
+        };
+        if (!await SubscriptionBatch.ReplaceAsync(store, held, updated, before, before, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        run.History.Begin(initial, run.Client.Cached?.Manifest, before, manifest);
+        run.Current = updated;
+        run.Stored = true;
+        await WithdrawAsync(run, manifest, withdrawn, ct).ConfigureAwait(false);
+        var complete = await ApplyPersonalAsync(run, manifest, ct).ConfigureAwait(false);
+        return await FinishPersonalAsync(run, snapshot, complete, ct).ConfigureAwait(false);
     }
 
     private static Subscription? FindPersonal(IReadOnlyList<Subscription> subscriptions, PersonalInvitation invitation)
@@ -254,7 +305,7 @@ public sealed partial class SubscriptionRefresher
         return retired;
     }
 
-    private async Task FinishPersonalAsync(
+    private async Task<bool> FinishPersonalAsync(
         PersonalRun run,
         PersonalSnapshot snapshot,
         bool complete,
@@ -282,12 +333,25 @@ public sealed partial class SubscriptionRefresher
         }
 
         var saved = await RecordPersonalAsync(run, state, ct).ConfigureAwait(false);
-        if (saved && confirm)
+        if (!saved || !confirm)
+        {
+            return saved;
+        }
+
+        try
         {
             await run.Client.ConfirmAsync(snapshot, ct).ConfigureAwait(false);
-            var reported = state with { ReportedVersion = state.Version, Retry = false };
-            await RecordPersonalAsync(run, reported, ct).ConfigureAwait(false);
         }
+        catch (InvalidOperationException ex) when (run.Client.NeedsIndexRefresh)
+        {
+            http.ReportPersonalFailure(ex);
+            ct.ThrowIfCancellationRequested();
+            run.Error = PersonalError(ex);
+            return await RecordPersonalAsync(run, state, ct).ConfigureAwait(false);
+        }
+
+        var reported = state with { ReportedVersion = state.Version, PendingConfirmation = null, Retry = false };
+        return await RecordPersonalAsync(run, reported, ct).ConfigureAwait(false);
     }
 
     private async Task<bool> RecordPersonalAsync(

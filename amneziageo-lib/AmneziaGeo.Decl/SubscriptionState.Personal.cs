@@ -1,5 +1,10 @@
 namespace AmneziaGeo.Decl;
 
+public sealed record PersonalConfirmation(string Endpoint, string AuthorizationEnvelope)
+{
+    public override string ToString() => nameof(PersonalConfirmation);
+}
+
 public sealed record PersonalSubscriptionState(
     string Invitation,
     Guid Device,
@@ -10,6 +15,7 @@ public sealed record PersonalSubscriptionState(
     public const string InstallationKey = "personal-installation";
     public long AppliedVersion { get; init; }
     public long ReportedVersion { get; init; }
+    public PersonalConfirmation? PendingConfirmation { get; init; }
     public DateTimeOffset? AppliedAt { get; init; }
     public DateTimeOffset? LastSuccessAt { get; init; }
     public string History { get; init; } = "[]";

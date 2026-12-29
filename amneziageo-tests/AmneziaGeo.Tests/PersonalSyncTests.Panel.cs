@@ -108,6 +108,8 @@ public sealed partial class SubscriptionRefreshTests
         public bool OriginRemoved { get; set; }
         public long? MirrorVersion { get; set; }
         public bool LoseReport { get; set; }
+        public Func<HttpRequestMessage, HttpStatusCode?>? BeforeRequest { get; set; }
+        public long? InvalidSignatureVersion { get; set; }
         public string? Hwid { get; private set; }
         public string? Installation { get; private set; }
         public int Registrations { get; private set; }
@@ -165,6 +167,11 @@ public sealed partial class SubscriptionRefreshTests
             Assert.Equal("?format=mixed", uri.Query);
             Assert.Empty(uri.Fragment);
             CheckIdentity(request);
+            if (request.Method != HttpMethod.Post && BeforeRequest?.Invoke(request) is { } status)
+            {
+                return new HttpResponseMessage(status);
+            }
+
             var mirror = uri.Host == Alias;
             if (mirror)
             {
@@ -204,6 +211,11 @@ public sealed partial class SubscriptionRefreshTests
                 var expected = version.ToString(CultureInfo.InvariantCulture);
                 var actual = Header(request, "X-AmneziaGeo-Version");
                 Assert.Equal(expected, actual);
+                if (BeforeRequest?.Invoke(request) is { } rejected)
+                {
+                    return new HttpResponseMessage(rejected);
+                }
+
                 Reports.Add(version);
                 if (LoseReport)
                 {
@@ -402,6 +414,11 @@ public sealed partial class SubscriptionRefreshTests
             var body = JsonSerializer.SerializeToUtf8Bytes(document, JsonSerializerOptions.Web);
             var format = DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
             var proof = _signer.SignData(body, HashAlgorithmName.SHA256, format);
+            if (document is PersonalManifest manifest && manifest.Version == InvalidSignatureVersion)
+            {
+                proof[0] ^= 1;
+            }
+
             var payload = Base64Url.EncodeToString(body);
             var signature = Base64Url.EncodeToString(proof);
             var message = new { senderId = _issuer, payload, signature };

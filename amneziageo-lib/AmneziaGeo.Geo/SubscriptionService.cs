@@ -78,6 +78,12 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
         if (PersonalInvitation.LooksLike(url))
         {
+            if (name == uri.Host && subscriptions.Any(item => item.Name == name))
+            {
+                var taken = subscriptions.Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                name = SubscriptionMerge.Unique(name, taken);
+            }
+
             var enrollment = new Subscription(name, url);
             var reader = Refresher();
             var synced = await reader.FirstReadAsync(enrollment, soleName, ct, XrayImportEnabled).ConfigureAwait(false);

@@ -175,6 +175,33 @@ public sealed class PersonalCodecTests : IDisposable
         Reject(payload);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("-4")]
+    [InlineData("021")]
+    [InlineData("xray-11111111-2222-3333-4444-555555555555")]
+    public void RejectsInvalidLegacyMember(string member)
+    {
+        var payload = Payload();
+        payload["items"]![0]!["legacyMember"] = member;
+        Reject(payload);
+    }
+
+    [Fact]
+    public void RejectsRemoteOrDuplicateLegacyMember()
+    {
+        var payload = Payload();
+        var rows = payload["items"]!;
+        rows[1]!["legacyMember"] = "xray-11111111-2222-3333-4444-555555555555";
+        Reject(payload);
+        rows[1]!["server"] = _issuer;
+        rows[1]!["protocol"] = "awg";
+        rows[1]!["legacyMember"] = "71";
+        rows[0]!["legacyMember"] = "71";
+        Reject(payload);
+    }
+
     [Fact]
     public void RejectsUnboundedMirrorSets()
     {

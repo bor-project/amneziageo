@@ -28,6 +28,7 @@ public sealed partial class SubscriptionRefresher
         public PersonalHistory History { get; } = new();
         public int Added { get; set; }
         public Dictionary<Guid, string> Errors { get; } = [];
+        public Dictionary<Guid, string> Files { get; } = [];
         public List<string> Changed { get; } = [];
         public List<string> Reconnect { get; } = [];
         public List<string> Removed { get; } = [];
@@ -323,6 +324,7 @@ public sealed partial class SubscriptionRefresher
     private static string PersonalError(Exception error) => error switch
     {
         InvalidOperationException { Message: XrayLinkCodec.ImportUnavailableMessageKey } => XrayLinkCodec.ImportUnavailableMessageKey,
+        InvalidOperationException { Message: SubscriptionEntry.AdoptionConflict } => SubscriptionEntry.AdoptionConflict,
         InvalidOperationException { Message: "configuration-update-stale" } => "configuration-update-stale",
         InvalidOperationException { Message: SubscriptionEntry.ConnectionInterrupted or "personal-http-429"
             or "personal-http-503" or "personal-http-404" or "personal-http-409" } => SubscriptionEntry.ConnectionInterrupted,

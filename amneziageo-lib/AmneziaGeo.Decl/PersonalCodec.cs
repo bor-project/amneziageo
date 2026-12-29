@@ -104,11 +104,14 @@ public static class PersonalCodec
 
         var ids = new HashSet<Guid>();
         var positions = new HashSet<int>();
+        var legacy = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in manifest.Items)
         {
             if (item is null || item.Id == Guid.Empty || item.Server == Guid.Empty
                 || item.Protocol is not ("awg" or "xray") || item.Order < 0 || item.Priority is < 0
                 || !ids.Add(item.Id) || !positions.Add(item.Order)
+                || item.LegacyMember is { } member && (item.Server != manifest.Issuer
+                    || !SubscriptionCodec.IsMember(member, item.Protocol) || !legacy.Add(member))
                 || item.Generation <= withdrawn.GetValueOrDefault(item.Id)
                 || !ValidContent(invitation, item))
             {

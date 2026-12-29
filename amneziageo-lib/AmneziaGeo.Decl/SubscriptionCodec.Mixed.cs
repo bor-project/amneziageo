@@ -143,7 +143,7 @@ public static partial class SubscriptionCodec
         }
     }
 
-    private static bool IsMember(string id, string protocol)
+    internal static bool IsMember(string id, string protocol)
     {
         if (protocol == "awg")
         {

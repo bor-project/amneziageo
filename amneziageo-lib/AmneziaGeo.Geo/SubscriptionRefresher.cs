@@ -228,6 +228,11 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             return Stale();
         }
 
+        if (!first && persisted is null && (subscription.FromHello || subscription.CacheScope.Length > 0))
+        {
+            return Stale();
+        }
+
         if (!first && persisted is not null && persisted != subscription)
         {
             if (persisted.Url != subscription.Url || persisted.Pin != subscription.Pin

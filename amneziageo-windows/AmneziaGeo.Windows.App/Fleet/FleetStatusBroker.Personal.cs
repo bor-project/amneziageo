@@ -161,7 +161,10 @@ internal static class PersonalPriorities
             var held = await store.GetSettingAsync(key, ct).ConfigureAwait(false);
             var manual = int.TryParse(held, NumberStyles.None, CultureInfo.InvariantCulture, out var slot);
             var local = manual ? slot : default(int?);
-            var entry = new PersonalSlot(profile.Name, profile.Priority, local);
+            var entry = new PersonalSlot(profile.Name, profile.Priority, local)
+            {
+                PreserveOrder = member.Profile?.Personal?.PreserveOrder == true,
+            };
             slots.Add(entry);
         }
 

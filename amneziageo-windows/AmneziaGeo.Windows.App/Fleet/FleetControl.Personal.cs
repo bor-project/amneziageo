@@ -62,7 +62,7 @@ internal sealed partial class FleetControl
 
     private void ApplyRecommendationsLocked(IReadOnlyList<PersonalSlot> profiles)
     {
-        var inherited = profiles.Where(profile => profile.LocalSlot is null).ToArray();
+        var inherited = profiles.Where(profile => profile.LocalSlot is null && !profile.PreserveOrder).ToArray();
         var ordered = inherited.OrderBy(profile => profile.Priority ?? int.MaxValue).ToArray();
         var shared = inherited.Select(profile => profile.Name).ToHashSet(StringComparer.Ordinal);
         foreach (var profile in profiles)
@@ -101,7 +101,8 @@ internal sealed partial class FleetControl
         (Guid Issuer, Guid Subscription) source,
         IReadOnlyList<PersonalSlot> backups)
     {
-        var allowed = backups.Where(item => item.LocalSlot > 0 || item.LocalSlot is null && item.Priority.HasValue)
+        var allowed = backups.Where(item => item.LocalSlot > 0 || item.LocalSlot is null
+                && (item.PreserveOrder || item.Priority.HasValue))
             .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
         lock (_gate)
         {
@@ -192,4 +193,7 @@ internal sealed partial class FleetControl
     }
 }
 
-internal sealed record PersonalSlot(string Name, int? Priority, int? LocalSlot);
+internal sealed record PersonalSlot(string Name, int? Priority, int? LocalSlot)
+{
+    internal bool PreserveOrder { get; init; }
+}

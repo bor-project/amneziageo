@@ -108,6 +108,7 @@ internal static class SubscriptionWords
     {
         var key = error switch
         {
+            SubscriptionEntry.AdoptionConflict => "Personal_AdoptionConflict",
             SubscriptionEntry.ConnectionInterrupted => "Personal_Interrupted",
             XrayLinkCodec.ImportUnavailableMessageKey => XrayLinkCodec.ImportUnavailableMessageKey,
             "configuration-update-stale" => "Personal_Stale",

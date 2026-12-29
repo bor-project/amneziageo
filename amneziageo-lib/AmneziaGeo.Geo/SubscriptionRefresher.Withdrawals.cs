@@ -37,7 +37,10 @@ public sealed partial class SubscriptionRefresher
                 continue;
             }
 
-            var retired = new PersonalProfileState(access.Server, access.Protocol, generation, string.Empty, null);
+            var retired = new PersonalProfileState(access.Server, access.Protocol, generation, string.Empty, null)
+            {
+                PreserveOrder = access.PreserveOrder,
+            };
             var profile = member.Profile with
             {
                 Personal = retired,

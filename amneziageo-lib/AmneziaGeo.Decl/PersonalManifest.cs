@@ -40,6 +40,9 @@ public sealed record PersonalItem(
 {
     public string Name { get; init; } = Name ?? string.Empty;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyMember { get; init; }
+
     public override string ToString() => Id.ToString("D");
 }
 

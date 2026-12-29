@@ -63,6 +63,11 @@ public sealed partial class SubscriptionRefresher
             selected ??= installed.SingleOrDefault(member => member.ConfigName == run.Request.Apply)?.MemberId;
         }
 
+        if (!run.Request.Preview && manifest.Items.Any(item => item.LegacyMember is not null))
+        {
+            await AdoptProfilesAsync(run, manifest, selected, ct).ConfigureAwait(false);
+        }
+
         foreach (var item in manifest.Items)
         {
             ct.ThrowIfCancellationRequested();
@@ -226,23 +231,12 @@ public sealed partial class SubscriptionRefresher
             return false;
         }
 
-        var identity = SubscriptionMerge.PersonalIdentity(text);
-        var applied = new PersonalProfileState(item.Server, item.Protocol, item.Generation, item.Revision!, item.Priority)
-        {
-            CredentialHash = identity,
-        };
-        var replacement = new SubscriptionProfile(key, item.Order)
-        {
-            Issuer = manifest.Issuer.ToString("D"),
-            SourceId = manifest.Subscription.ToString("D"),
-            AppliedHash = hash,
-            Variants = item.Protocol == "xray" ? file : string.Empty,
-            Personal = applied,
-        };
+        var preserveOrder = access?.PreserveOrder == true;
+        var replacement = InstalledProfile(manifest, item, text, file, hash, preserveOrder);
         if (needsEdit)
         {
             var reserved = prior ?? new SubscriptionMember(source.Name, key, name, false);
-            var pending = available && access is not null ? access : applied with { Revision = string.Empty };
+            var pending = available && access is not null ? access : replacement.Personal! with { Revision = string.Empty };
             var installing = pending with
             {
                 InstallingHash = hash,
@@ -298,6 +292,31 @@ public sealed partial class SubscriptionRefresher
         return true;
     }
 
+    private static SubscriptionProfile InstalledProfile(
+        PersonalManifest manifest,
+        PersonalItem item,
+        string text,
+        string file,
+        string hash,
+        bool preserveOrder)
+    {
+        var key = item.Id.ToString("D");
+        var identity = SubscriptionMerge.PersonalIdentity(text);
+        var applied = new PersonalProfileState(item.Server, item.Protocol, item.Generation, item.Revision!, item.Priority)
+        {
+            CredentialHash = identity,
+            PreserveOrder = preserveOrder,
+        };
+        return new SubscriptionProfile(key, item.Order)
+        {
+            Issuer = manifest.Issuer.ToString("D"),
+            SourceId = manifest.Subscription.ToString("D"),
+            AppliedHash = hash,
+            Variants = item.Protocol == "xray" ? file : string.Empty,
+            Personal = applied,
+        };
+    }
+
     private static bool RequiresCoordination(string current, string next)
     {
         var fields = ConfigurationRevision.Fields(current, next);
@@ -310,6 +329,11 @@ public sealed partial class SubscriptionRefresher
         PersonalProfileState? access,
         CancellationToken ct)
     {
+        if (run.Files.Remove(item.Id, out var verified))
+        {
+            return verified;
+        }
+
         if (access?.PendingRevision == item.Revision && access is { PendingFile.Length: > 0 })
         {
             var draft = StrictUtf8.GetBytes(access.PendingFile);

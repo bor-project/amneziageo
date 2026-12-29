@@ -73,11 +73,14 @@ public sealed record SubscriptionEntry(
 
     public const string NeedsOriginal = "configuration-needs-original";
 
+    public const string AdoptionConflict = "personal-adoption-conflict";
+
     public const string ConnectionInterrupted = "subscription-connection-interrupted";
 
     public static string ErrorMessage(string error) => error switch
     {
         XrayLinkCodec.ImportUnavailableMessageKey => IpcMessage.Key(XrayLinkCodec.ImportUnavailableMessageKey),
+        AdoptionConflict => IpcMessage.Key("Personal_AdoptionConflict"),
         NeedsOriginal => IpcMessage.Key("Agent_SubscriptionOriginalRequired"),
         ConnectionInterrupted => IpcMessage.Key("Agent_SubscriptionConnectionInterrupted"),
         _ => error,

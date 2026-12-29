@@ -3582,6 +3582,9 @@
   <data name="Personal_Interrupted" xml:space="preserve">
     <value>Связь прервалась. Проверьте сеть и повторите попытку.</value>
   </data>
+  <data name="Personal_AdoptionConflict" xml:space="preserve">
+    <value>Не удалось однозначно связать старую конфигурацию с устройством. Проверьте ссылку и назначение профиля у администратора, затем повторите обновление.</value>
+  </data>
   <data name="Personal_Stale" xml:space="preserve">
     <value>Профиль изменился. Обновите подписку.</value>
   </data>

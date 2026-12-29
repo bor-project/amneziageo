@@ -15,7 +15,8 @@ public sealed partial class SubscriptionRefreshTests
     private sealed class PersonalNode
     {
         public Guid Id { get; } = Guid.NewGuid();
-        public required Guid Server { get; init; }
+        public required Guid Server { get; set; }
+        public string? LegacyMember { get; set; }
         public required string Protocol { get; init; }
         public required string Name { get; set; }
         public required string File { get; set; }
@@ -40,7 +41,10 @@ public sealed partial class SubscriptionRefreshTests
             var name = Pending ? string.Empty : Name;
             var revision = Pending ? null : HashText(File);
             var url = Pending ? null : Path(root) + "?format=mixed";
-            return new PersonalItem(Id, Server, Protocol, Generation, order, Priority, state, name, revision, url);
+            return new PersonalItem(Id, Server, Protocol, Generation, order, Priority, state, name, revision, url)
+            {
+                LegacyMember = LegacyMember,
+            };
         }
     }
 
@@ -339,6 +343,28 @@ public sealed partial class SubscriptionRefreshTests
             var signed = Sign(report);
             var result = ChangeUsageSignature?.Invoke(signed) ?? signed;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(result) };
+        }
+
+        public string ExportLegacy()
+        {
+            var fingerprint = XrayHelloVerifier.Fingerprint(Vless);
+            var profile = Guid.Parse(LegacyXray[5..]);
+            var subscription = new string('a', 64);
+            var credential = new string('b', 64);
+            var ticket = new
+            {
+                purpose = "xray-hello-ticket-v1",
+                address = "https://issuer.example/api/hello",
+                signingKey = _key,
+                node = _issuer,
+                profile,
+                fingerprint,
+                subscription,
+                credential,
+            };
+            var envelope = Sign(ticket);
+            var encoded = Base64Url.EncodeToString(envelope);
+            return Vless.Replace("#Paris", $"&ag-hello={encoded}#Paris", StringComparison.Ordinal);
         }
 
         private byte[] Sign<T>(T document)

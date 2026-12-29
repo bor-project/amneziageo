@@ -45,7 +45,7 @@ internal sealed partial class WindowsFirewall
             var removed = _peerTransports.Keys.Except(requested).ToArray();
             if (removed.Length > 0)
             {
-                ChangePeerFilters(() =>
+                ChangeFilters(() =>
                 {
                     foreach (var endpoint in removed)
                     {
@@ -69,7 +69,7 @@ internal sealed partial class WindowsFirewall
             if (added.Length > 0)
             {
                 var pending = new Dictionary<(IPAddress Address, int Port, PeerEngine Engine), List<ulong>>();
-                ChangePeerFilters(() =>
+                ChangeFilters(() =>
                 {
                     foreach (var endpoint in added)
                     {
@@ -91,12 +91,12 @@ internal sealed partial class WindowsFirewall
         }
     }
 
-    private void ChangePeerFilters(Action change)
+    private void ChangeFilters(Action change)
     {
         var result = FwpmTransactionBegin0(_engine, 0);
         if (result != 0)
         {
-            throw new InvalidOperationException($"Peer filter transaction failed to start: 0x{result:X8}");
+            throw new InvalidOperationException($"Filter transaction failed to start: 0x{result:X8}");
         }
 
         var committed = false;
@@ -107,7 +107,7 @@ internal sealed partial class WindowsFirewall
             committed = result == 0;
             if (!committed)
             {
-                throw new InvalidOperationException($"Peer filter transaction failed to commit: 0x{result:X8}");
+                throw new InvalidOperationException($"Filter transaction failed to commit: 0x{result:X8}");
             }
         }
         finally

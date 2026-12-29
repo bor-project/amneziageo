@@ -5,13 +5,37 @@ using System.Text;
 
 namespace AmneziaGeo.Linux.App;
 
-internal sealed class VpnHandoff(AgentLog log, string device)
+internal sealed class VpnHandoff
 {
     private const string Table = "amneziageo_handoff";
     private readonly HashSet<IPEndPoint> _destinations = [];
     private readonly HashSet<IPEndPoint> _httpsOnly = [];
+    private readonly AgentLog _log;
+    private readonly string _device;
+    private bool _preparing;
+
+    /// <summary>
+    /// ctor
+    /// </summary>
+    public VpnHandoff(AgentLog log, string device)
+    {
+        _log = log;
+        _device = device;
+    }
 
     public bool Active { get; private set; }
+
+    public async Task<bool> BeginPreparationAsync()
+    {
+        if (!Active)
+        {
+            _preparing = await BeginAsync().ConfigureAwait(false);
+        }
+
+        return Active;
+    }
+
+    public Task EndPreparationAsync() => _preparing ? EndAsync() : Task.CompletedTask;
 
     public async Task<bool> BeginAsync()
     {
@@ -20,7 +44,7 @@ internal sealed class VpnHandoff(AgentLog log, string device)
             return true;
         }
 
-        if (device.Length is < 1 or > 15 || device.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_' or '.')))
+        if (_device.Length is < 1 or > 15 || _device.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_' or '.')))
         {
             return false;
         }
@@ -75,7 +99,7 @@ internal sealed class VpnHandoff(AgentLog log, string device)
         }
         catch (Exception ex) when (ex is SocketException or ArgumentException)
         {
-            log.Error("tunnel", "resolving a VPN server for the handoff failed", ex);
+            _log.Error("tunnel", "resolving a VPN server for the handoff failed", ex);
         }
     }
 
@@ -98,7 +122,7 @@ internal sealed class VpnHandoff(AgentLog log, string device)
             table inet {{Table}} {
                 chain guard {
                     type filter hook output priority -5; policy drop;
-                    oifname { "lo", "{{device}}" } accept
+                    oifname { "lo", "{{_device}}" } accept
                     ct direction reply accept
                     meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
                     udp sport 68 udp dport 67 accept
@@ -108,15 +132,16 @@ internal sealed class VpnHandoff(AgentLog log, string device)
                 }
                 chain passing {
                     type filter hook forward priority -5; policy drop;
-                    oifname "{{device}}" accept
+                    oifname "{{_device}}" accept
                     ct direction reply accept
                 }
             }
             """;
-        var result = await Shell.RunAsync("nft", CancellationToken.None, script).ConfigureAwait(false);
+        var input = script.ReplaceLineEndings("\n");
+        var result = await Shell.RunAsync("nft", CancellationToken.None, input).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
-            log.Warn("tunnel", $"could not protect the VPN handoff: {result.Output}");
+            _log.Warn("tunnel", $"could not protect the VPN handoff: {result.Output}");
             return false;
         }
 
@@ -133,12 +158,13 @@ internal sealed class VpnHandoff(AgentLog log, string device)
         var result = await Shell.RunAsync("nft", CancellationToken.None, "delete", "table", "inet", Table).ConfigureAwait(false);
         if (result.ExitCode != 0 && !startup)
         {
-            log.Warn("tunnel", $"could not release VPN handoff protection: {result.Output}");
+            _log.Warn("tunnel", $"could not release VPN handoff protection: {result.Output}");
             return;
         }
 
         _destinations.Clear();
         _httpsOnly.Clear();
         Active = false;
+        _preparing = false;
     }
 }

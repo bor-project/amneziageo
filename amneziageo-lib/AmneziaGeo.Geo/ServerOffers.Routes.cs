@@ -12,6 +12,32 @@ public sealed partial class ServerOffers
 
     public bool Importing(string name) => RouteApplication.Current(_store, name) is not null;
 
+    public async Task<bool> NeedsRouteHoldAsync(
+        string name,
+        string? text,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Importing(name) || OfferedRoutes.Required(text))
+        {
+            return true;
+        }
+
+        var offer = await OfferAsync(name, text, ct).ConfigureAwait(false);
+        if (offer.Routes is not null and not { State: "removed" } || Importing(name))
+        {
+            return true;
+        }
+
+        if (!XrayClientProfile.IsConfig(text))
+        {
+            return false;
+        }
+
+        var origin = await XrayOrigin.TargetAsync(_store, name, text, ct).ConfigureAwait(false);
+        return origin is SignedXrayTarget || Importing(name);
+    }
+
     public async Task<bool> WaitForImportAsync(string name, CancellationToken ct)
     {
         if (RouteApplication.Current(_store, name) is { } importing)

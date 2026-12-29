@@ -59,6 +59,7 @@ internal sealed class LinuxAgent : IDisposable
     private readonly AgentLog _log;
     private readonly SemaphoreSlim _commandGate = new(1, 1);
     private readonly ConnectionPreparation _connectionPreparation = new();
+    private CancellationTokenSource? _queuedDial;
     private readonly ConnectionPreparation _retryPathPreparation = new();
     private readonly Lock _retryPathGate = new();
     private readonly DeadlineSignal _retryPathWake = new();
@@ -1117,6 +1118,7 @@ internal sealed class LinuxAgent : IDisposable
         _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
         StopLossProbe();
         await _tunnel.DownAsync(ct).ConfigureAwait(false);
+        await _handoff.EndPreparationAsync().ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
     }
 
@@ -1582,7 +1584,11 @@ internal sealed class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<IpcAck> SetConnectionAsync(string desired, CancellationToken ct, string? target = null, bool retry = false)
+    private async Task<IpcAck> SetConnectionAsync(
+        string desired,
+        CancellationToken ct,
+        string? target = null,
+        bool retry = false)
     {
         _awaitingBackup = null;
         if (desired != "connect")
@@ -1595,8 +1601,13 @@ internal sealed class LinuxAgent : IDisposable
             return await ChangeConnectionAsync(desired, ct).ConfigureAwait(false);
         }
 
-        var attempt = _connectionPreparation.Begin(ct);
         var next = target ?? _selectedTarget;
+        if (next is not null && !await ProtectPreparationAsync(next, ct).ConfigureAwait(false))
+        {
+            return await RoutesUnavailableAsync().ConfigureAwait(false);
+        }
+
+        var attempt = _connectionPreparation.Begin(ct);
         if (!retry || !string.Equals(next, _boundTarget, StringComparison.Ordinal))
         {
             ClearRetryPath();
@@ -1606,7 +1617,8 @@ internal sealed class LinuxAgent : IDisposable
         _boundTarget = next;
         _boundStatus = ConnectionStatus.Connecting;
         _connectFailed = false;
-        var work = ConnectInBackgroundAsync(_connectWork, attempt, target);
+        _queuedDial = attempt;
+        var work = ConnectInBackgroundAsync(_connectWork, attempt, next);
         _connectWork = work;
         _ = work.ContinueWith(_ => _supervisorWake.Wake(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -1614,7 +1626,77 @@ internal sealed class LinuxAgent : IDisposable
         return new IpcAck(true, "connecting");
     }
 
-    private async Task ConnectInBackgroundAsync(Task previous, CancellationTokenSource attempt, string? target)
+    private async Task<bool> ProtectPreparationAsync(string name, CancellationToken ct)
+    {
+        if (_handoff.Active || _offers.Importing(name))
+        {
+            return await _handoff.BeginPreparationAsync().ConfigureAwait(false);
+        }
+
+        var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        if (text is null)
+        {
+            return true;
+        }
+
+        var required = await _offers.NeedsRouteHoldAsync(name, text, ct).ConfigureAwait(false);
+        return !required || await _handoff.BeginPreparationAsync().ConfigureAwait(false);
+    }
+
+    private async Task AllowProfileAsync(string text, CancellationToken ct)
+    {
+        if (XrayClientProfile.Read(text) is { } profile)
+        {
+            foreach (var endpoint in profile.Servers)
+            {
+                await _handoff.AllowAsync(endpoint.IdnHost, endpoint.Port, ct).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        var host = ConfigServices.Host(text);
+        var port = ConfigServices.EndpointPort(text);
+        await _handoff.AllowAsync(host, port, ct).ConfigureAwait(false);
+    }
+
+    private async Task AllowHelloAsync(string name, string text, CancellationToken ct)
+    {
+        var target = await XrayOrigin.TargetAsync(_store, name, text, ct).ConfigureAwait(false);
+        if (target is SignedXrayTarget signed && Uri.TryCreate(signed.Ticket.Address, UriKind.Absolute, out var address))
+        {
+            await _handoff.AllowAsync(address.IdnHost, address.Port, ct, httpsOnly: true).ConfigureAwait(false);
+        }
+        else if (target is ServiceTarget service)
+        {
+            var transport = await _store.GetConfigTransportAsync(name, ct).ConfigureAwait(false);
+            var offer = await _offers.OfferAsync(name, text, ct).ConfigureAwait(false);
+            var advertised = offer.ServicesPort();
+            var ports = new[] { service.Port, transport?.ServicesPort ?? 0, advertised };
+            foreach (var port in ports.Distinct())
+            {
+                await _handoff.AllowAsync(service.Host, port, ct, httpsOnly: true).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<IpcAck> RoutesUnavailableAsync()
+    {
+        await _handoff.EndPreparationAsync().ConfigureAwait(false);
+        ClearRetryPath();
+        _desiredConnected = false;
+        _connectFailed = true;
+        _connectFailReason = nameof(ConnectFailureReason.ServerRoutesUnavailable);
+        _boundStatus = ConnectionStatus.Failed;
+        await PushAsync(CancellationToken.None).ConfigureAwait(false);
+        var message = IpcMessage.Key(OfferedRoutes.Unavailable);
+        return new IpcAck(false, message);
+    }
+
+    private async Task ConnectInBackgroundAsync(
+        Task previous,
+        CancellationTokenSource attempt,
+        string? target)
     {
         await Task.Yield();
         try
@@ -1624,6 +1706,12 @@ internal sealed class LinuxAgent : IDisposable
             {
                 try
                 {
+                    if (_queuedDial != attempt)
+                    {
+                        return;
+                    }
+
+                    _queuedDial = null;
                     attempt.Token.ThrowIfCancellationRequested();
                     await ChangeConnectionAsync("connect", attempt.Token, target).ConfigureAwait(false);
                 }
@@ -1632,6 +1720,7 @@ internal sealed class LinuxAgent : IDisposable
                     _desiredConnected = false;
                     ClearRetryPath();
                     await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
+                    await _handoff.EndPreparationAsync().ConfigureAwait(false);
                     StopLossProbe();
                     _session.Closed();
                     _boundTarget = null;
@@ -1641,6 +1730,7 @@ internal sealed class LinuxAgent : IDisposable
                 catch (Exception ex)
                 {
                     _log.Error("agent", "connection preparation failed", ex);
+                    await _handoff.EndPreparationAsync().ConfigureAwait(false);
                     ClearRetryPath();
                     _connectFailed = true;
                     _connectFailReason = nameof(ConnectFailureReason.TunnelSetupFailed);
@@ -1668,6 +1758,7 @@ internal sealed class LinuxAgent : IDisposable
     {
         if (desired == "disconnect")
         {
+            _queuedDial = null;
             _activeVpn = null;
             _failedVpn = null;
             if (keepGuard)
@@ -1703,6 +1794,12 @@ internal sealed class LinuxAgent : IDisposable
 
         var configName = target ?? _selectedTarget;
         ct.ThrowIfCancellationRequested();
+        if (configName is not null && _handoff.Active && _offers.Importing(configName))
+        {
+            var names = new[] { configName };
+            await AllowPublisherAsync(null, names).ConfigureAwait(false);
+        }
+
         if (configName is not null && !await _offers.WaitForImportAsync(configName, ct).ConfigureAwait(false))
         {
             return await RoutesUnavailableAsync().ConfigureAwait(false);
@@ -1711,6 +1808,7 @@ internal sealed class LinuxAgent : IDisposable
         var config = configName is null ? null : await _store.GetConfigTextAsync(configName, ct).ConfigureAwait(false);
         if (configName is null || config is null)
         {
+            await _handoff.EndPreparationAsync().ConfigureAwait(false);
             ClearRetryPath();
             _connectFailed = true;
             _connectFailReason = (configName is null ? ConnectFailureReason.NoTargetSelected : ConnectFailureReason.ConfigMissing).ToString();
@@ -1734,7 +1832,8 @@ internal sealed class LinuxAgent : IDisposable
         {
             StopLossProbe();
             await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
-            await _handoff.AllowAsync(ConfigServices.Host(config), ConfigServices.EndpointPort(config), ct).ConfigureAwait(false);
+            await AllowProfileAsync(config, ct).ConfigureAwait(false);
+            await AllowHelloAsync(configName, config, ct).ConfigureAwait(false);
         }
 
         var offer = ServerOffer.None;
@@ -1748,17 +1847,6 @@ internal sealed class LinuxAgent : IDisposable
             return await RoutesUnavailableAsync().ConfigureAwait(false);
         }
 
-        async Task<IpcAck> RoutesUnavailableAsync()
-        {
-            ClearRetryPath();
-            _desiredConnected = false;
-            _connectFailed = true;
-            _connectFailReason = nameof(ConnectFailureReason.ServerRoutesUnavailable);
-            _boundStatus = ConnectionStatus.Failed;
-            await PushAsync(ct).ConfigureAwait(false);
-            var message = IpcMessage.Key(OfferedRoutes.Unavailable);
-            return new IpcAck(false, message);
-        }
         ct.ThrowIfCancellationRequested();
         await KeepServerListsAsync(configName, ct).ConfigureAwait(false);
         var routing = await TunnelRouting.LoadAsync(_store, configName, ct).ConfigureAwait(false);
@@ -1862,6 +1950,7 @@ internal sealed class LinuxAgent : IDisposable
         ct.ThrowIfCancellationRequested();
         if (failure is { } refusal)
         {
+            await _handoff.EndPreparationAsync().ConfigureAwait(false);
             if (DialPathProbe.IsNetworkFailure(refusal.Reason))
             {
                 _retryAttempt++;
@@ -2382,7 +2471,7 @@ internal sealed class LinuxAgent : IDisposable
     }
 
     private async Task AllowPublisherAsync(
-        (Guid Issuer, Guid Subscription) source,
+        (Guid Issuer, Guid Subscription)? source,
         IReadOnlyList<string> names)
     {
         var timeout = TimeSpan.FromSeconds(4);
@@ -2400,14 +2489,22 @@ internal sealed class LinuxAgent : IDisposable
             }
 
             var invitation = PersonalInvitation.Parse(state.Invitation);
-            if (invitation.Issuer != source.Issuer || invitation.Subscription != source.Subscription)
+            if (source is { } expected &&
+                (invitation.Issuer != expected.Issuer || invitation.Subscription != expected.Subscription))
+            {
+                return;
+            }
+
+            var endpointUri = invitation.Endpoint;
+            await _handoff.AllowAsync(endpointUri.IdnHost, endpointUri.Port, ct, httpsOnly: true).ConfigureAwait(false);
+            if (state.Envelope.Length == 0)
             {
                 return;
             }
 
             var bytes = Encoding.UTF8.GetBytes(state.Envelope);
             var verified = PersonalCodec.Verify(invitation, bytes, held.Offered, state.Device, state.Version, held.Offered);
-            var addresses = verified.Mirrors.Prepend(invitation.Endpoint.AbsoluteUri).Distinct(StringComparer.Ordinal);
+            var addresses = verified.Mirrors.Distinct(StringComparer.Ordinal);
             foreach (var address in addresses)
             {
                 var endpoint = new Uri(address);

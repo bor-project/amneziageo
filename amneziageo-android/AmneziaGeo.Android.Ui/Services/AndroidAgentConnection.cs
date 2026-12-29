@@ -216,6 +216,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private readonly ScheduleSignal _geoSchedule = new();
     private readonly SemaphoreSlim _geoDownloadGate = new(1, 1);
     private readonly ConnectionPreparation _connectionPreparation = new();
+    private ParcelFileDescriptor? _preparationTun;
+    private ParcelFileDescriptor? _awaitingRoutes;
     private bool _alwaysOn;
     private bool _alwaysOnLockdown;
     private LocalProxyOptions _proxyOptions = new();
@@ -433,6 +435,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
         _disposed = true;
         _connectionPreparation.Cancel();
+        ReleasePreparationTun();
         _geoChecks.Cancel();
         MainActivity.Resumed -= SyncTunnelState;
         MainActivity.Resumed -= _geoSchedule.Notify;
@@ -856,6 +859,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         if (desired == "disconnect")
         {
             _connectionPreparation.Cancel();
+            ReleasePreparationTun();
             return await ChangeConnectionAsync(desired, CancellationToken.None).ConfigureAwait(false);
         }
 
@@ -934,6 +938,112 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             return Fail();
         }
 
+        var preparing = await NeedsPreparationTunAsync(configName, ct).ConfigureAwait(false);
+        if (!preparing)
+        {
+            return await ConnectProfileAsync(configName, target, ct).ConfigureAwait(false);
+        }
+
+        var granted = await EnsureVpnPermissionAsync().WaitAsync(ct).ConfigureAwait(false);
+        if (!granted)
+        {
+            SetConnectFailure(nameof(ConnectFailureReason.PermissionDenied), string.Empty);
+            PushSnapshot();
+            return new IpcAck(false, "vpn permission denied");
+        }
+
+        var tun = await RoutePreparationService.OpenAsync(ct).ConfigureAwait(false);
+        if (tun is null)
+        {
+            SetConnectFailure(nameof(ConnectFailureReason.ServerRoutesUnavailable), string.Empty);
+            PushSnapshot();
+            var unavailable = IpcMessage.Key(OfferedRoutes.Unavailable);
+            return new IpcAck(false, unavailable);
+        }
+
+        var started = false;
+        ParcelFileDescriptor? InstallGuard()
+        {
+            Volatile.Write(ref _awaitingRoutes, tun);
+            return Interlocked.Exchange(ref _preparationTun, tun);
+        }
+
+        try
+        {
+            var previous = _connectionPreparation.Start(ct, InstallGuard);
+            ClosePreparationTun(previous);
+        }
+        catch (System.OperationCanceledException)
+        {
+            ClosePreparationTun(tun);
+            throw;
+        }
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await ConnectProfileAsync(configName, target, ct).ConfigureAwait(false);
+            started = result.Ok;
+            return result;
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _awaitingRoutes, null, tun);
+            if (!started)
+            {
+                ReleasePreparationTun(tun);
+            }
+        }
+    }
+
+    private async Task<bool> NeedsPreparationTunAsync(string name, CancellationToken ct)
+    {
+        if (_active && VpnBridge.IsRunning(Application.Context))
+        {
+            return false;
+        }
+
+        var text = _configs.GetValueOrDefault(name);
+        return await _offers.NeedsRouteHoldAsync(name, text, ct).ConfigureAwait(false);
+    }
+
+    private void ReleasePreparationTun(ParcelFileDescriptor? expected = null)
+    {
+        var held = expected is null
+            ? Interlocked.Exchange(ref _preparationTun, null)
+            : Interlocked.CompareExchange(ref _preparationTun, null, expected);
+        if (held is not null && (expected is null || ReferenceEquals(expected, held)))
+        {
+            Interlocked.CompareExchange(ref _awaitingRoutes, null, held);
+            ClosePreparationTun(held);
+        }
+    }
+
+    private void ClosePreparationTun(ParcelFileDescriptor? tun)
+    {
+        if (tun is null)
+        {
+            return;
+        }
+
+        using (tun)
+        {
+            try
+            {
+                tun.Close();
+            }
+            catch (Java.IO.IOException ex)
+            {
+                _log.Error("agent", "route preparation close failed", ex);
+            }
+        }
+    }
+
+    private async Task<IpcAck> ConnectProfileAsync(
+        string configName,
+        string? target,
+        CancellationToken ct)
+    {
         if (!await _offers.WaitForImportAsync(configName, ct).ConfigureAwait(false))
         {
             SetConnectFailure(nameof(ConnectFailureReason.ServerRoutesUnavailable), string.Empty);
@@ -1637,6 +1747,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     // Restores the VPN state after the tunnel process exits.
     private bool LookAtTunnel()
     {
+        if (Volatile.Read(ref _awaitingRoutes) is not null)
+        {
+            return true;
+        }
+
         var running = VpnBridge.IsRunning(Application.Context);
         if (ReconcileDisconnect(running))
         {
@@ -1796,6 +1911,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     private void OnVpnStateChanged(VpnStage stage, string? detail, string? reason = null, int retry = 0,
         DialPathIssue retryPathIssue = DialPathIssue.None)
     {
+        if (stage is VpnStage.Connected or VpnStage.Failed or VpnStage.Disconnected)
+        {
+            ReleasePreparationTun();
+        }
+
         if (stage is VpnStage.Connecting or VpnStage.Connected && !_dialWanted && !VpnBridge.HasRequest())
         {
             VpnBridge.RequestStop(Application.Context);

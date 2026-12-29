@@ -240,6 +240,21 @@ internal sealed partial class ConfigRunner(
         }
     }
 
+    private WindowsFirewall? OpenRouteHold()
+    {
+        try
+        {
+            var interfaces = WindowsFirewall.DirectInterfaces();
+            var local = routes.LocalSubnets();
+            return WindowsFirewall.HoldServerRoutes(guardLogger, local, interfaces);
+        }
+        catch (NetworkInformationException ex)
+        {
+            logger.LogWarning(ex, "Cannot identify interfaces for pending VPN routes");
+            return null;
+        }
+    }
+
     private async Task RunSessionAsync(string config, CancellationToken ct)
     {
         _settings = await settingsStore.LoadAsync(ct);
@@ -258,7 +273,10 @@ internal sealed partial class ConfigRunner(
             return;
         }
 
-        if (!await broker.ConnectedOffers.WaitForImportAsync(config, ct).ConfigureAwait(false))
+        var offers = broker.ConnectedOffers;
+        using var routeHold = new ServerRouteHold(OpenRouteHold);
+        var importing = offers.Importing(config);
+        if (!routeHold.Ensure(importing) || !await offers.WaitForImportAsync(config, ct).ConfigureAwait(false))
         {
             await SetStateAsync("disconnected").ConfigureAwait(false);
             control.FailConnect(ConnectFailureReason.ServerRoutesUnavailable, string.Empty);
@@ -267,6 +285,7 @@ internal sealed partial class ConfigRunner(
 
         if (!await configRepo.ExistsAsync(config, ct).ConfigureAwait(false))
         {
+            routeHold.Dispose();
             logger.LogError("configuration {Config} is no longer in the library; the connection cannot start until it is imported again", config);
             await SetStateAsync("disconnected");
 
@@ -281,6 +300,14 @@ internal sealed partial class ConfigRunner(
         }
 
         var text = await store.GetConfigTextAsync(config, ct).ConfigureAwait(false);
+        var required = await offers.NeedsRouteHoldAsync(config, text, ct).ConfigureAwait(false);
+        if (!routeHold.Ensure(required))
+        {
+            await SetStateAsync("disconnected").ConfigureAwait(false);
+            control.FailConnect(ConnectFailureReason.ServerRoutesUnavailable, string.Empty);
+            return;
+        }
+
         _isXray = XrayClientProfile.IsConfig(text);
         ReapForeignTunnels(roster.Standing(config));
         Stop(config);
@@ -310,6 +337,7 @@ internal sealed partial class ConfigRunner(
             return;
         }
 
+        routeHold.Dispose();
         config = dialled.Config;
 
         logger.LogInformation("connected through {Config}; traffic now follows the routing rules", config);

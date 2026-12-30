@@ -77,9 +77,11 @@ internal partial class AgentStatusBroker
 
             ct.ThrowIfCancellationRequested();
             var token = CancellationToken.None;
+            var selections = VpnNodeSelections.For(scope.Store);
             foreach (var name in names)
             {
                 await profiles.WithdrawConfigAsync(name, token).ConfigureAwait(false);
+                selections.Clear(name);
                 await scope.Store.RemoveTunnelStateAsync(name, token).ConfigureAwait(false);
             }
 

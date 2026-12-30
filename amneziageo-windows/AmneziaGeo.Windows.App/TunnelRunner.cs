@@ -231,13 +231,19 @@ internal sealed partial class TunnelRunner(
             await store.RemoveSettingAsync(dialKey).ConfigureAwait(false);
         }
 
-        var node = await store.GetSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false) ?? string.Empty;
+        var nodeKey = TunnelPaths.VpnNodeKey(name);
+        var node = await store.GetSettingAsync(nodeKey).ConfigureAwait(false) ?? string.Empty;
         var isXray = XrayClientProfile.IsConfig(config);
-        var linked = !isXray && node.Length > 0;
+        var linked = node.Length > 0;
         var authorityText = config;
         if (linked)
         {
-            await store.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name)).ConfigureAwait(false);
+            await store.RemoveSettingAsync(nodeKey).ConfigureAwait(false);
+            if (isXray)
+            {
+                throw new ConnectFailureException(ConnectFailureReason.NoVpnNode, "The linked VPN server is unavailable.");
+            }
+
             config = await LinkedVpn.ResolveAsync(store, name, config, node, CancellationToken.None,
                 (context, token) => ConnectNodeAsync(context.DnsEndPoint, dial, token)).ConfigureAwait(false)
                 ?? throw new ConnectFailureException(ConnectFailureReason.UnderlayUnreachable, "The linked VPN server is unavailable.");

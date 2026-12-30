@@ -381,6 +381,32 @@ internal sealed partial class FleetStatusBroker(
     }
 
     /// <inheritdoc/>
+    protected override bool AnotherVpnOwner => mode.MultiServer
+        ? fleet.Wanted.Count > 0 && !RunsSet()
+        : base.AnotherVpnOwner;
+
+    protected override AgentControl? VpnMember(string name)
+    {
+        if (!mode.MultiServer)
+        {
+            return base.VpnMember(name);
+        }
+
+        return fleet.Wanted.Contains(name) ? live.Of(name) : null;
+    }
+
+    protected override Task<IpcAck> ConnectNodeAsync(string name, CancellationToken ct)
+    {
+        if (!mode.MultiServer)
+        {
+            return base.ConnectNodeAsync(name, ct);
+        }
+
+        var target = new[] { name };
+        return ConnectAsync(name, target, ct);
+    }
+
+    /// <inheritdoc/>
     protected override IReadOnlyCollection<string> RunningMembers()
     {
         if (!mode.MultiServer)
@@ -474,9 +500,16 @@ internal sealed partial class FleetStatusBroker(
         // brings back the ones that stood. One server is asked for by its own card instead.
         if (!connect)
         {
+            var stopping = fleet.Wanted;
             if (!fleet.TakeAllDown())
             {
                 return new IpcAck(true, "nothing stands");
+            }
+
+            var selections = VpnNodeSelections.For(owner.Store);
+            foreach (var name in stopping)
+            {
+                selections.Clear(name);
             }
 
             log.LogInformation("the set was taken down as a whole; it comes back up on {Names}", string.Join(", ", fleet.Resume));
@@ -555,6 +588,8 @@ internal sealed partial class FleetStatusBroker(
             return new IpcAck(true, $"not asked for: {name}");
         }
 
+        var selections = VpnNodeSelections.For(owner.Store);
+        selections.Clear(name);
         log.LogInformation("'{Name}' is no longer asked for; the machine is asked for {Count} tunnel(s)", name, fleet.Wanted.Count);
         return new IpcAck(true, "disconnecting");
     }
@@ -723,6 +758,7 @@ internal sealed partial class FleetStatusBroker(
             return entry with
             {
                 Status = ConnectionStatus.Idle,
+                ActiveVpnNode = null,
                 HandshakeAgeSeconds = -1,
                 RxBitsPerSecond = 0,
                 TxBitsPerSecond = 0,
@@ -736,9 +772,13 @@ internal sealed partial class FleetStatusBroker(
 
         var link = standing.Link;
         var now = standing.Now;
+        var current = Status(entry.Name, states) ?? ConnectionStatus.Connecting;
+        var status = DisplayStatus(current);
+        var node = status == ConnectionStatus.Connected ? standing.ActiveVpnNodeFor(entry.Name) : null;
         return entry with
         {
-            Status = DisplayStatus(Status(entry.Name, states) ?? ConnectionStatus.Connecting),
+            Status = status,
+            ActiveVpnNode = node,
             HandshakeAgeSeconds = standing.HandshakeAge,
             RxBitsPerSecond = link.RxBitsPerSecond,
             TxBitsPerSecond = link.TxBitsPerSecond,

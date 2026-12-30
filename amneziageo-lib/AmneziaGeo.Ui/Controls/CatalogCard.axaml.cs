@@ -49,6 +49,8 @@ internal sealed partial class CatalogCard : UserControl
 
     private bool _menued;
 
+    private bool _focusPending;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -62,6 +64,7 @@ internal sealed partial class CatalogCard : UserControl
         FacePart.Focusable = UiPlatform.WalksFocus;
         _reorder = new ListReorder<ConfigItemViewModel>(this, FacePart, MovePart, FooterPart, MoveFramePart, ReorderPart,
             () => (DataContext as ConfigItemViewModel)?.Name ?? string.Empty, () => Sheet, ConnectPart, RefreshPart);
+        NodesPart.ContainerPrepared += (_, _) => ScheduleNodeFocus();
         ApplyStopFocus();
 
         // Тоннельно: жест читается раньше, чем его возьмёт кнопка карточки.
@@ -148,6 +151,7 @@ internal sealed partial class CatalogCard : UserControl
     {
         base.OnAttachedToVisualTree(e);
         _reorder.Attach();
+        LoadNodes();
         Dispatcher.UIThread.Post(ApplyStopFocus, DispatcherPriority.Loaded);
     }
 
@@ -172,11 +176,23 @@ internal sealed partial class CatalogCard : UserControl
         if (change.Property == DataContextProperty)
         {
             _reorder.Refresh();
+            if (IsLoaded)
+            {
+                LoadNodes();
+            }
         }
 
         if (change.Property == DropCommandProperty)
         {
             _reorder.Dropped = DropCommand;
+        }
+    }
+
+    private void LoadNodes()
+    {
+        if (DataContext is ConfigItemViewModel item)
+        {
+            item.Linked.EnsureLoaded();
         }
     }
 
@@ -234,6 +250,11 @@ internal sealed partial class CatalogCard : UserControl
         }
 
         if (!_entered)
+        {
+            return;
+        }
+
+        if (e.Source is TextBox && e.Key is Key.Left or Key.Right)
         {
             return;
         }
@@ -376,6 +397,10 @@ internal sealed partial class CatalogCard : UserControl
         var extras = ExtraStops();
         var tags = TagsPart.Presses();
         AddRow([.. extras, .. tags, MovePart, SettingsPart]);
+        foreach (var nodes in NodeRows())
+        {
+            AddRow(nodes);
+        }
         return rows;
 
         void AddRow(List<Control> controls)
@@ -398,10 +423,37 @@ internal sealed partial class CatalogCard : UserControl
         MovePart.Focusable = stop;
         SettingsPart.Focusable = stop;
         TagsPart.Stops = stop;
+        foreach (var row in NodeRows())
+        {
+            foreach (var control in row)
+            {
+                control.Focusable = stop;
+            }
+        }
         foreach (var extra in ExtraStops())
         {
             extra.Focusable = stop;
         }
+    }
+
+    private void ScheduleNodeFocus()
+    {
+        if (_focusPending || !UiPlatform.WalksFocus)
+        {
+            return;
+        }
+
+        _focusPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _focusPending = false;
+            ApplyStopFocus();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private IEnumerable<List<Control>> NodeRows()
+    {
+        return NodesPart.GetVisualDescendants().OfType<VpnNodeCard>().SelectMany(card => card.FocusRows());
     }
 
     // Кнопки, добавленные оболочкой в подвал карточки.

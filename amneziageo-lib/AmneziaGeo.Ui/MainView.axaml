@@ -274,9 +274,9 @@
                             <Grid Grid.Column="1" Grid.ColumnSpan="2" ColumnDefinitions="Auto,*" ColumnSpacing="6">
                               <controls:CardTags Classes="protocols aligned" Tags="{Binding ProfileTags}"
                                                  IsHitTestVisible="False" Stops="False" VerticalAlignment="Center" />
-                              <TextBlock Grid.Column="1" Classes="profilename" Text="{Binding Name}"
+                              <TextBlock Grid.Column="1" Classes="profilename" Text="{Binding HomeName}"
                                          VerticalAlignment="Center" FontSize="13.5" FontWeight="SemiBold"
-                                         TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+                                         TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding HomeName}" />
                             </Grid>
                             <Button Grid.Row="1" Grid.Column="1" Classes="rolebadge" Classes.primary="{Binding IsPrimary}"
                                     HorizontalAlignment="Left" VerticalAlignment="Center" IsEnabled="{Binding RolesFree}"
@@ -374,7 +374,7 @@
                           <Panel>
                             <TextBlock IsVisible="{Binding IsNone}" Text="{l:Tr ConfigChoice_NoneLabel}" />
                             <TextBlock IsVisible="{Binding IsReal}" Classes="profilename"
-                                       Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                                       Text="{Binding Config.HomeName, FallbackValue=''}" TextTrimming="CharacterEllipsis" />
                           </Panel>
                         </DataTemplate>
                       </controls:AdaptiveComboBox.SelectionBoxItemTemplate>

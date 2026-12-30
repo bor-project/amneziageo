@@ -308,6 +308,7 @@ public sealed partial class GeoVpnService : VpnService
     private Task _dialing = Task.CompletedTask;
     private VpnRequest? _dialRequest;
     private string? _activeVpnId;
+    private VpnPriorityEntry? _dialNode;
     private bool _dialRepair;
     private readonly object _releaseGate = new();
 
@@ -1095,42 +1096,46 @@ public sealed partial class GeoVpnService : VpnService
     private async Task<DialOutcome> BringUpRequestAsync(GeoRoutingPlan plan, VpnRequest request, SignalPlace? signal,
         bool repair, string? failedId, CancellationToken ct)
     {
+        _dialNode = null;
         var activePlan = plan.WithServer(request.ServerPlan);
         if (XrayClientProfile.Read(request.Config) is { } xray)
         {
             return await BringUpXrayAsync(activePlan, request, xray, ct).ConfigureAwait(false);
         }
 
-        if (repair && VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
+        if (VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
         {
-            request = request with { Linked = current.Linked };
+            request = request with { Linked = current.Linked, VpnSelection = current.VpnSelection };
         }
 
         var direct = request.TransportProxy is null && request.ProxyCandidates is null
             && string.IsNullOrEmpty(request.WsHost) && string.IsNullOrEmpty(request.TransportProxyFault);
         var nodes = LinkedVpn.List(direct ? request.Linked : null, request.Config);
-        if (nodes.Length < 2)
+        var selection = request.VpnSelection;
+        if (nodes.Length < 2 && selection is null)
         {
             _activeVpnId = null;
             return await OriginalAsync(ct).ConfigureAwait(false);
         }
 
-        var result = await LinkedVpnDial.RunAsync(nodes, AttemptAsync, ct, failedId).ConfigureAwait(false);
+        var result = await LinkedVpnDial.RunAsync(nodes, AttemptAsync, ct, failedId, selection, OnFallback).ConfigureAwait(false);
         return _hold.Active && result.Reason == ConnectFailureReason.NoVpnNode
             ? DialOutcome.Failed(ConnectFailureReason.NoHandshake, "No available VPN server")
             : result;
 
+        void OnFallback()
+        {
+            VpnBridge.ChangeVpnSelection(request.SessionId, selection, null);
+        }
+
         async Task<DialOutcome> AttemptAsync(LinkedVpnNode node, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            _dialNode = new VpnPriorityEntry(node.Id, node.Host, node.Port);
             var outcome = node.Original
                 ? await OriginalAsync(token).ConfigureAwait(false)
                 : await AlternateAsync(node, token).ConfigureAwait(false);
-            if (outcome.Up)
-            {
-                _activeVpnId = node.Id;
-            }
-            else if (IsCurrentSession(request.SessionId))
+            if (!outcome.Up && IsCurrentSession(request.SessionId))
             {
                 Release();
             }
@@ -1329,6 +1334,12 @@ public sealed partial class GeoVpnService : VpnService
             if (_preparation?.Session == request.SessionId)
             {
                 _preparation = null;
+            }
+
+            _activeVpnId = _dialNode?.Id;
+            if (_dialNode is { } connected)
+            {
+                VpnBridge.SetRunningVpnNode(sessionId, connected);
             }
 
             Publish(VpnStage.Connected, request.Name);

@@ -25,14 +25,16 @@
   </UserControl.Styles>
 
   <!-- Место туннеля: бейдж на строке состояния, список мест падает из него. -->
-  <Button Classes="rolebadge" Classes.primary="{Binding IsPrimary}" IsEnabled="{Binding RolesFree}"
+  <Button Classes="rolebadge catalogslot" Classes.primary="{Binding IsPrimary}" IsEnabled="{Binding RolesFree}"
           HorizontalAlignment="Left" VerticalAlignment="Center" Click="OnPickSlot">
-    <StackPanel Orientation="Horizontal" Spacing="4">
+    <Grid ColumnDefinitions="13,*,13">
       <Ellipse Classes="usagelamp" IsVisible="{Binding IsCarrier}" VerticalAlignment="Center"
-               Fill="{DynamicResource AgAccentBrush}" Stroke="{DynamicResource AgAccentBrush}"
+               HorizontalAlignment="Left" Fill="{DynamicResource AgAccentBrush}" Stroke="{DynamicResource AgAccentBrush}"
                ToolTip.Tip="{l:Tr Main_ActiveVpn}" AutomationProperties.Name="{l:Tr Main_ActiveVpn}" />
-      <TextBlock Text="{Binding SlotText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-      <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />
-    </StackPanel>
+      <TextBlock Grid.Column="1" Text="{Binding SlotText}" FontSize="11.5" FontWeight="SemiBold"
+                 TextAlignment="Center" VerticalAlignment="Center" />
+      <PathIcon Grid.Column="2" Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9"
+                HorizontalAlignment="Right" VerticalAlignment="Center" />
+    </Grid>
   </Button>
 </UserControl>

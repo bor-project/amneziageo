@@ -778,16 +778,7 @@ internal partial class ConnectionViewModel : ViewModelBase
     /// </summary>
     public ActionSheetViewModel Sheet => _host.Sheet;
 
-    protected virtual string ReadActiveVpn(StatusSnapshot snapshot)
-    {
-        if (snapshot.MultiServer || snapshot.BoundStatus != ConnectionStatus.Connected)
-        {
-            return string.Empty;
-        }
-
-        var active = snapshot.Configs.FirstOrDefault(entry => entry.Name == snapshot.BoundTarget);
-        return active?.ActiveVpnNode?.DisplayAddress ?? string.Empty;
-    }
+    protected virtual string ReadActiveVpn(StatusSnapshot snapshot) => string.Empty;
 
     /// <summary>
     /// Applies the connection state, active-config matching, and top-center notice from the snapshot. Runs

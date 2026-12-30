@@ -127,14 +127,17 @@ public sealed class XrayPresentationTests
     {
         var row = new ConfigItemViewModel { IsXray = true };
         Assert.False(row.Profile.CanConnect);
-        var xray = Assert.Single(row.Tags);
+        var xray = Assert.Single(row.ProfileTags);
+        Assert.Empty(row.Tags);
         Assert.Equal("Xray", xray.Text);
         Assert.True(xray.IsXray);
         Assert.False(xray.Interactive);
         row.IsXray = false;
         Assert.True(row.Profile.CanConnect);
         Assert.True(row.Profile.SupportsTransportProxy);
-        var wg = Assert.Single(row.Tags.Where(tag => tag.IsAmneziaWg));
+        var wg = Assert.Single(row.ProfileTags);
+        Assert.True(wg.IsAmneziaWg);
+        Assert.DoesNotContain(row.Tags, tag => tag.IsAmneziaWg || tag.IsXray);
         Assert.Equal("AmneziaWG", wg.Text);
         Assert.False(wg.Interactive);
     }

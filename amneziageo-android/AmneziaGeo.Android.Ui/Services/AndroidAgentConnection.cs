@@ -22,7 +22,7 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// In-process agent for the Android head: persists configs, projects status snapshots, and drives
 /// the tunnel through <see cref="GeoVpnService"/>.
 /// </summary>
-internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSource, ILogFollowSource
+internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSampleSource, ILogFollowSource
 {
     private readonly Dictionary<string, string> _configs = new(StringComparer.Ordinal);
     private readonly ConfigNameClaims _configNames;
@@ -312,7 +312,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     // Whether the tunnel of a config is up now: the hello then goes inside it.
     private bool Carries(string config) =>
-        _boundStatus == ConnectionStatus.Connected && string.Equals(_boundTarget, config, StringComparison.Ordinal);
+        (_activeVpnNode?.Id is null or LinkedVpn.Original)
+        && _boundStatus == ConnectionStatus.Connected && string.Equals(_boundTarget, config, StringComparison.Ordinal);
 
     // Returns the address the tunnel of a config dials, as the network under the tunnel names its server.
     private async Task<string?> DialedAsync(string config, CancellationToken ct)
@@ -597,18 +598,10 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
             case IpcContract.OpListVpnNodes:
             case IpcContract.OpPrioritizeVpnNode:
-            {
-                await EnsureInitAsync().ConfigureAwait(false);
-                var configText = args.Count > 0 && args[0] is { Length: > 0 } name ? _configs.GetValueOrDefault(name) : null;
-                var ack = await Task.Run(() => VpnPriorityCommands.ExecuteAsync(_store, command, CancellationToken.None,
-                    _ => configText)).ConfigureAwait(false);
-                if (ack.Ok && command.Op == IpcContract.OpPrioritizeVpnNode)
-                {
-                    await RefreshRunningTransportAsync().ConfigureAwait(false);
-                }
-
-                return ack;
-            }
+            case IpcContract.OpSelectVpnNode:
+            case IpcContract.OpRenameVpnNode:
+            case IpcContract.OpMoveVpnNode:
+                return await ExecuteVpnNodeAsync(command).ConfigureAwait(false);
 
             case IpcContract.OpResetHelloCache:
                 return await ResetHelloCacheAsync(args).ConfigureAwait(false);
@@ -853,14 +846,18 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
     }
 
-    private async Task<IpcAck> SetConnectionAsync(string desired, string? target = null)
+    private async Task<IpcAck> SetConnectionAsync(
+        string desired,
+        string? target = null,
+        bool keepSelection = false)
     {
+        Interlocked.Increment(ref _connectionVersion);
         Interlocked.Exchange(ref _awaitingBackup, null);
         if (desired == "disconnect")
         {
             _connectionPreparation.Cancel();
             ReleasePreparationTun();
-            return await ChangeConnectionAsync(desired, CancellationToken.None).ConfigureAwait(false);
+            return await ChangeConnectionAsync(desired, CancellationToken.None, keepSelection: keepSelection).ConfigureAwait(false);
         }
 
         if (desired != "connect")
@@ -883,7 +880,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
     }
 
-    private async Task<IpcAck> ChangeConnectionAsync(string desired, CancellationToken ct, string? target = null)
+    private async Task<IpcAck> ChangeConnectionAsync(
+        string desired,
+        CancellationToken ct,
+        string? target = null,
+        bool keepSelection = false)
     {
         if (desired == "disconnect")
         {
@@ -893,7 +894,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             _watch.Dropped();
             Save();
             _log.Info("agent", "disconnect requested");
+            if (!keepSelection && (_boundTarget ?? _selectedTarget) is { } stopped)
+            {
+                var stoppedChoices = VpnNodeSelections.For(_store);
+                stoppedChoices.Clear(stopped);
+            }
 
+            _activeVpnNode = null;
             VpnBridge.ClearRequest();
             // Stops through a broadcast: a head in the background is barred from starting the service.
             if (VpnBridge.IsRunning(Application.Context))
@@ -1267,11 +1274,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             }
         }
 
+        var choices = VpnNodeSelections.For(_store);
+        var vpnSelection = choices.Get(configName);
         var started = _connectionPreparation.Start(ct, () => StartService(GeoVpnService.ActionConnect, configText,
             configName, appMode, packages, applied.Transport, front, foreground: true, engineLog, _directTcp,
             _excludeRoutes, session.Bypass, _localInTunnel, words, signal, bases, dns, selectedProxy: selectedProxy.Proxy,
             proxyCandidates: candidates, linked: linked, preference: preference, proxyFault: selectedProxy.Fault,
-            serverPlan: serverPlan, prepared: prepared));
+            serverPlan: serverPlan, prepared: prepared, vpnSelection: vpnSelection));
         if (!started.Started)
         {
             if (started.Restored && _boundTarget == configName && _boundStatus == ConnectionStatus.Connecting)
@@ -1289,6 +1298,11 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             Save();
             PushSnapshot();
             return new IpcAck(false, IpcMessage.Key("Proxies_RequestFailed"));
+        }
+
+        if (beforeTarget is not null && beforeTarget != configName)
+        {
+            choices.Clear(beforeTarget);
         }
 
         return new IpcAck(true, "connecting");
@@ -1381,7 +1395,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         ConfigDns? preference = null,
         string proxyFault = "",
         ServerRoutePlan? serverPlan = null,
-        PreparedTunnel? prepared = null)
+        PreparedTunnel? prepared = null,
+        VpnNodeSelection? vpnSelection = null)
     {
         var context = Application.Context;
         var intent = new Intent(context, typeof(GeoVpnService));
@@ -1467,7 +1482,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             bases is { Length: > 0 } ? bases : null, transport?.HoldTraffic ?? true,
             vpnDns is null ? null : [.. vpnDns.Servers], vpnDns?.Network ?? false, selectedProxy, TransportProxyFault: proxyFault, ProxyCandidates: proxyCandidates,
             AllowSignalDisconnect: signal?.AllowDisconnect ?? true, Linked: linked, LinkedDns: preference,
-            LinkedIpv6: Ipv6Modes.Of(transport), XrayOptions: transport?.XrayTun, ServerPlan: serverPlan);
+            LinkedIpv6: Ipv6Modes.Of(transport), XrayOptions: transport?.XrayTun, ServerPlan: serverPlan,
+            VpnSelection: vpnSelection);
         var staged = VpnBridge.TryStageRequest(requested);
         if (staged.Request is not { } wanted)
         {
@@ -1606,6 +1622,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         _watch.Heard();
         _boundStatus = told.Stage == VpnStage.Connected ? ConnectionStatus.Connected : ConnectionStatus.Connecting;
         _boundTarget = told.Detail.Length > 0 ? told.Detail : null;
+        RestoreVpnNode();
         RestoreRestartRequirement();
         global::Android.Util.Log.Info("AndroidAgent", $"the head comes up on the stage the tunnel wrote: {told.Stage} {_boundTarget}");
     }
@@ -1850,6 +1867,13 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
     {
         if (stage == VpnStage.Disconnected && _dialWanted && _boundStatus != ConnectionStatus.Connecting && !VpnBridge.HasRequest())
         {
+            Interlocked.Increment(ref _connectionVersion);
+            if ((_boundTarget ?? _selectedTarget) is { } previous)
+            {
+                var choices = VpnNodeSelections.For(_store);
+                choices.Clear(previous);
+            }
+
             _dialWanted = false;
             _watch.Dropped();
             Save();
@@ -1980,17 +2004,19 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 _active = true;
                 _boundStatus = ConnectionStatus.Connecting;
                 _boundTarget = session;
+                RestoreVpnNode();
                 break;
             case VpnStage.Connected:
                 _active = true;
                 var connected = _boundStatus != ConnectionStatus.Connected || _boundTarget != session;
                 _boundStatus = ConnectionStatus.Connected;
                 _boundTarget = session;
+                RestoreVpnNode();
                 if (connected)
                 {
                     VpnBridge.RequestState(Application.Context, MainActivity.Shown);
                     FindAppsLater();
-                    if (!string.IsNullOrEmpty(session))
+                    if (!string.IsNullOrEmpty(session) && Carries(session))
                     {
                         _offers.WarmFresh(session, _configs.GetValueOrDefault(session), OfferChangedAsync, CancellationToken.None,
                             refreshed: () => FollowSignalAsync(session));
@@ -2015,6 +2041,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
                 _restartRequired = false;
                 _restartSessionId = string.Empty;
                 _boundStatus = ConnectionStatus.Disconnected;
+                RestoreVpnNode();
                 _boundTarget = null;
                 _handshakeUnix = 0;
                 ResetLink();
@@ -2508,6 +2535,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer?.Routes);
         var policy = ConfigPolicy.From(offer);
         var serverRouteRevision = ServerRoutePlan.Revision(offer?.Routes);
+        var activeNode = bound && _boundStatus == ConnectionStatus.Connected ? _activeVpnNode : null;
         return new ConfigEntry(name, ProfileImport.Address(config), false, StatusFor(name), [],
             WebSocket: transport?.UseWebSocket ?? false,
             Mtu: transport?.Mtu ?? 0,
@@ -2557,6 +2585,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             TransportProxyAutomatic: proxySelection?.Automatic ?? false,
             IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
             ServerRouteRevision: serverRouteRevision, Policy: policy,
+            ActiveVpnNode: activeNode,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }
@@ -6343,7 +6372,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         }
 
         _log.Info("sub", "the subscription rewrote the configuration it dials; dialling it again");
-        _ = RestartTunnelAsync(automatic ? dialled : null);
+        _ = RestartTunnelAsync(dialled);
     }
 
     // Подписка снесла работающую конфигурацию - держать туннель не на чем.
@@ -6363,7 +6392,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
         SnapshotReceived += Observe;
         try
         {
-            var ack = await SetConnectionAsync("disconnect").ConfigureAwait(false);
+            var disconnectVersion = Volatile.Read(ref _connectionVersion) + 1;
+            var ack = await SetConnectionAsync("disconnect", keepSelection: true).ConfigureAwait(false);
             if (!ack.Ok)
             {
                 return;
@@ -6375,7 +6405,7 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             }
 
             await stopped.Task.WaitAsync(RestartWait, _geoChecks.Token).ConfigureAwait(false);
-            if (!_active && !_dialWanted)
+            if (!_active && !_dialWanted && Volatile.Read(ref _connectionVersion) == disconnectVersion)
             {
                 await SetConnectionAsync("connect", target).ConfigureAwait(false);
             }
@@ -6687,6 +6717,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
             throw new InvalidOperationException("The configuration removal claim is no longer valid.");
         }
 
+        var choices = VpnNodeSelections.For(_store);
+        choices.Clear(name);
         if (VpnBridge.ReadRequest() is { } stored && string.Equals(name, stored.Name, StringComparison.Ordinal))
         {
             VpnBridge.ClearRequest();
@@ -6695,6 +6727,8 @@ internal sealed class AndroidAgentConnection : IAgentConnection, ILinkSampleSour
 
     private void RetargetSelection(string oldName, string newName, bool moveBound = true)
     {
+        var choices = VpnNodeSelections.For(_store);
+        choices.Rename(oldName, newName);
         _routingChoices.Rename(oldName, newName);
         if (string.Equals(_selectedTarget, oldName, StringComparison.Ordinal))
         {

@@ -17,81 +17,83 @@ public sealed class VpnPriorityUiTests
     private static readonly ConfigEntry[] Entries = [new("phone", "home.example:51820", false, ConnectionStatus.Disconnected, [])];
 
     [Fact]
-    public async Task ConfigMovesOneNodeByIdAndRendersTheReturnedOrder()
+    public async Task CardMovesOneNodeByIdAndRendersTheReturnedPriority()
     {
-        var link = new Link { Rows = [First, Second, Third] };
+        using var link = new Link { Rows = [First, Second, Third] };
         var settings = Open(link);
-        Assert.True(settings.HasVpnPriorities);
-        Assert.True(settings.VpnPriorities[0].IsPrimary);
-        var reserve = settings.VpnPriorities[1];
+        var group = settings.Configs[0].Linked;
+        Assert.True(group.Available);
+        Assert.True(group.Rows[0].IsPrimary);
+        var reserve = group.Rows[1];
         Assert.Equal("[2001:db8::1]:443", reserve.Address);
-        Assert.Equal([1, 2, 3], reserve.Choices.Select(choice => choice.Slot));
+        var slots = reserve.Choices.Select(choice => choice.Slot);
+        Assert.Equal([1, 2, 3], slots);
         Assert.DoesNotContain(reserve.Choices, choice => string.IsNullOrEmpty(choice.Text));
 
         await reserve.SetSlotCommand.ExecuteAsync(2).ConfigureAwait(false);
         Assert.Empty(link.Changes);
         link.Rows = [Second, First, Third];
         await reserve.SetSlotCommand.ExecuteAsync(TunnelRoles.Lead).ConfigureAwait(false);
-        Assert.Equal(["phone", Second.Id, "0"], Assert.Single(link.Changes).Args);
-        Assert.Equal(reserve.Address, settings.VpnPriorities[0].Address);
-        Assert.True(settings.VpnPriorities[0].IsPrimary);
-        Assert.False(settings.VpnPriorityFailed);
-        await reserve.SetSlotCommand.ExecuteAsync(3).ConfigureAwait(false);
-        Assert.Single(link.Changes);
+        var change = Assert.Single(link.Changes);
+        Assert.Equal(["phone", Second.Id, "0"], change.Args);
+        Assert.Same(reserve, group.Rows[0]);
+        Assert.True(reserve.IsPrimary);
+        Assert.False(group.HasError);
     }
 
     [Fact]
-    public async Task SingleModeMenuCannotEditAFleetOrAnotherProfile()
+    public async Task RemovedCardAndOldNodeCannotIssueCommands()
     {
-        var link = new Link { Rows = [First, Second] };
-        var settings = Open(link);
-        var previous = settings.VpnPriorities[1];
-        settings.Apply(new StatusSnapshot("test", null, Entries, MultiServer: true));
-        Assert.False(settings.HasVpnPriorities);
+        using var link = new Link { Rows = [First, Second] };
+        var config = Open(link);
+        var group = config.Configs[0].Linked;
+        var previous = group.Rows[1];
+        link.Rows = [First, Third];
+        group.Refresh();
         await previous.SetSlotCommand.ExecuteAsync(1).ConfigureAwait(false);
+        await previous.ConnectCommand.ExecuteAsync(null).ConfigureAwait(false);
         Assert.Empty(link.Changes);
-        settings.Apply(new StatusSnapshot("test", null, Entries, MultiServer: false));
-        Assert.True(settings.HasVpnPriorities);
-        var reopened = settings.VpnPriorities[1];
-        settings.OpenConfig = null;
-        Assert.False(settings.HasVpnPriorities);
-        await reopened.SetSlotCommand.ExecuteAsync(1).ConfigureAwait(false);
+        var next = group.Rows[1];
+        var empty = Array.Empty<ConfigEntry>();
+        config.Apply(empty);
+        await next.ConnectCommand.ExecuteAsync(null).ConfigureAwait(false);
         Assert.Empty(link.Changes);
     }
 
     [Fact]
     public void OneNodeAndMalformedCatalogsHidePriorities()
     {
-        var link = new Link { Rows = [First] };
-        var settings = Open(link);
-        Assert.False(settings.HasVpnPriorities);
-        settings.OpenConfig = null;
+        using var link = new Link { Rows = [First] };
+        var config = Open(link);
+        var group = config.Configs[0].Linked;
+        Assert.False(group.Available);
         link.Rows = [First, Second with { Host = "https://user:credential@host/path" }];
-        settings.OpenConfig = "phone";
-        Assert.Empty(settings.VpnPriorities);
-        settings.OpenConfig = null;
+        group.Refresh();
+        Assert.Empty(group.Rows);
         link.Rows = [First, Second, Second];
-        settings.OpenConfig = "phone";
-        Assert.Empty(settings.VpnPriorities);
+        group.Refresh();
+        Assert.Empty(group.Rows);
     }
 
     [Fact]
     public async Task RejectedMoveReloadsFreshNodesAndDoesNotTriggerMoreReadsForTrafficTicks()
     {
-        var link = new Link { Rows = [First, Second, Third], Reject = true };
+        using var link = new Link { Rows = [First, Second, Third], Reject = true };
         var settings = Open(link);
+        var group = settings.Configs[0].Linked;
         link.Rows = [First, Third];
-        await settings.VpnPriorities[1].SetSlotCommand.ExecuteAsync(1).ConfigureAwait(false);
-        Assert.True(settings.VpnPriorityFailed);
-        Assert.False(settings.VpnPriorityBusy);
-        Assert.Equal(2, settings.VpnPriorities.Count);
-        Assert.Equal("third.example:51821", settings.VpnPriorities[1].Address);
-        settings.Apply([Entries[0] with { RxBitsPerSecond = 123 }]);
+        await group.Rows[1].SetSlotCommand.ExecuteAsync(1).ConfigureAwait(false);
+        Assert.True(group.HasError);
+        Assert.False(group.Busy);
+        Assert.Equal(2, group.Rows.Count);
+        Assert.Equal("third.example:51821", group.Rows[1].Address);
+        var tick = Entries[0] with { RxBitsPerSecond = 123 };
+        settings.Apply([tick]);
         Assert.Equal(2, link.Reads);
     }
 
     [Fact]
-    public void LinkedVpnMarkerFollowsTheReportedNodeWithoutChangingPriority()
+    public async Task ManualSelectionFollowsTheActiveServerUntilFailureOrDisconnect()
     {
         using var link = new Link { Rows = [First, Second] };
         var preferences = new UiPreferences(persist: false);
@@ -100,25 +102,137 @@ public sealed class VpnPriorityUiTests
         var entry = Entries[0] with { Status = ConnectionStatus.Connected, ActiveVpnNode = First };
         var snapshot = new StatusSnapshot("test", entry.Name, [entry], Active: true, BoundStatus: ConnectionStatus.Connected);
         config.Apply(snapshot);
-        config.OpenConfig = entry.Name;
         host.Home.Apply(snapshot);
-        Assert.Equal(First, Assert.Single(config.VpnPriorities, row => row.IsActive).Node);
-        Assert.Equal(First.DisplayAddress, host.Home.ActiveVpnText);
-
-        snapshot = snapshot with { Configs = [entry with { ActiveVpnNode = Second }] };
+        var card = config.Configs[0];
+        var group = card.Linked;
+        var primary = Assert.Single(group.Rows, row => row.IsActive);
+        Assert.Equal(First, primary.Node);
+        Assert.False(host.Home.ShowActiveVpnText);
+        var reserve = group.Rows[1];
+        await reserve.ConnectCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.True(primary.IsActive);
+        var manual = Assert.Single(link.Changes);
+        Assert.Equal(IpcContract.OpSelectVpnNode, manual.Op);
+        Assert.Equal(["phone", Second.Id], manual.Args);
+        entry = entry with { ActiveVpnNode = Second };
+        snapshot = snapshot with { Configs = [entry] };
         config.Apply(snapshot);
         host.Home.Apply(snapshot);
-        var reserve = Assert.Single(config.VpnPriorities, row => row.IsActive);
-        Assert.Equal(Second, reserve.Node);
+        Assert.True(reserve.IsActive);
         Assert.False(reserve.IsPrimary);
-        Assert.Equal(Second.DisplayAddress, host.Home.ActiveVpnText);
+        Assert.Equal(Second.Host, card.HomeName);
+        Assert.False(host.Home.ShowActiveVpnText);
         Assert.Equal(1, link.Reads);
+        Assert.Contains(Second.DisplayAddress, card.CardAddress);
 
+        var failed = entry with { ActiveVpnNode = null, Status = ConnectionStatus.Failed };
+        config.Apply([failed]);
+        Assert.DoesNotContain(group.Rows, row => row.IsActive);
+        Assert.Equal(card.Name, card.HomeName);
+        var recovered = entry with { ActiveVpnNode = First };
+        config.Apply([recovered]);
+        Assert.True(primary.IsActive);
+        Assert.True(primary.IsPrimary);
+        Assert.False(reserve.IsActive);
+        Assert.True(reserve.CanConnect);
+        Assert.Single(link.Changes);
+
+        config.Apply([entry]);
+        Assert.True(reserve.IsActive);
         snapshot = snapshot with { Active = false, BoundStatus = ConnectionStatus.Disconnected, Configs = Entries };
         config.Apply(snapshot);
         host.Home.Apply(snapshot);
-        Assert.DoesNotContain(config.VpnPriorities, row => row.IsActive);
         Assert.False(host.Home.ShowActiveVpnText);
+        Assert.DoesNotContain(group.Rows, row => row.IsActive);
+        Assert.Equal(card.Name, card.HomeName);
+    }
+
+    [Fact]
+    public void HomeResolvesAliasBeforeOpeningCatalogAndRefreshesOnSubscriptionChange()
+    {
+        var named = Second with { Alias = "Riga" };
+        using var link = new Link { Rows = [First, named] };
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(link, preferences);
+        var entry = Entries[0] with { Status = ConnectionStatus.Connected, ActiveVpnNode = Second };
+        var snapshot = new StatusSnapshot("test", entry.Name, [entry], Active: true, BoundStatus: ConnectionStatus.Connected)
+        {
+            SubscriptionStamp = 1
+        };
+        host.Config.Apply(snapshot);
+        host.Home.Apply(snapshot);
+        var card = host.Config.Configs[0];
+        Assert.Equal("Riga", card.HomeName);
+        Assert.False(host.Home.ShowActiveVpnText);
+        Assert.True(card.Linked.Rows[1].IsActive);
+        Assert.False(card.Linked.Expanded);
+        Assert.Equal(1, link.Reads);
+
+        host.Config.Apply(snapshot);
+        Assert.Equal(1, link.Reads);
+        link.Rows = [First, Second, Third];
+        var updated = snapshot with { SubscriptionStamp = 2 };
+        host.Config.Apply(updated);
+        Assert.Equal(2, link.Reads);
+        Assert.Equal(Second.Host, card.HomeName);
+        Assert.Equal(3, card.Linked.Rows.Count);
+
+        var fleet = updated with { MultiServer = true };
+        host.Config.Apply(fleet);
+        var next = host.Config.Configs[0];
+        Assert.NotSame(card, next);
+        Assert.True(next.Linked.Rows[1].IsActive);
+        Assert.Equal(3, next.Linked.Rows.Count);
+    }
+
+    [Fact]
+    public async Task FourNodesUseIndependentDisplayOrderProtocolAndAliasInFleet()
+    {
+        var fourth = Third with { Id = "fourth", Host = "fourth.example", IsXray = true, DisplayOrder = 3 };
+        var second = Second with { DisplayOrder = 1 };
+        var third = Third with { DisplayOrder = 2, CanSelect = false };
+        using var link = new Link { Rows = [First, second, third, fourth] };
+        var preferences = new UiPreferences(persist: false);
+        var host = new MainWindowViewModel(link, preferences);
+        var config = new FleetConfigViewModel(host, link);
+        var snapshot = new StatusSnapshot("test", "phone", Entries, MultiServer: true) { SupportsXray = true };
+        config.Apply(snapshot);
+        var card = config.Configs[0];
+        var group = card.Linked;
+        group.EnsureLoaded();
+        Assert.True(group.Available);
+        Assert.Null(group.VisibleRows);
+        group.ToggleCommand.Execute(null);
+        Assert.Same(group.Rows, group.VisibleRows);
+        Assert.Equal(4, group.Rows.Count);
+        Assert.True(group.Rows[3].Tags[0].IsXray);
+        Assert.False(group.Rows[2].CanConnect);
+        var moved = fourth with { DisplayOrder = 2 };
+        var displayLast = third with { DisplayOrder = 3 };
+        link.Rows = [First, second, displayLast, moved];
+        var row = group.Rows[3];
+        await row.MoveUpCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.Same(row, group.Rows[2]);
+        Assert.True(group.Rows[0].IsPrimary);
+        Assert.Equal(IpcContract.OpMoveVpnNode, link.Changes[0].Op);
+        Assert.Equal(["phone", fourth.Id, "2"], link.Changes[0].Args);
+        row.EditCommand.Execute(null);
+        row.Alias = "Riga";
+        link.Rows[3] = moved with { Alias = "Riga" };
+        await row.SaveCommand.ExecuteAsync(null).ConfigureAwait(false);
+        Assert.Equal(IpcContract.OpRenameVpnNode, link.Changes[1].Op);
+        Assert.Equal(["phone", fourth.Id, "Riga"], link.Changes[1].Args);
+        Assert.Equal("Riga", row.Name);
+        var active = Entries[0] with { Status = ConnectionStatus.Connected, ActiveVpnNode = fourth };
+        var connected = snapshot with { Configs = [active] };
+        config.Apply(connected);
+        Assert.Equal("phone", card.Name);
+        Assert.Equal("Riga", card.HomeName);
+        Assert.True(card.ProfileTags[0].IsXray);
+        Assert.DoesNotContain(card.Tags, tag => tag.IsXray || tag.IsAmneziaWg);
+        Assert.Contains(card.Tags, tag => tag.Command == group.ToggleCommand);
+        group.ToggleCommand.Execute(null);
+        Assert.Null(group.VisibleRows);
     }
 
     [Fact]
@@ -177,9 +291,10 @@ public sealed class VpnPriorityUiTests
 
     private static ConfigViewModel Open(Link link)
     {
-        var settings = new MainWindowViewModel(link, new UiPreferences(false)).Config;
+        var preferences = new UiPreferences(persist: false);
+        var settings = new MainWindowViewModel(link, preferences).Config;
         settings.Apply(Entries);
-        settings.OpenConfig = "phone";
+        settings.Configs[0].Linked.EnsureLoaded();
         return settings;
     }
 
@@ -202,20 +317,25 @@ public sealed class VpnPriorityUiTests
             {
                 Reads++;
             }
-            else if (command.Op == IpcContract.OpPrioritizeVpnNode)
+            else if (command.Op is IpcContract.OpPrioritizeVpnNode or IpcContract.OpSelectVpnNode
+                or IpcContract.OpMoveVpnNode or IpcContract.OpRenameVpnNode)
             {
                 Changes.Add(command);
                 if (Reject)
                 {
-                    return Task.FromResult(new IpcAck(false, "vpn-priority-invalid"));
+                    var failure = new IpcAck(false, "vpn-priority-invalid");
+                    return Task.FromResult(failure);
                 }
             }
             else
             {
-                return Task.FromResult(new IpcAck(false, string.Empty));
+                var unknown = new IpcAck(false, string.Empty);
+                return Task.FromResult(unknown);
             }
 
-            return Task.FromResult(new IpcAck(true, JsonSerializer.Serialize(Rows, IpcJson.Options)));
+            var payload = JsonSerializer.Serialize(Rows, IpcJson.Options);
+            var success = new IpcAck(true, payload);
+            return Task.FromResult(success);
         }
 
         public Task<IpcAck> SendCommandRawAsync(IpcCommand command) => SendCommandAsync(command);
@@ -240,7 +360,8 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Equal(2, payload.RootElement.GetArrayLength());
         foreach (var row in payload.RootElement.EnumerateArray())
         {
-            Assert.Equal(["id", "host", "port"], row.EnumerateObject().Select(field => field.Name));
+            var fields = row.EnumerateObject().Select(field => field.Name).Order().ToArray();
+            Assert.Equal(["canSelect", "displayOrder", "host", "id", "isXray", "port"], fields);
         }
 
         var id = payload.RootElement[1].GetProperty("id").GetString()!;

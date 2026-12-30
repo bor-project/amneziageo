@@ -16,7 +16,7 @@ internal sealed class TailRow : Panel
     private Size _tail;
 
     /// <summary>
-    /// Меряет детей без ограничения по ширине; спрятанный хвост держит высоту прошлого замера.
+    /// Ограничивает ширину основного содержимого и измеряет хвост целиком.
     /// </summary>
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -25,7 +25,8 @@ internal sealed class TailRow : Panel
         var height = 0d;
         foreach (var child in Children)
         {
-            child.Measure(offered);
+            var limit = child == Tail ? offered : availableSize;
+            child.Measure(limit);
             width += child.DesiredSize.Width;
             height = Math.Max(height, child.DesiredSize.Height);
         }

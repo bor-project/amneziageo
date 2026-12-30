@@ -213,7 +213,6 @@ internal partial class ConfigViewModel : ViewModelBase
         OnPropertyChanged(nameof(SectionTitle));
         OnPropertyChanged(nameof(XrayDetailsCaption));
         OnPropertyChanged(nameof(ApplyCaption));
-        RefreshVpnPriorities(force: true);
         foreach (var row in Configs)
         {
             row.RefreshTransportProxyWords();
@@ -932,6 +931,7 @@ internal partial class ConfigViewModel : ViewModelBase
                 existing = NewRow(entry.Name);
                 existing.SaveTransport = SaveTransportAsync;
                 existing.SaveProxy = SaveProxyAsync;
+                existing.Linked.Send = AskVpnAsync;
                 Configs.Insert(Math.Min(i, Configs.Count), existing);
             }
             else
@@ -994,6 +994,7 @@ internal partial class ConfigViewModel : ViewModelBase
             existing.SubscriptionFault = entry.SubscriptionFault;
             existing.SubscriptionFaultDetail = entry.SubscriptionDetail;
             existing.ApplyTransportProxy(entry, _transportProxies);
+            existing.Linked.Apply(entry, _subscriptionStamp);
         }
 
         _configNames = [.. entries.Select(e => e.Name)];
@@ -1004,7 +1005,6 @@ internal partial class ConfigViewModel : ViewModelBase
         }
 
         RefreshOpenTransportFront();
-        RefreshVpnPriorities();
         ReconcileConfigOptions();
         EnsurePickedCard();
 
@@ -1137,6 +1137,7 @@ internal partial class ConfigViewModel : ViewModelBase
         if (value)
         {
             FollowActiveCard(_host.Home.ActiveConfig?.Name);
+            RefreshVpnPriorities();
             _ = LoadSubscriptionsAsync();
         }
     }
@@ -1362,7 +1363,7 @@ internal partial class ConfigViewModel : ViewModelBase
         try
         {
             await Ask(new IpcCommand(IpcContract.OpRefreshSubscription, []));
-            RefreshVpnPriorities(force: true);
+            RefreshVpnPriorities();
             await LoadSubscriptionsAsync();
         }
         finally
@@ -1425,9 +1426,9 @@ internal partial class ConfigViewModel : ViewModelBase
             {
                 item.ActionError = Loc.Instance.Get("Personal_Interrupted");
             }
+            RefreshVpnPriorities();
             if (OpenConfigSubscription?.Name == item.Name)
             {
-                RefreshVpnPriorities(force: !HasUnsavedChanges);
                 if (ack is { Ok: true } && !HasUnsavedChanges && !item.IsPersonal && ConfigExport is { CanExportConf: false, IsDirty: false } export)
                 {
                     await export.LoadAsync();
@@ -1521,7 +1522,6 @@ internal partial class ConfigViewModel : ViewModelBase
         History = null;
         OnPropertyChanged(nameof(OpenProfile));
         OnPropertyChanged(nameof(CanSelectOpenConfig));
-        RefreshVpnPriorities();
         NotifyConfigurationUpdate();
         ConfigurationUpdateError = string.Empty;
         ConfigCacheResetStatus = string.Empty;
@@ -2212,7 +2212,7 @@ internal partial class ConfigViewModel : ViewModelBase
                 return;
             }
 
-            RefreshVpnPriorities(force: true);
+            RefreshVpnPriorities();
             if (IsRunningConfig(OpenConfig))
             {
                 _host.ArmReconnectPrompt();

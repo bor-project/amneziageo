@@ -49,7 +49,8 @@ public sealed record VpnRequest(
     ConfigDns? LinkedDns = null,
     Ipv6Mode LinkedIpv6 = Ipv6Mode.Auto,
     XrayTunOptions? XrayOptions = null,
-    ServerRoutePlan? ServerPlan = null);
+    ServerRoutePlan? ServerPlan = null,
+    VpnNodeSelection? VpnSelection = null);
 
 /// <summary>
 /// One probe the head hands to the tunnel: a socket is excused from the tunnel only inside the process that
@@ -1035,7 +1036,48 @@ public static class VpnBridge
         return true;
     }, false, "updating proxy candidates");
 
-    private sealed record RunningTransportState(int ProcessId, string SessionId, string Name, RunningTransportProxy Transport);
+    private sealed record RunningTransportState(
+        int ProcessId,
+        string SessionId,
+        string Name,
+        RunningTransportProxy Transport,
+        VpnPriorityEntry? ActiveNode = null);
+
+    public static bool ChangeVpnSelection(
+        string sessionId,
+        VpnNodeSelection? expected,
+        VpnNodeSelection? selection) => WithRequest(() =>
+    {
+        var request = ReadRequestLocked();
+        if (request is null || request.SessionId != sessionId || request.VpnSelection != expected)
+        {
+            return false;
+        }
+
+        var updated = request with { VpnSelection = selection };
+        WriteValidatedRequestLocked(updated);
+        return true;
+    }, false, "updating VPN node selection");
+
+    public static void SetRunningVpnNode(string sessionId, VpnPriorityEntry node) => WithRequest(() =>
+    {
+        var running = ReadRunningTransportState();
+        if (running?.SessionId != sessionId || running.ProcessId != global::Android.OS.Process.MyPid())
+        {
+            return false;
+        }
+
+        var path = RunningTransportPath();
+        var updated = running with { ActiveNode = node };
+        WriteAtomic(path, updated);
+        return true;
+    }, false, "publishing the active VPN node");
+
+    public static VpnPriorityEntry? ReadRunningVpnNode(string name)
+    {
+        var running = ReadRunningTransportState();
+        return running?.Name == name ? running.ActiveNode : null;
+    }
 
     /// <summary>
     /// Publishes the transport accepted by the VPN service.

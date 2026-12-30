@@ -489,7 +489,9 @@ internal partial class AgentStatusBroker(
                 IpcContract.OpAddSubscription => await AskNewServersAsync(await AddSubscriptionAsync(command.Args, ct), ct),
                 IpcContract.OpListSubscriptions => await Subscriptions().ListAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpApplyConfigUpdate => await ApplyConfigurationUpdateAsync(command.Args, ct),
-                IpcContract.OpListVpnNodes or IpcContract.OpPrioritizeVpnNode =>
+                IpcContract.OpSelectVpnNode or IpcContract.OpPrioritizeVpnNode =>
+                    await ApplyVpnNodeAsync(command, ct).ConfigureAwait(false),
+                IpcContract.OpListVpnNodes or IpcContract.OpRenameVpnNode or IpcContract.OpMoveVpnNode =>
                     await VpnPriorityCommands.ExecuteAsync(store, command, ct).ConfigureAwait(false),
                 IpcContract.OpResetHelloCache => await ResetHelloCacheAsync(command.Args, ct).ConfigureAwait(false),
                 IpcContract.OpRefreshSubscription or IpcContract.OpRetrySubscriptionProfile =>
@@ -1036,6 +1038,8 @@ internal partial class AgentStatusBroker(
 
         await ForgetConfigAsync(name, ct);
         await configRepo.RemoveAsync(name, ct);
+        var selections = VpnNodeSelections.For(store);
+        selections.Clear(name);
         await store.RemoveTunnelStateAsync(name, ct);
         await ClearBindingIfTargetAsync(name, ct);
 
@@ -1168,7 +1172,8 @@ internal partial class AgentStatusBroker(
 
         await configRepo.RenameAsync(oldName, newName, ct);
 
-        // A running tunnel is dialled again under the new name.
+        var selections = VpnNodeSelections.For(store);
+        selections.Rename(oldName, newName);
         control.RetargetName(oldName, newName);
         await RetargetConfigAsync(oldName, newName, ct);
 
@@ -2840,9 +2845,21 @@ internal partial class AgentStatusBroker(
                 return new IpcAck(true, control.Connected ? "connected" : "connecting");
             }
 
+            if (owned && control.RunningTarget is { } previous && previous != target)
+            {
+                var selections = VpnNodeSelections.For(store);
+                selections.Clear(previous);
+            }
+
             control.SetRunning(true);
             logger.LogInformation("connect requested by {Root}", scope.UserRoot);
             return new IpcAck(true, "connecting");
+        }
+
+        if (control.RunningTarget is { } stopped)
+        {
+            var selections = VpnNodeSelections.For(store);
+            selections.Clear(stopped);
         }
 
         control.SetRunning(false);
@@ -2899,6 +2916,12 @@ internal partial class AgentStatusBroker(
 
         if (control.Running && owned)
         {
+            if (control.RunningTarget is { } stopped)
+            {
+                var selections = VpnNodeSelections.For(store);
+                selections.Clear(stopped);
+            }
+
             control.SetRunning(false);
             logger.LogInformation("no configuration selected, so the tunnel bound to it is being taken down");
             return new IpcAck(true, "selection cleared, disconnecting");

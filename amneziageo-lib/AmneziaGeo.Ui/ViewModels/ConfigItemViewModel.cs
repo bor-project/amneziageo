@@ -31,7 +31,22 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
     public ProfilePresentation Profile => ProfilePresentation.Select(IsXray, SupportsXray);
 
+    private VpnGroupViewModel? _linked;
+
+    public VpnGroupViewModel Linked => _linked ??= new VpnGroupViewModel(this);
+
+    public string HomeName => Linked.ActiveName ?? Name;
+
     public IReadOnlyList<CardTag> ProfileTags => [BuildProfileTag()];
+
+    internal void UpdateLinkedLabels()
+    {
+        OnPropertyChanged(nameof(Tags));
+        OnPropertyChanged(nameof(CardAddress));
+        OnPropertyChanged(nameof(HasAddress));
+        OnPropertyChanged(nameof(HomeName));
+        OnPropertyChanged(nameof(ProfileTags));
+    }
 
     private readonly ObservableCollection<CardTag> _tags = [];
 
@@ -40,6 +55,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HomeName))]
     private string _name = string.Empty;
 
     [ObservableProperty]
@@ -278,7 +294,14 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// <summary>
     /// Адрес, на который встаёт туннель: вход WebSocket, когда туннель идёт через него, иначе объявленный конфигурацией.
     /// </summary>
-    public string CardAddress => UseWebSocket && WebSocketOffered ? WebSocketFront : Endpoint;
+    public string CardAddress
+    {
+        get
+        {
+            var fallback = UseWebSocket && WebSocketOffered ? WebSocketFront : Endpoint;
+            return Linked.Address(fallback);
+        }
+    }
 
     /// <summary>
     /// Есть ли что показать под именем.
@@ -316,8 +339,13 @@ internal partial class ConfigItemViewModel : ViewModelBase
 
     private List<CardTag> Built()
     {
-        var profile = BuildProfileTag();
-        var built = new List<CardTag>(3) { profile };
+        var built = new List<CardTag>(3);
+        if (Linked.Available)
+        {
+            var linked = Linked.CreateTag();
+            built.Add(linked);
+        }
+
         if (!Profile.SupportsTransportProxy)
         {
             return built;
@@ -334,7 +362,11 @@ internal partial class ConfigItemViewModel : ViewModelBase
         return built;
     }
 
-    private CardTag BuildProfileTag() => BuildProfileTag(IsXray);
+    private CardTag BuildProfileTag()
+    {
+        var xray = Linked.ActiveProtocol ?? IsXray;
+        return BuildProfileTag(xray);
+    }
 
     internal static CardTag BuildProfileTag(bool xray)
     {
@@ -363,6 +395,7 @@ internal partial class ConfigItemViewModel : ViewModelBase
     /// </summary>
     public virtual void RefreshLocalizedLabels()
     {
+        Linked.RefreshWords();
         OnPropertyChanged(nameof(Tags));
         OnPropertyChanged(nameof(SubscriptionOffText));
         OnPropertyChanged(nameof(CardActionText));

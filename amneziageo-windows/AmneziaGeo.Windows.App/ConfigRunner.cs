@@ -359,13 +359,32 @@ internal sealed partial class ConfigRunner(
         {
             while (!ct.IsCancellationRequested)
             {
-                await DelayAsync(_livenessPoll, ct);
+                var changingNode = control.VpnNodeSwitch;
+                var poll = DelayAsync(_livenessPoll, ct);
+                await Task.WhenAny(changingNode, poll).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                 {
                     break;
                 }
 
-                await GuardAsync(config, ct);
+                await GuardAsync(config, ct).ConfigureAwait(false);
+                if (changingNode.IsCompleted)
+                {
+                    if (_hold.Active && _handoff is null)
+                    {
+                        _handoff = await HoldNodeSwitchAsync(config, ct).ConfigureAwait(false);
+                        if (_handoff is null && serviceManager.QueryState(config) == "RUNNING")
+                        {
+                            await poll.ConfigureAwait(false);
+                            continue;
+                        }
+                    }
+
+                    control.ResetVpnNodeSwitch();
+                    await SetStateAsync(ConnectionStatus.Connecting).ConfigureAwait(false);
+                    return;
+                }
+
                 var asked = Sample(config);
                 if (!_recovery.Repairing && _hold.Carries())
                 {
@@ -412,7 +431,7 @@ internal sealed partial class ConfigRunner(
                 {
                     _handoff = switchProxy
                         ? await HoldProxySwitchAsync(config, ct).ConfigureAwait(false)
-                        : WindowsFirewall.HoldAcrossDial(guardLogger);
+                        : await HoldNodeSwitchAsync(config, ct).ConfigureAwait(false);
                     if (_handoff is null && !_serviceLost)
                     {
                         await RepairAsync(config, repair, ct).ConfigureAwait(false);
@@ -572,6 +591,8 @@ internal sealed partial class ConfigRunner(
             var cacheStore = store;
             var generation = ServerOfferStore.CacheGeneration(cacheStore, config);
             var nodes = Array.Empty<LinkedVpnNode>();
+            var choices = VpnNodeSelections.For(cacheStore);
+            var selection = choices.Get(config);
             try
             {
                 if (!_isXray)
@@ -583,7 +604,8 @@ internal sealed partial class ConfigRunner(
                     }
                 }
 
-                network = await WaitForNetworkAsync(config, ct, automatic: nodes.Length > 1 || candidates is not null).ConfigureAwait(false);
+                var automatic = nodes.Length > 1 || candidates is not null;
+                network = await WaitForNetworkAsync(config, ct, automatic).ConfigureAwait(false);
                 if (network is null)
                 {
                     return (false, config);
@@ -603,8 +625,14 @@ internal sealed partial class ConfigRunner(
                 continue;
             }
 
+            if (nodes.Length < 2 && selection is not null)
+            {
+                choices.ClearManual(config, selection);
+                control.SignalStatus();
+            }
+
             var outcome = nodes.Length > 1
-                ? await TryVpnNodesAsync(config, nodes, cacheStore, generation, ct).ConfigureAwait(false)
+                ? await TryVpnNodesAsync(config, nodes, cacheStore, generation, selection, ct).ConfigureAwait(false)
                 : candidates is null
                     ? await TryAddressesAsync(config, network, cacheStore, generation, ct).ConfigureAwait(false)
                     : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
@@ -1994,6 +2022,8 @@ internal sealed partial class ConfigRunner(
             return Task.CompletedTask;
         }
 
+        var selections = VpnNodeSelections.For(store);
+        selections.Clear(config);
         logger.LogInformation("{Config}: disconnecting on the signal of the server", config);
         if (!roster.ServerAskedDown(config))
         {

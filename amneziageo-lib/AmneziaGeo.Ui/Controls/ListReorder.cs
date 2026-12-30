@@ -82,7 +82,12 @@ internal sealed class ListReorder<TRow>
     private bool Ordering => Session.Row is not null && ReferenceEquals(Session.Row, _item.DataContext)
         && ReferenceEquals(Session.Rows, List?.ItemsSource);
 
-    private int Columns => List?.ItemsPanelRoot is UniformGrid { Columns: > 0 } grid ? grid.Columns : 1;
+    private int Columns => List?.ItemsPanelRoot switch
+    {
+        CatalogColumns => CatalogColumns.Count,
+        UniformGrid { Columns: > 0 } grid => grid.Columns,
+        _ => 1,
+    };
 
     private bool CanStart => List is { ItemsSource: ObservableCollection<TRow> { Count: > 1 } }
         && _item.DataContext is TRow && Dropped?.CanExecute(null) == true;

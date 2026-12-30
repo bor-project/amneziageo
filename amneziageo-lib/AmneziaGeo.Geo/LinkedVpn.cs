@@ -15,7 +15,7 @@ internal sealed record VpnEntry(Guid Server, string Id, LinkedProfile Profile);
 
 internal sealed record VpnEntries(long Revision, VpnEntry[] Entries);
 
-public static class LinkedVpn
+public static partial class LinkedVpn
 {
     public const string Original = "original";
 
@@ -59,26 +59,18 @@ public static class LinkedVpn
             JsonSerializer.Serialize(entries, LinkedProfileReader.Json), order);
     }
 
-    public static async Task<bool> PrioritizeAsync(IStateStore store, string name, string text,
-        string id, int index, CancellationToken ct)
+    public static async Task<bool> PrioritizeAsync(
+        IStateStore store,
+        string name,
+        string text,
+        string id,
+        int index,
+        CancellationToken ct)
     {
-        using var lease = await ServerOfferStore.EnterCacheWriteAsync(store, name,
-            ServerOfferStore.CacheGeneration(store, name), ct).ConfigureAwait(false);
-        if (lease is null || await ReadAsync(store, name, text, ct).ConfigureAwait(false) is not { } verified)
-        {
-            return false;
-        }
-
-        var order = await OrderAsync(store, verified, ct).ConfigureAwait(false);
-        var ids = Ordered(text, verified, order).Select(node => node.Id).ToList();
-        if (index < 0 || index >= ids.Count || !ids.Remove(id))
-        {
-            return false;
-        }
-
-        ids.Insert(index, id);
-        await store.SetSettingAsync(verified.OrderKey, string.Join('\n', ids), ct).ConfigureAwait(false);
-        return true;
+        var position = index.ToString(CultureInfo.InvariantCulture);
+        var command = new IpcCommand(IpcContract.OpPrioritizeVpnNode, [name, id, position]);
+        var catalog = await CatalogAsync(store, name, text, command, ct).ConfigureAwait(false);
+        return catalog is not null;
     }
 
     private static async Task<string[]> OrderAsync(IStateStore store, Verified? verified, CancellationToken ct)

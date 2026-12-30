@@ -546,6 +546,13 @@
       <Setter Property="Foreground" Value="{DynamicResource AgAccentBrush}" />
     </Style>
 
+    <Style Selector="Button.rolebadge.catalogslot">
+      <Setter Property="Width" Value="124" />
+      <Setter Property="Height" Value="22" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
     <Style Selector="Ellipse.usagelamp">
       <Setter Property="Width" Value="8" />
       <Setter Property="Height" Value="8" />

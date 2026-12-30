@@ -3711,4 +3711,25 @@
   <data name="Agent_RoutingListRequired" xml:space="preserve">
     <value>Для «{0}» маршрутизация обязательна. Перед удалением назначьте этой конфигурации другой список.</value>
   </data>
+  <data name="VpnNode_Linked" xml:space="preserve">
+    <value>Связанные серверы</value>
+  </data>
+  <data name="VpnNode_Select" xml:space="preserve">
+    <value>Подключиться к этому серверу</value>
+  </data>
+  <data name="VpnNode_Unavailable" xml:space="preserve">
+    <value>С текущими настройками подключения сервер недоступен.</value>
+  </data>
+  <data name="VpnNode_Settings" xml:space="preserve">
+    <value>Настройки сервера</value>
+  </data>
+  <data name="VpnNode_Name" xml:space="preserve">
+    <value>Имя сервера</value>
+  </data>
+  <data name="VpnNode_Used" xml:space="preserve">
+    <value>Используется</value>
+  </data>
+  <data name="VpnNode_Failed" xml:space="preserve">
+    <value>Не удалось обновить список серверов. Проверьте подключение и повторите попытку.</value>
+  </data>
 </root>

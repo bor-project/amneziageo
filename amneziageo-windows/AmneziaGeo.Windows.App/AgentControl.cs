@@ -81,6 +81,33 @@ internal sealed class AgentControl
     private volatile bool _retryingWintun;
     private volatile bool _trafficHeld;
     private volatile ActiveVpnPeer? _activeVpnPeer;
+    private TaskCompletionSource _vpnNodeSwitch = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal Task VpnNodeSwitch => Volatile.Read(ref _vpnNodeSwitch).Task;
+
+    internal void ApplyVpnSelection(bool redial)
+    {
+        if (redial && !_connected)
+        {
+            Invalidate();
+            return;
+        }
+
+        if (redial)
+        {
+            var signal = Volatile.Read(ref _vpnNodeSwitch);
+            signal.TrySetResult();
+        }
+
+        SignalStatus();
+    }
+
+    internal void ResetVpnNodeSwitch()
+    {
+        var next = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref _vpnNodeSwitch, next);
+    }
+
     private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
     private volatile bool _restartRequired;
     private volatile string? _target;
@@ -434,6 +461,7 @@ internal sealed class AgentControl
         _withdrawnTarget = null;
         _stood = false;
         _running = value;
+        ResetVpnNodeSwitch();
         Volatile.Write(ref _protection, null);
         SetConnected(false);
         _connectFailed = false;

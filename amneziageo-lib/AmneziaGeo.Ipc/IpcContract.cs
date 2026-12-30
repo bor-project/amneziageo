@@ -259,6 +259,9 @@ public static class IpcContract
     public const string OpListVpnNodes = "list-vpn-nodes";
 
     public const string OpPrioritizeVpnNode = "prioritize-vpn-node";
+    public const string OpSelectVpnNode = "select-vpn-node";
+    public const string OpRenameVpnNode = "rename-vpn-node";
+    public const string OpMoveVpnNode = "move-vpn-node";
 
     /// <summary>
     /// Drops a subscription; the second argument "configs" drops what it brought in as well.

@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
@@ -7,35 +6,50 @@ namespace AmneziaGeo.Geo;
 
 public static class VpnPriorityCommands
 {
-    public static async Task<IpcAck> ExecuteAsync(IStateStore store, IpcCommand command, CancellationToken ct,
+    public static async Task<IpcAck> ExecuteAsync(
+        IStateStore store,
+        IpcCommand command,
+        CancellationToken ct,
         Func<string, string?>? read = null)
     {
+        var result = await ExecuteWithRowsAsync(store, command, ct, read).ConfigureAwait(false);
+        return result.Ack;
+    }
+
+    internal static async Task<(IpcAck Ack, LinkedVpn.Catalog? Catalog)> ExecuteWithRowsAsync(
+        IStateStore store,
+        IpcCommand command,
+        CancellationToken ct,
+        Func<string, string?>? read)
+    {
         var args = command.Args;
-        var change = command.Op == IpcContract.OpPrioritizeVpnNode;
-        if ((!change && command.Op != IpcContract.OpListVpnNodes) || args.Count != (change ? 3 : 1)
-            || string.IsNullOrWhiteSpace(args[0]))
+        var expected = command.Op switch
         {
-            return new IpcAck(false, "vpn-priority-invalid");
+            IpcContract.OpListVpnNodes => 1,
+            IpcContract.OpSelectVpnNode => 2,
+            IpcContract.OpPrioritizeVpnNode
+                or IpcContract.OpMoveVpnNode or IpcContract.OpRenameVpnNode => 3,
+            _ => -1,
+        };
+        if (args.Count != expected || string.IsNullOrWhiteSpace(args[0]) || args.Any(value => value is null))
+        {
+            return (new IpcAck(false, "vpn-priority-invalid"), null);
         }
 
         var name = args[0];
         var text = read is null ? await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) : read(name);
         if (string.IsNullOrWhiteSpace(text))
         {
-            return new IpcAck(false, "unknown-config");
+            return (new IpcAck(false, "unknown-config"), null);
         }
 
-        if (change && (args[1] is not { Length: > 0 and <= 52 }
-            || !int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out var index)
-            || !await LinkedVpn.PrioritizeAsync(store, name, text, args[1], index, ct).ConfigureAwait(false)))
+        var catalog = await LinkedVpn.CatalogAsync(store, name, text, command, ct).ConfigureAwait(false);
+        if (catalog is null)
         {
-            return new IpcAck(false, "vpn-priority-invalid");
+            return (new IpcAck(false, "vpn-priority-invalid"), null);
         }
 
-        var nodes = await LinkedVpn.ListAsync(store, name, text, ct).ConfigureAwait(false);
-        var rows = nodes.Select(node => new VpnPriorityEntry(node.Id, node.Host, node.Port)).ToArray();
-        return rows.All(VpnPriorityEntry.Usable)
-            ? new IpcAck(true, JsonSerializer.Serialize(rows, IpcJson.Options))
-            : new IpcAck(false, "vpn-priority-invalid");
+        var payload = JsonSerializer.Serialize(catalog.Rows, IpcJson.Options);
+        return (new IpcAck(true, payload), catalog);
     }
 }

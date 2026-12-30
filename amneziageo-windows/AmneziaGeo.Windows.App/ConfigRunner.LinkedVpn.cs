@@ -26,11 +26,6 @@ internal sealed partial class ConfigRunner
 
     private async Task<LinkedVpnNode[]> VpnNodesAsync(string name, CancellationToken ct)
     {
-        if (roster is Fleet.FleetControl)
-        {
-            return [];
-        }
-
         var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false) ?? string.Empty;
         return await LinkedVpn.DialNodesAsync(store, name, text, ct).ConfigureAwait(false);
     }
@@ -42,9 +37,54 @@ internal sealed partial class ConfigRunner
         return nodes.Any(node => node.Id != current);
     }
 
-    private async Task<ConnectOutcome> TryVpnNodesAsync(string name, LinkedVpnNode[] nodes, IStateStore cacheStore,
-        long generation, CancellationToken ct)
+    private async Task<WindowsFirewall?> HoldNodeSwitchAsync(string name, CancellationToken ct)
     {
+        if (roster is not Fleet.FleetControl)
+        {
+            return WindowsFirewall.HoldAcrossDial(guardLogger);
+        }
+
+        var duties = roster.For(name);
+        if (!duties.CarriesDefault)
+        {
+            return await HoldProxySwitchAsync(name, ct).ConfigureAwait(false);
+        }
+
+        var peers = roster.Standing(name).Where(peer => peer != name);
+        var transports = await PeerTransports.ReadAsync(peers, ReadAsync, ct).ConfigureAwait(false);
+        var guard = await HoldProxySwitchAsync(name, ct).ConfigureAwait(false)
+            ?? WindowsFirewall.HoldAcrossDial(guardLogger);
+        try
+        {
+            guard?.PermitHandoffTransports(transports);
+            return guard;
+        }
+        catch (InvalidOperationException ex)
+        {
+            guard?.Dispose();
+            logger.LogWarning(ex, "{Config}: could not preserve the other VPN transports during a node switch", name);
+            return null;
+        }
+
+        Task<PeerTransports?> ReadAsync(string peer, CancellationToken token) =>
+            RuntimeSnapshotPipe.ReadPeerTransportsAsync(peer, logger, token);
+    }
+
+    private async Task<ConnectOutcome> TryVpnNodesAsync(
+        string name,
+        LinkedVpnNode[] nodes,
+        IStateStore cacheStore,
+        long generation,
+        VpnNodeSelection? selection,
+        CancellationToken ct)
+    {
+        var choices = VpnNodeSelections.For(cacheStore);
+        void FallBack()
+        {
+            choices.ClearManual(name, selection);
+            control.SignalStatus();
+        }
+
         var attempt = await LinkedVpnDial.RunAsync(nodes, async (node, token) =>
         {
             if (serviceManager.QueryState(name) is not ("STOPPED" or "ABSENT"))
@@ -87,7 +127,7 @@ internal sealed partial class ConfigRunner
                     await cacheStore.RemoveSettingAsync(TunnelPaths.VpnNodeKey(name), CancellationToken.None).ConfigureAwait(false);
                 }
             }
-        }, ct, _failedNode).ConfigureAwait(false);
+        }, ct, _failedNode, selection, FallBack).ConfigureAwait(false);
 
         return new ConnectOutcome(attempt.Up, attempt.Reason, attempt.Detail);
     }

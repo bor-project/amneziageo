@@ -3711,4 +3711,25 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Agent_RoutingListRequired" xml:space="preserve">
     <value>Routing is required for “{0}”. Assign another list to that profile before deleting this one.</value>
   </data>
+  <data name="VpnNode_Linked" xml:space="preserve">
+    <value>Linked servers</value>
+  </data>
+  <data name="VpnNode_Select" xml:space="preserve">
+    <value>Connect to this server</value>
+  </data>
+  <data name="VpnNode_Unavailable" xml:space="preserve">
+    <value>This server is unavailable with the current connection settings.</value>
+  </data>
+  <data name="VpnNode_Settings" xml:space="preserve">
+    <value>Server settings</value>
+  </data>
+  <data name="VpnNode_Name" xml:space="preserve">
+    <value>Server name</value>
+  </data>
+  <data name="VpnNode_Used" xml:space="preserve">
+    <value>In use</value>
+  </data>
+  <data name="VpnNode_Failed" xml:space="preserve">
+    <value>Unable to update the server list. Check the connection and try again.</value>
+  </data>
 </root>

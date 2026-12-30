@@ -44,6 +44,26 @@ public sealed class TailRowTests
         Assert.Equal(100, tail.Bounds.X);
     }
 
+    [Fact]
+    public void NarrowCardWrapsTheWholeLossValue()
+    {
+        var time = new Border { Width = 45, Height = 8 };
+        var speed = new Border { Width = 115, Height = 8 };
+        var loss = new Border { Width = 45, Height = 8 };
+        var metrics = new WrapPanel { Children = { time, speed, loss } };
+        var tail = new Border { Width = 40, Height = 10 };
+        var row = new TailRow { Children = { metrics, tail } };
+
+        Lay(row, 175);
+        Assert.True(loss.Bounds.Top >= speed.Bounds.Bottom);
+        Assert.True(loss.Bounds.Right <= row.Bounds.Width);
+        Assert.False(tail.IsVisible);
+
+        Lay(row, 255);
+        Assert.Equal(time.Bounds.Top, loss.Bounds.Top);
+        Assert.True(tail.IsVisible);
+    }
+
     private static TailRow Row(Control tail)
     {
         return new TailRow { Children = { new Border { Width = 100, Height = 8 }, tail } };

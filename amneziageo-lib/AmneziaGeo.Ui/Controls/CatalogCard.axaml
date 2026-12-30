@@ -11,16 +11,24 @@
              Design.Width="340">
   <!-- Действия карточки стоят на кнопках. На телевизоре тело служит входом, дальше пульт ходит
        по этим же контролам. -->
-  <Button x:Name="FacePart" Classes="serverrow noclick" VerticalAlignment="Stretch" VerticalContentAlignment="Stretch">
+  <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto" VerticalAlignment="Top">
+    <Border Grid.RowSpan="2" Width="3" Margin="0,3,7,3" CornerRadius="2" Background="{DynamicResource AgAccentBrush}"
+            IsVisible="{Binding Linked.Expanded}" />
+  <Button Grid.Column="1" x:Name="FacePart" Classes="serverrow noclick" VerticalAlignment="Stretch" VerticalContentAlignment="Stretch">
     <Panel>
       <Grid RowDefinitions="Auto,*,Auto">
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8"
               Margin="12,10">
           <!-- Имя с адресом занимают строку целиком. -->
           <StackPanel Grid.Row="0" Grid.Column="0" Classes="cardhead" VerticalAlignment="Center">
-            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
-                       TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding CardAddress}" FontSize="11" Classes="muted"
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="6">
+              <controls:CardTags Classes="protocols aligned" Tags="{Binding ProfileTags}" IsHitTestVisible="False"
+                                 Stops="False" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"
+                         VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Name}" />
+            </Grid>
+            <TextBlock Classes="fieldwarn" IsVisible="{Binding Linked.HasError}" Text="{Binding Linked.Error}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding CardAddress}" ToolTip.Tip="{Binding CardAddress}" FontSize="11" Classes="muted"
                        TextTrimming="CharacterEllipsis" IsVisible="{Binding HasAddress}" />
           </StackPanel>
           <!-- Подключение: со своей конфигурации туннель снимает, с чужой переносит его сюда. Круг повторяет
@@ -51,7 +59,7 @@
                группах: скрытая скорость не оставляет прогала. Хвост за краем отсекается. -->
           <controls:TailRow Grid.Row="1" Grid.Column="0" Classes="cardinfo" Margin="0,8,0,0" ClipToBounds="True"
                             VerticalAlignment="Center" controls:LinkCard.ConfigName="{Binding Name}">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <WrapPanel LineSpacing="3" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,0,10,0">
                 <PathIcon Data="{DynamicResource AgCardTimerGeometry}" Width="13" Height="13"
                           Foreground="{DynamicResource AgMutedBrush}" VerticalAlignment="Center" />
@@ -83,7 +91,7 @@
                            Foreground="{Binding CardLossBrush}"
                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
               </StackPanel>
-            </StackPanel>
+            </WrapPanel>
             <!-- Конфигурация из подписки: перечитать её прямо с карточки. Ссылка идёт следом за замерами и живёт,
                  пока сервер держит другую ревизию. -->
             <StackPanel Orientation="Horizontal" Spacing="2">
@@ -116,7 +124,7 @@
                 <ContentControl x:Name="ExtrasPart" Margin="0,0,8,0" VerticalAlignment="Center"
                                 Content="{Binding $parent[controls:CatalogCard].Extras}"
                                 IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                <controls:CardTags Classes="protocols" x:Name="TagsPart" Tags="{Binding Tags}" VerticalAlignment="Center" />
+                <controls:CardTags x:Name="TagsPart" Tags="{Binding Tags}" VerticalAlignment="Center" />
               </WrapPanel>
               <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
                 <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"
@@ -145,4 +153,13 @@
               BorderBrush="{DynamicResource AgAccentBrush}" IsVisible="False" />
     </Panel>
   </Button>
+    <ItemsControl x:Name="NodesPart" Grid.Row="1" Grid.Column="1" IsVisible="{Binding Linked.Expanded}"
+                  ItemsSource="{Binding Linked.VisibleRows}" Margin="12,0,0,0">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="vm:VpnPriorityRow">
+          <controls:VpnNodeCard />
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+  </Grid>
 </UserControl>

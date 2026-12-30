@@ -7,6 +7,13 @@ namespace AmneziaGeo.Ipc;
 /// </summary>
 public sealed record VpnPriorityEntry(string Id, string Host, int Port)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Alias { get; init; }
+
+    public int DisplayOrder { get; init; }
+    public bool CanSelect { get; init; } = true;
+    public bool IsXray { get; init; }
+
     [JsonIgnore]
     public string DisplayAddress
     {

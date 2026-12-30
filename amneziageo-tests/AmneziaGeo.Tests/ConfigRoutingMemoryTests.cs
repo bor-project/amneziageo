@@ -229,7 +229,11 @@ public sealed class ConfigRoutingMemoryTests : IAsyncLifetime
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _path }.ToString());
         await connection.OpenAsync().ConfigureAwait(false);
         using var command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM settings WHERE key = $default OR substr(key, 1, length($prefix)) = $prefix; INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ($key, $list, '2026-11-05');";
+        command.CommandText = """
+            DROP TABLE state_schema;
+            DELETE FROM settings WHERE key = $default OR substr(key, 1, length($prefix)) = $prefix;
+            INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ($key, $list, '2026-11-05');
+            """;
         command.Parameters.AddWithValue("$default", StateKeys.ConfigRoutingDefault);
         command.Parameters.AddWithValue("$prefix", StateKeys.ConfigRoutingPrefix);
         command.Parameters.AddWithValue("$key", StateKeys.SelectedRoutingList);

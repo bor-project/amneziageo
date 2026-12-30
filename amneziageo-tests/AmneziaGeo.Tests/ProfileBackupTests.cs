@@ -155,6 +155,83 @@ public sealed class ProfileBackupTests : IDisposable
     }
 
     [Fact]
+    public async Task EarlierSchemaIsUpgradedBeforeReturningTheRestoredProfile()
+    {
+        await PackAsync().ConfigureAwait(false);
+        var id = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
+        ChangeArchive("""
+            DROP TABLE state_schema;
+            ALTER TABLE subscription_configs DROP COLUMN profile;
+            ALTER TABLE subscriptions DROP COLUMN personal_state;
+            ALTER TABLE configs DROP COLUMN sort_order;
+            UPDATE subscriptions SET upload = 113, download = 691 WHERE name = 'source';
+            INSERT INTO configs (name, text, created_at, updated_at)
+            VALUES ('home', 'profile text', '2026-01-01', '2026-01-01');
+            INSERT INTO subscription_configs (subscription, remark, config_name, updated_at)
+            VALUES ('source', 'nl', 'home', '2026-01-01');
+            """);
+        var original = await File.ReadAllBytesAsync(_archive, _ct).ConfigureAwait(false);
+
+        var restored = await _import.RestoreAsync(_archive, true).ConfigureAwait(false);
+
+        Assert.Equal(0, restored);
+        var file = await File.ReadAllBytesAsync(_archive, _ct).ConfigureAwait(false);
+        Assert.Equal(original, file);
+        var version = SchemaProbe.Scalar(_database, "SELECT version FROM state_schema WHERE id = 1;");
+        Assert.Equal(1L, version);
+        var after = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
+        Assert.Equal(id, after);
+        var entries = await _destination.ListSubscriptionsAsync(_ct).ConfigureAwait(false);
+        var saved = Assert.Single(entries);
+        Assert.Equal("https://example.test/transfer", saved.Url);
+        Assert.Equal(113, saved.Upload);
+        Assert.Equal(691, saved.Download);
+        var members = await _destination.ListSubscriptionMembersAsync("source", _ct).ConfigureAwait(false);
+        var member = Assert.Single(members);
+        Assert.Equal("home", member.ConfigName);
+        var text = await _destination.GetConfigTextAsync(member.ConfigName, _ct).ConfigureAwait(false);
+        Assert.Equal("profile text", text);
+        AssertClean();
+    }
+
+    [Theory]
+    [InlineData("PRAGMA user_version = 2;")]
+    [InlineData("UPDATE state_schema SET version = 2;")]
+    [InlineData("ALTER TABLE configs DROP COLUMN sort_order;")]
+    [InlineData("DROP TABLE state_schema; DROP TABLE configs;")]
+    [InlineData("DROP TABLE state_schema; CREATE TABLE unrelated(id INTEGER PRIMARY KEY);")]
+    [InlineData("PRAGMA foreign_keys = OFF; INSERT INTO routing_settings(list_id, updated_at) VALUES (19, '2026-01-01');")]
+    public async Task IncompatibleDatabaseNeverReplacesTheLiveProfile(string sql)
+    {
+        await PackAsync().ConfigureAwait(false);
+        var id = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
+        var keyFile = _database + ".secrets";
+        var key = await File.ReadAllBytesAsync(keyFile, _ct).ConfigureAwait(false);
+        ChangeArchive(sql);
+
+        var result = await _import.RestoreAsync(_archive, true).ConfigureAwait(false);
+
+        Assert.Equal(1, result);
+        var after = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
+        Assert.Equal(id, after);
+        var storedKey = await File.ReadAllBytesAsync(keyFile, _ct).ConfigureAwait(false);
+        Assert.Equal(key, storedKey);
+        await AssertOriginalAsync().ConfigureAwait(false);
+    }
+
+    private void ChangeArchive(string sql)
+    {
+        using var zip = ZipFile.Open(_archive, ZipArchiveMode.Update);
+        var entry = zip.GetEntry("state.db");
+        Assert.NotNull(entry);
+        var database = Path.Combine(_root.FullName, "fixture.db");
+        entry.ExtractToFile(database);
+        entry.Delete();
+        SchemaProbe.Execute(database, sql);
+        zip.CreateEntryFromFile(database, "state.db");
+    }
+
+    [Fact]
     public async Task FailedInstallReturnsEveryPreviousFile()
     {
         await PackAsync().ConfigureAwait(false);

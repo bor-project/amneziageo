@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\AmneziaGeo.Dal.Legacy\AmneziaGeo.Dal.Legacy.csproj" />
     <ProjectReference Include="..\AmneziaGeo.Decl\AmneziaGeo.Decl.csproj" />
   </ItemGroup>
 

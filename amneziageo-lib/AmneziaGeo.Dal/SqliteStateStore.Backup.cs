@@ -16,6 +16,15 @@ public sealed partial class SqliteStateStore
     ];
 
     /// <summary>
+    /// Проверяет и обновляет временную копию профиля.
+    /// </summary>
+    public static async Task PrepareRestoreAsync(string path, CancellationToken ct)
+    {
+        await ValidateBackupAsync(path, ct).ConfigureAwait(false);
+        await UpgradeBackupAsync(path, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Проверяет целостность базы и возможность прочесть защищённые поля.
     /// </summary>
     public static async Task ValidateBackupAsync(string path, CancellationToken ct)
@@ -41,6 +50,13 @@ public sealed partial class SqliteStateStore
                     if (result is not "ok")
                     {
                         throw new InvalidDataException("Invalid backup database.");
+                    }
+
+                    command.CommandText = "PRAGMA foreign_key_check;";
+                    var violation = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                    if (violation is not null)
+                    {
+                        throw new InvalidDataException("The backup contains broken links.");
                     }
 
                     command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'settings';";

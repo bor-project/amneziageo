@@ -117,7 +117,7 @@ public sealed class Ipv6PlanTests
             {
                 await connection.OpenAsync().ConfigureAwait(false);
                 await using var command = connection.CreateCommand();
-                command.CommandText = "ALTER TABLE config_transport DROP COLUMN ipv6_mode";
+                command.CommandText = "DROP TABLE state_schema; ALTER TABLE config_transport DROP COLUMN ipv6_mode";
                 await command.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
 
@@ -149,12 +149,15 @@ public sealed class Ipv6PlanTests
             var transport = new ConfigTransport("legacy", true, 1380, enabled, MtuMode.Custom,
                 WebSocketHost: "wss://proxy.example.test", WebSocketPort: 9443) { ServicesPort = 8443 };
             await original.SetConfigTransportAsync(transport).ConfigureAwait(false);
-            if (!columnExists)
+            var options = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false };
+            var dataSource = options.ToString();
+            using (var connection = new SqliteConnection(dataSource))
             {
-                await using var connection = new SqliteConnection($"Data Source={path}");
                 await connection.OpenAsync().ConfigureAwait(false);
-                await using var command = connection.CreateCommand();
-                command.CommandText = "ALTER TABLE config_transport DROP COLUMN ipv6_mode";
+                using var command = connection.CreateCommand();
+                command.CommandText = columnExists
+                    ? "DROP TABLE state_schema;"
+                    : "DROP TABLE state_schema; ALTER TABLE config_transport DROP COLUMN ipv6_mode;";
                 await command.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
 

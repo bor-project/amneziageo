@@ -81,6 +81,7 @@ public sealed class RoutingListSummaryTests : IDisposable
         await connection.OpenAsync().ConfigureAwait(false);
         using var command = connection.CreateCommand();
         command.CommandText = """
+            DROP TABLE state_schema;
             DROP TRIGGER routing_list_totals_insert;
             DROP TRIGGER routing_list_totals_delete;
             DROP TRIGGER routing_list_totals_update;
@@ -143,6 +144,65 @@ public sealed class RoutingListSummaryTests : IDisposable
         {
             second.ClearPool();
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyExclusionsStayInDirectTotalsAfterUpgrade(bool mixed)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var domain = new GeoDomain(GeoDomainKind.Domain, "legacy.example");
+        const string route = "192.0.2.1/32";
+        var direct = new GeoRule(GeoRuleKind.Domain, "legacy.example", RouteRole.Direct);
+        var list = new RoutingList(0, "legacy", mixed ? [direct] : [], [], [], [],
+            mixed ? [route] : [], mixed ? [domain] : [], [], [], []);
+        var id = await _store.SaveRoutingListAsync(list, ct).ConfigureAwait(false);
+        var origin = new RoutingListOrigin(id, "remote", "office", DateTimeOffset.UtcNow, ReadOnly: true);
+        await _store.SetRoutingListOriginAsync(origin, ct).ConfigureAwait(false);
+        const string oldRoutes = """["192.0.2.1/32"]""";
+        const string oldDomains = """[{"Kind":2,"Value":"legacy.example"}]""";
+        var old = $"""
+            DROP TABLE state_schema;
+            DROP TRIGGER routing_list_totals_update;
+            UPDATE routing_lists SET exclude_routes_json = '{oldRoutes}', exclude_domains_json = '{oldDomains}';
+            INSERT INTO routing_list_rules (list_id, kind, value, role, position, updated_at)
+            VALUES ({id}, 'Domain', 'legacy.example', 'Exclude', 2, '2026-01-01');
+            """;
+        SchemaProbe.Execute(_path, old);
+
+        var expected = mixed ? 2 : 1;
+        for (var pass = 0; pass < 2; pass++)
+        {
+            await _store.InitializeAsync(ct).ConfigureAwait(false);
+            var active = await _store.GetRoutingListAsync(id, ct).ConfigureAwait(false);
+            Assert.NotNull(active);
+            var entries = await _store.ListRoutingListSummariesAsync(ct).ConfigureAwait(false);
+            var summary = Assert.Single(entries);
+            Assert.Equal(expected, summary.RouteCount);
+            Assert.Equal(expected, summary.DomainCount);
+            Assert.Equal(expected, summary.DirectRuleCount);
+            Assert.Equal(expected, summary.RuleCount);
+            Assert.Equal(active.DirectRoutes.Count, summary.RouteCount);
+            Assert.Equal(active.DirectDomains.Count, summary.DomainCount);
+            Assert.All(active.Rules, rule => Assert.Equal(RouteRole.Direct, rule.Role));
+            Assert.True(summary.ReadOnly);
+            var storedRoutes = SchemaProbe.Scalar(_path, "SELECT exclude_routes_json FROM routing_lists;");
+            var storedDomains = SchemaProbe.Scalar(_path, "SELECT exclude_domains_json FROM routing_lists;");
+            var role = SchemaProbe.Scalar(_path, "SELECT role FROM routing_list_rules WHERE position = 2;");
+            Assert.Equal(oldRoutes, storedRoutes);
+            Assert.Equal(oldDomains, storedDomains);
+            Assert.Equal("Exclude", role);
+        }
+
+        SchemaProbe.Execute(_path, "UPDATE routing_lists SET exclude_routes_json = '[]', exclude_domains_json = '[]';");
+        var changed = await _store.ListRoutingListSummariesAsync(ct).ConfigureAwait(false);
+        var updated = Assert.Single(changed);
+        var remaining = mixed ? 1 : 0;
+        Assert.Equal(remaining, updated.RouteCount);
+        Assert.Equal(remaining, updated.DomainCount);
+        Assert.Equal(expected, updated.DirectRuleCount);
     }
 
     public void Dispose()

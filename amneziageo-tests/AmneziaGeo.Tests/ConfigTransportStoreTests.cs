@@ -96,7 +96,7 @@ public sealed class ConfigTransportStoreTests : IAsyncLifetime
         {
             await connection.OpenAsync().ConfigureAwait(false);
             await using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE config_transport DROP COLUMN services_port";
+            command.CommandText = "DROP TABLE state_schema; ALTER TABLE config_transport DROP COLUMN services_port";
             await command.ExecuteNonQueryAsync().ConfigureAwait(false);
         }
 

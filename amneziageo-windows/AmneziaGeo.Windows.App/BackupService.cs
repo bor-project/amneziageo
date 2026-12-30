@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.Json;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
@@ -119,7 +120,7 @@ internal sealed class BackupService
             var staged = Path.Combine(staging, Database);
             var configs = Path.Combine(staging, "config");
             var manifest = await ExtractAsync(path, staged, configs).ConfigureAwait(false);
-            await SqliteStateStore.ValidateBackupAsync(staged, CancellationToken.None).ConfigureAwait(false);
+            await SqliteStateStore.PrepareRestoreAsync(staged, CancellationToken.None).ConfigureAwait(false);
             if (!force && !Confirm(manifest))
             {
                 Console.WriteLine("Restore cancelled.");
@@ -127,6 +128,7 @@ internal sealed class BackupService
             }
 
             await SqliteStateStore.PreserveInstallationAsync(_store, staged, CancellationToken.None).ConfigureAwait(false);
+            await SqliteStateStore.ValidateBackupAsync(staged, CancellationToken.None).ConfigureAwait(false);
             var suspension = await _store.SuspendAsync().ConfigureAwait(false);
             await using (suspension.ConfigureAwait(false))
             {
@@ -147,7 +149,13 @@ internal sealed class BackupService
         catch (Exception ex) when (ex is InvalidDataException or JsonException)
         {
             _logger.LogError(ex, "Invalid profile backup.");
-            Console.WriteLine("The backup is incomplete or damaged. Use the original archive or another backup.");
+            Console.WriteLine("The backup could not be verified. Your profile is unchanged. Update the app and retry with the full original archive.");
+            return 1;
+        }
+        catch (SqliteException ex)
+        {
+            _logger.LogError(ex, "Could not prepare the backup database.");
+            Console.WriteLine("The backup could not be prepared. Your profile is unchanged. Check free disk space and try again.");
             return 1;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

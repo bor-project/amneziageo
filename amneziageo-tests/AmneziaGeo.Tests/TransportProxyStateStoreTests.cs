@@ -55,7 +55,7 @@ public sealed class TransportProxyStateStoreTests : IAsyncLifetime
         await _store.SetConfigTransportAsync(transport).ConfigureAwait(false);
         await _store.SetSettingAsync("retained-setting", "retained-value").ConfigureAwait(false);
         var version = await UserVersionAsync().ConfigureAwait(false);
-        await ExecuteSqlAsync("DROP TABLE transport_proxy_state;").ConfigureAwait(false);
+        await ExecuteSqlAsync("DROP TABLE state_schema; DROP TABLE transport_proxy_state;").ConfigureAwait(false);
 
         await _store.InitializeAsync().ConfigureAwait(false);
 

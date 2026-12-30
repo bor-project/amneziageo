@@ -37,7 +37,11 @@ public readonly record struct LinkSample(
     bool Churning,
     int HandshakeAgeSeconds,
     long Sent = 0,
-    long Received = 0);
+    long Received = 0)
+{
+    internal bool InitialEchoesMissed { get; init; }
+    internal bool ProbeOnly { get; init; }
+}
 
 /// <summary>
 /// Says when a live tunnel has stopped carrying and what to try next. No single counter names it: a session that
@@ -115,6 +119,8 @@ public sealed class LinkRecovery
     // Waits between rungs; the last one is served for every attempt past it.
     private static readonly int[] _backoffSeconds = [2, 4, 8, 15, 30, 60];
 
+    private const int KeepaliveBytes = 32;
+
     private readonly RecoveryStep[] _steps;
     private readonly int _deadHandshakeSeconds;
     private readonly int _jitterPercent;
@@ -127,6 +133,7 @@ public sealed class LinkRecovery
     private long _heardSinceMs;
     private long _heardAtMs;
     private long _sentSilent;
+    private long _unansweredTxMs;
     private long _reboundAtMs;
     private bool _live;
     private bool _rebound;
@@ -180,7 +187,7 @@ public sealed class LinkRecovery
     public RecoveryStep? Sample(LinkSample sample, long nowMs, bool rebindOnSilence = true, int deadSeconds = DeadSeconds)
     {
         Follow(sample, nowMs);
-        var reason = Stalling(sample);
+        var reason = Stalling(sample, nowMs);
         if (reason.Length == 0)
         {
             _stalledSinceMs = 0;
@@ -224,6 +231,7 @@ public sealed class LinkRecovery
         _heardSinceMs = 0;
         _heardAtMs = 0;
         _sentSilent = 0;
+        _unansweredTxMs = 0;
         _reboundAtMs = 0;
         _live = false;
         _rebound = false;
@@ -260,6 +268,15 @@ public sealed class LinkRecovery
     // Follows the reception: since when it has been arriving, when it last did and what was sent after it.
     private void Follow(LinkSample sample, long nowMs)
     {
+        if (sample.RxMoved || !sample.InitialEchoesMissed)
+        {
+            _unansweredTxMs = 0;
+        }
+        else if (!sample.ProbeOnly && sample.TxMoved && sample.Sent > KeepaliveBytes)
+        {
+            _unansweredTxMs = nowMs;
+        }
+
         if (sample.RxMoved)
         {
             if (_heardSinceMs == 0)
@@ -315,7 +332,9 @@ public sealed class LinkRecovery
     }
 
     // What names a dead link, in the order the evidence is worth trusting.
-    private string Stalling(LinkSample sample)
+    private string Stalling(
+        LinkSample sample,
+        long nowMs)
     {
         // The one case the counters hide: every completed handshake makes the link look freshly alive, so a
         // session that spends its time being re-established reads as healthy for as long as it stays broken.
@@ -329,6 +348,14 @@ public sealed class LinkRecovery
         if (LinkHealth.LossKnown(sample.LossPercent) && sample.LossPercent >= 100 && sample.Received < FlowingBytes)
         {
             return "every echo sent inside the tunnel was lost";
+        }
+
+        // Detects sustained unanswered traffic before the first successful echo.
+        if (sample.InitialEchoesMissed && _unansweredTxMs > 0 && nowMs - _unansweredTxMs < DeadSeconds * 1000L
+            && sample.HandshakeAgeSeconds >= SilentWindowSeconds
+            && _heardAtMs > 0 && nowMs - _heardAtMs >= SilentWindowSeconds * 1000L)
+        {
+            return "the peer has stopped answering while the tunnel keeps sending";
         }
 
         // Last resort, for a link no echo has measured: nothing comes back while the tunnel sends and the

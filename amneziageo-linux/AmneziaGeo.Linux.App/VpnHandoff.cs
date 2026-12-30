@@ -1,17 +1,17 @@
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
+using AmneziaGeo.Routing;
 
 namespace AmneziaGeo.Linux.App;
 
-internal sealed class VpnHandoff
+internal sealed class VpnHandoff : IDisposable
 {
-    private const string Table = "amneziageo_handoff";
     private readonly HashSet<IPEndPoint> _destinations = [];
     private readonly HashSet<IPEndPoint> _httpsOnly = [];
     private readonly AgentLog _log;
     private readonly string _device;
+    private readonly Lazy<HandoffGroup?> _group;
+    private IPAddress[] _resolvers = [];
     private bool _preparing;
 
     /// <summary>
@@ -21,6 +21,7 @@ internal sealed class VpnHandoff
     {
         _log = log;
         _device = device;
+        _group = new Lazy<HandoffGroup?>(() => HandoffGroup.Open(log));
     }
 
     public bool Active { get; private set; }
@@ -44,13 +45,14 @@ internal sealed class VpnHandoff
             return true;
         }
 
-        if (_device.Length is < 1 or > 15 || _device.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_' or '.')))
+        if (!VpnHandoffRules.ValidDevice(_device))
         {
             return false;
         }
 
         _destinations.Clear();
         _httpsOnly.Clear();
+        _resolvers = [];
         Active = await ApplyAsync().ConfigureAwait(false);
         return Active;
     }
@@ -68,9 +70,7 @@ internal sealed class VpnHandoff
 
         try
         {
-            var addresses = IPAddress.TryParse(host, out var address)
-                ? [address]
-                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+            var addresses = await ResolveAsync(host, ct).ConfigureAwait(false);
             var changed = false;
             foreach (var ip in addresses.Take(16))
             {
@@ -103,41 +103,39 @@ internal sealed class VpnHandoff
         }
     }
 
-    private async Task<bool> ApplyAsync()
+    private async Task<IPAddress[]> ResolveAsync(string host, CancellationToken ct)
     {
-        var rules = new StringBuilder();
-        foreach (var point in _destinations)
+        if (IPAddress.TryParse(host, out var address))
         {
-            var family = point.AddressFamily == AddressFamily.InterNetworkV6 ? "ip6" : "ip";
-            var bytes = point.Address.GetAddressBytes();
-            var ip = new IPAddress(bytes);
-            var transport = _httpsOnly.Contains(point) ? "tcp" : "{ tcp, udp }";
-            rules.AppendLine(CultureInfo.InvariantCulture,
-                $"meta skuid 0 {family} daddr {ip} meta l4proto {transport} th dport {point.Port} accept");
+            return [address];
         }
 
-        var script = $$"""
-            add table inet {{Table}}
-            flush table inet {{Table}}
-            table inet {{Table}} {
-                chain guard {
-                    type filter hook output priority -5; policy drop;
-                    oifname { "lo", "{{_device}}" } accept
-                    ct direction reply accept
-                    meta skuid 0 meta l4proto { tcp, udp } th dport 53 accept
-                    udp sport 68 udp dport 67 accept
-                    udp sport 546 udp dport 547 accept
-                    meta l4proto ipv6-icmp icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
-                    {{rules}}
-                }
-                chain passing {
-                    type filter hook forward priority -5; policy drop;
-                    oifname "{{_device}}" accept
-                    ct direction reply accept
-                }
-            }
-            """;
-        var input = script.ReplaceLineEndings("\n");
+        var text = ResolvConf.ReadText();
+        var upstream = VpnHandoffRules.Resolvers(text);
+        if (!_resolvers.SequenceEqual(upstream))
+        {
+            _resolvers = upstream;
+            await ApplyAsync().ConfigureAwait(false);
+        }
+
+        return await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ApplyAsync()
+    {
+        var needsDns = _resolvers.Length > 0 || _destinations.Any(point => point.Port == 53);
+        var owner = needsDns ? _group.Value?.Path : null;
+        if (owner is not null && await InstallAsync(owner).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        return await InstallAsync(null).ConfigureAwait(false);
+    }
+
+    private async Task<bool> InstallAsync(string? owner)
+    {
+        var input = VpnHandoffRules.Build(_device, _destinations, _httpsOnly, owner, _resolvers);
         var result = await Shell.RunAsync("nft", CancellationToken.None, input).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
@@ -155,7 +153,7 @@ internal sealed class VpnHandoff
             return;
         }
 
-        var result = await Shell.RunAsync("nft", CancellationToken.None, "delete", "table", "inet", Table).ConfigureAwait(false);
+        var result = await Shell.RunAsync("nft", CancellationToken.None, "delete", "table", "inet", VpnHandoffRules.Table).ConfigureAwait(false);
         if (result.ExitCode != 0 && !startup)
         {
             _log.Warn("tunnel", $"could not release VPN handoff protection: {result.Output}");
@@ -164,7 +162,23 @@ internal sealed class VpnHandoff
 
         _destinations.Clear();
         _httpsOnly.Clear();
+        _resolvers = [];
         Active = false;
         _preparing = false;
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            EndAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            if (_group.IsValueCreated)
+            {
+                _group.Value?.Dispose();
+            }
+        }
     }
 }

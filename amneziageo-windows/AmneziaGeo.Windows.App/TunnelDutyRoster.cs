@@ -12,6 +12,8 @@ internal class TunnelDutyRoster
 {
     internal virtual bool HoldingTraffic => false;
 
+    internal virtual bool Staging(string name) => false;
+
     /// <summary>
     /// The duties of the named tunnel.
     /// </summary>

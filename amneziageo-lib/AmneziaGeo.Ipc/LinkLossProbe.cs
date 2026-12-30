@@ -89,6 +89,8 @@ public sealed class LinkLossProbe
     private bool _answered;
 
     private int _attempts;
+    private long _dispatched;
+    private long? _otherPackets;
     private int _looks;
     private int _percent = LinkHealth.LossUnknown;
     private int _recentPercent = LinkHealth.LossUnknown;
@@ -221,11 +223,32 @@ public sealed class LinkLossProbe
     /// </summary>
     public int Attempts => Volatile.Read(ref _attempts);
 
+    internal bool InitialEchoesMissed => Attempts >= MinAttempts && !Answering;
+
+    // Counts traffic beyond this session's own probes.
+    internal bool OtherTraffic(long transmitted)
+    {
+        if (transmitted < 0)
+        {
+            _otherPackets = null;
+            return false;
+        }
+
+        var other = transmitted - Interlocked.Read(ref _dispatched);
+        var previous = _otherPackets ?? other;
+        _otherPackets = Math.Max(previous, other);
+        return other > previous;
+    }
+
     /// <summary>
     /// Echoes the target for as long as the session runs: every second until one answers, then at the probe's own
     /// pace, and every second again while the screen shows the link.
     /// </summary>
-    public async Task RunAsync(CancellationToken ct)
+    public Task RunAsync(CancellationToken ct) => RunAsync(false, ct);
+
+    internal async Task RunAsync(
+        bool probeImmediately,
+        CancellationToken ct)
     {
         if (_targets.Length == 0)
         {
@@ -237,7 +260,12 @@ public sealed class LinkLossProbe
         {
             try
             {
-                await RestAsync(attempt, ct).ConfigureAwait(false);
+                if (!probeImmediately)
+                {
+                    await RestAsync(attempt, ct).ConfigureAwait(false);
+                }
+
+                probeImmediately = false;
             }
             catch (OperationCanceledException)
             {
@@ -245,7 +273,13 @@ public sealed class LinkLossProbe
             }
 
             var target = _chosen ?? _targets[attempt++ % _targets.Length];
+            Interlocked.Increment(ref _dispatched);
             var trip = await _echo(target, TimeoutMs, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
             Interlocked.Increment(ref _attempts);
 
             // The first target that answers is the one measured from here on: alternating between them would fold
@@ -430,8 +464,9 @@ public sealed class LinkLossProbe
         }
 
         _looks++;
+        Interlocked.Increment(ref _dispatched);
         var trip = await _echo(_targets[0], TimeoutMs, ct).ConfigureAwait(false);
-        if (trip < 0)
+        if (trip < 0 || ct.IsCancellationRequested)
         {
             return;
         }

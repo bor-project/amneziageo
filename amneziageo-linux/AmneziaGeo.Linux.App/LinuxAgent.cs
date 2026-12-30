@@ -96,6 +96,8 @@ internal sealed partial class LinuxAgent : IDisposable
     private string? _boundTarget;
     private readonly VpnHandoff _handoff;
     private (Guid Issuer, Guid Subscription)? _awaitingBackup;
+    private readonly StoreLibrary _subscriptionLibrary;
+    private readonly PersonalReconnect _personalReconnect;
     private VpnPriorityEntry? _activeVpnNode;
     private string? ActiveVpnId => _activeVpnNode?.Id;
     private string? _failedVpn;
@@ -160,6 +162,8 @@ internal sealed partial class LinuxAgent : IDisposable
     {
         _log = log;
         _store = new SqliteStateStore(AgentPaths.StateDb, legacyIpv6Auto: true);
+        _subscriptionLibrary = new StoreLibrary(this);
+        _personalReconnect = new PersonalReconnect(_store, _subscriptionLibrary);
         _geoFiles = new LinuxGeoFileStore(AgentPaths.GeoDirectory);
         _geoHttp = new GeoHttp(_httpClient, NullLogger<GeoHttp>.Instance);
         _geoUpdater = new GeoFileUpdater(_store, _geoHttp, _geoFiles);
@@ -984,7 +988,13 @@ internal sealed partial class LinuxAgent : IDisposable
             return;
         }
 
+        var probe = _loss;
         var counters = _tunnel.Running ? await _tunnel.PeerCountersAsync(ct).ConfigureAwait(false) : null;
+        if (!_connectWork.IsCompleted || !ReferenceEquals(probe, _loss))
+        {
+            return;
+        }
+
         var age = -1;
         var reading = LinkReading.Empty;
         if (counters is { } peer)
@@ -994,7 +1004,7 @@ internal sealed partial class LinuxAgent : IDisposable
                 : -1;
             reading = _meter.Sample(peer.RxBytes, peer.TxBytes, peer.HandshakeUnix, _loss?.Percent ?? LinkHealth.LossUnknown, _loss?.RttMs ?? -1, _loss?.Streak ?? 0, _loss?.Now);
             LogLink(reading);
-            if (await RepairAsync(peer, reading, ct).ConfigureAwait(false))
+            if (await RepairAsync(peer, reading, probe, ct).ConfigureAwait(false))
             {
                 return;
             }
@@ -1137,23 +1147,34 @@ internal sealed partial class LinuxAgent : IDisposable
     // Repairs a tunnel that is up and no longer carrying. The counters alone never say it: a session that keeps
     // being re-established holds a young handshake while nothing crosses it. Tells whether the session was raised
     // again: the counters the tick read belong to the one before.
-    private async Task<bool> RepairAsync(PeerCounters peer, LinkReading reading, CancellationToken ct)
+    private async Task<bool> RepairAsync(
+        PeerCounters peer,
+        LinkReading reading,
+        LinkLossProbe? probe,
+        CancellationToken ct)
     {
-        var moved = new LinkSample(
-            peer.TxBytes > _lastTxBytes,
-            peer.RxBytes > _lastRxBytes,
-            _loss?.RecentPercent ?? LinkHealth.LossUnknown,
-            reading.Churning,
-            peer.HandshakeUnix > 0 ? (int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - peer.HandshakeUnix) : 0,
-            _lastTxBytes < 0 ? 0 : Math.Max(0, peer.TxBytes - _lastTxBytes),
-            _lastRxBytes < 0 ? 0 : Math.Max(0, peer.RxBytes - _lastRxBytes));
+        var carried = _tunnel.Carried;
+        var sending = peer.TxBytes > _lastTxBytes;
+        var receiving = peer.RxBytes > _lastRxBytes;
+        var loss = probe?.RecentPercent ?? LinkHealth.LossUnknown;
+        var age = peer.HandshakeUnix > 0 ? (int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - peer.HandshakeUnix) : 0;
+        var sent = _lastTxBytes < 0 ? 0 : Math.Max(0, peer.TxBytes - _lastTxBytes);
+        var received = _lastRxBytes < 0 ? 0 : Math.Max(0, peer.RxBytes - _lastRxBytes);
+        var initialLoss = !carried && _activeVpnNode is not null && probe is { InitialEchoesMissed: true };
+        var probeOnly = initialLoss && !probe!.OtherTraffic(_tunnel.TransmittedPackets);
+        var moved = new LinkSample(sending, receiving, loss, reading.Churning, age, sent, received)
+        {
+            InitialEchoesMissed = initialLoss,
+            ProbeOnly = probeOnly,
+        };
         _lastRxBytes = peer.RxBytes;
         _lastTxBytes = peer.TxBytes;
 
         // A session that has not been answered yet is still coming up, and the ladder judges nothing until it is.
-        var carried = _tunnel.Carried;
-        var asked = peer.HandshakeUnix <= 0 ? null : _recovery.Sample(moved, Environment.TickCount64, rebindOnSilence: !carried,
-            deadSeconds: carried ? LinkRecovery.CarrierDeadSeconds : LinkRecovery.DeadSeconds);
+        var now = Environment.TickCount64;
+        var rebind = !carried;
+        var deadSeconds = carried ? LinkRecovery.CarrierDeadSeconds : LinkRecovery.DeadSeconds;
+        var asked = peer.HandshakeUnix <= 0 ? null : _recovery.Sample(moved, now, rebind, deadSeconds);
         if (!_recovery.Repairing && _hold.Carries())
         {
             ClearRetryPath();
@@ -1194,7 +1215,12 @@ internal sealed partial class LinuxAgent : IDisposable
             await PushAsync(ct).ConfigureAwait(false);
         }
 
-        if (_recovery.Stuck && await GatedAsync(() => SwitchHeldVpnAsync(ct), ct).ConfigureAwait(false))
+        if (_recovery.Stuck && await GatedAsync(() => SwitchHeldVpnAsync(probe, ct), ct).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        if (!_connectWork.IsCompleted || !ReferenceEquals(probe, _loss))
         {
             return true;
         }
@@ -1218,7 +1244,7 @@ internal sealed partial class LinuxAgent : IDisposable
         _session.Dropped(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var ack = await GatedAsync(async () =>
         {
-            if (!_desiredConnected || !_tunnel.Running || !_connectWork.IsCompleted || _hold.Active)
+            if (!_desiredConnected || !_tunnel.Running || !_connectWork.IsCompleted || _hold.Active || !ReferenceEquals(probe, _loss))
             {
                 return Ok();
             }
@@ -1247,9 +1273,11 @@ internal sealed partial class LinuxAgent : IDisposable
         }
     }
 
-    private async Task<bool> SwitchHeldVpnAsync(CancellationToken ct)
+    private async Task<bool> SwitchHeldVpnAsync(
+        LinkLossProbe? probe,
+        CancellationToken ct)
     {
-        if (!_desiredConnected || !_hold.Active || !_hold.Down || !_tunnel.Running || !_connectWork.IsCompleted
+        if (!ReferenceEquals(probe, _loss) || !_desiredConnected || !_hold.Active || !_hold.Down || !_tunnel.Running || !_connectWork.IsCompleted
             || _boundTarget is not { } name || await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false) is not { } text)
         {
             return false;
@@ -1316,10 +1344,17 @@ internal sealed partial class LinuxAgent : IDisposable
         // The config's own rekey schedule sets the handshake rate its session is judged by.
         _meter.ChurnPerMinute = LinkHealth.ChurnPerMinuteFor(WgConfigEditor.GetRekeyAfterSeconds(config));
         var run = new CancellationTokenSource();
-        var probe = new LinkLossProbe(LinkLossProbe.Targets(WgConfigEditor.GetAddresses(config), WgConfigEditor.GetDns(config)), echo: TunnelEcho.Through(_tunnel.Device));
+        var addresses = WgConfigEditor.GetAddresses(config);
+        var servers = WgConfigEditor.GetDns(config);
+        var targets = LinkLossProbe.Targets(addresses, servers);
+        var echo = TunnelEcho.Through(_tunnel.Device);
+        var probe = new LinkLossProbe(targets, echo: echo);
+        var connectedNode = _activeVpnNode is not null;
+        _lastRxBytes = -1;
+        _lastTxBytes = -1;
         _loss = probe;
         _lossRun = run;
-        _ = Task.Run(() => probe.RunAsync(run.Token));
+        _ = probe.RunAsync(connectedNode, run.Token);
     }
 
     // Ends the probe with the tunnel it measured.
@@ -1585,6 +1620,16 @@ internal sealed partial class LinuxAgent : IDisposable
                 }
 
                 var desired = args.Count > 0 ? args[0] : string.Empty;
+                if (desired == "connect" && !retry && !_desiredConnected && !_tunnel.Running)
+                {
+                    var primary = await _personalReconnect.PrimaryAsync(_selectedTarget, LinuxXrayProcess.Available, ct)
+                        .ConfigureAwait(false);
+                    if (primary is not null)
+                    {
+                        await StoreSelectedTargetAsync(primary, ct).ConfigureAwait(false);
+                    }
+                }
+
                 return await SetConnectionAsync(desired, ct, retry: retry).ConfigureAwait(false);
 
             case IpcContract.OpCheckUpdate:
@@ -2529,8 +2574,7 @@ internal sealed partial class LinuxAgent : IDisposable
 
     private SubscriptionService Subscriptions()
     {
-        var library = new StoreLibrary(this);
-        return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = LinuxXrayProcess.Available };
+        return new SubscriptionService(_geoHttp, _store, _subscriptionLibrary) { XrayImportEnabled = LinuxXrayProcess.Available };
     }
 
     private async Task WithdrawProfilesAsync(
@@ -2637,6 +2681,7 @@ internal sealed partial class LinuxAgent : IDisposable
             if (_selectedTarget is null)
             {
                 await StoreSelectedTargetAsync(backup.Name, token).ConfigureAwait(false);
+                _personalReconnect.Recovered(source, backup.Priority);
             }
 
             await SetConnectionAsync("connect", token, backup.Name).ConfigureAwait(false);
@@ -2962,6 +3007,7 @@ internal sealed partial class LinuxAgent : IDisposable
         }
 
         Journal(SwitchLog.Config(_selectedTarget, config));
+        _awaitingBackup = null;
         await StoreSelectedTargetAsync(config, ct).ConfigureAwait(false);
         await PushAsync(ct).ConfigureAwait(false);
         return Ok();
@@ -5035,6 +5081,7 @@ internal sealed partial class LinuxAgent : IDisposable
             ClearRetryPath();
         }
 
+        _personalReconnect.Clear();
         _selectedTarget = target;
         await _store.SetSettingAsync(StateKeys.SelectedTarget, target ?? string.Empty, ct).ConfigureAwait(false);
     }
@@ -5197,7 +5244,7 @@ internal sealed partial class LinuxAgent : IDisposable
         _hotspot.Dispose();
         _updater.Dispose();
         _tunnel.Dispose();
-        _handoff.EndAsync().GetAwaiter().GetResult();
+        _handoff.Dispose();
         _geoHttp.Dispose();
         _httpClient.Dispose();
         _commandGate.Dispose();

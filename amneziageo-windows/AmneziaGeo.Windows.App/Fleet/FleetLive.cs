@@ -20,6 +20,9 @@ internal sealed class FleetLive
     private CancellationTokenSource _change = new();
     private long _settledRevision = -1;
     private bool _handoff;
+    private AgentControl? _retained;
+    private AgentControl? _pending;
+    private long? _preparingSince;
     private TaskCompletionSource _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -135,11 +138,17 @@ internal sealed class FleetLive
     public void Publish(
         string name,
         AgentControl control,
-        TunnelDuties? duties = null)
+        TunnelDuties? duties = null,
+        bool staging = false)
     {
         lock (_gate)
         {
             _up[name] = (control, duties ?? TunnelDuties.None);
+            if (staging)
+            {
+                _pending = control;
+                _preparingSince = null;
+            }
         }
     }
 
@@ -150,7 +159,20 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
-            _up.Remove(name);
+            if (_up.Remove(name, out var member))
+            {
+                if (member.Control == _retained)
+                {
+                    _retained = null;
+                }
+
+                if (member.Control == _pending)
+                {
+                    _pending = null;
+                    _preparingSince = null;
+                }
+            }
+
             _stood.Remove(name);
             _fell.Remove(name);
         }
@@ -188,6 +210,9 @@ internal sealed class FleetLive
         lock (_gate)
         {
             _up.Clear();
+            _retained = null;
+            _pending = null;
+            _preparingSince = null;
             _handoff = false;
             _stood.Clear();
             _fell.Clear();
@@ -323,6 +348,91 @@ internal sealed class FleetLive
         lock (_gate)
         {
             _handoff = active;
+            if (active)
+            {
+                _retained = null;
+            }
+        }
+    }
+
+    // Retains the connected resolver until the replacement confirms ownership.
+    internal string? RetainCarrier(
+        string? next,
+        IReadOnlyList<string> wanted)
+    {
+        lock (_gate)
+        {
+            if (!_handoff && next is not null && wanted.Contains(next))
+            {
+                foreach (var name in wanted)
+                {
+                    if (name != next && Carrier(name) is { } current
+                        && (_retained is null || _retained == current))
+                    {
+                        _retained = current;
+                        return name;
+                    }
+                }
+            }
+
+            _retained = null;
+            return null;
+        }
+    }
+
+    internal string? Serving(
+        string? next,
+        IEnumerable<string> wanted)
+    {
+        lock (_gate)
+        {
+            if (next is not null && _retained is not null && !_handoff)
+            {
+                foreach (var name in wanted)
+                {
+                    if (Carrier(name) == _retained)
+                    {
+                        return name;
+                    }
+                }
+            }
+
+            return next;
+        }
+    }
+
+    internal bool Pending(string name)
+    {
+        lock (_gate)
+        {
+            return _pending is not null && _up.TryGetValue(name, out var member) && member.Control == _pending;
+        }
+    }
+
+    internal bool PreparationExpired(
+        string name,
+        long now,
+        TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            if (!Pending(name) || _pending?.CanCarry != true)
+            {
+                return false;
+            }
+
+            _preparingSince ??= now;
+            return now - _preparingSince.Value >= limit.TotalMilliseconds;
+        }
+    }
+
+    internal void ReleaseCarrier()
+    {
+        lock (_gate)
+        {
+            _retained = null;
+            _pending = null;
+            _preparingSince = null;
         }
     }
 
@@ -340,7 +450,7 @@ internal sealed class FleetLive
             }
 
             if (_up.TryGetValue(name, out var member) && member.Duties == TunnelDuties.Sole
-                && member.Control.CanCarry)
+                && (!requireReleased || member.Control != _pending) && member.Control.CanCarry)
             {
                 return member.Control;
             }

@@ -293,9 +293,9 @@ internal sealed class DnsProxy
     /// <summary>
     /// The IPv6 loopback address the proxy bound, or null.
     /// </summary>
-    public IPAddress? BoundV6 { get; }
+    public IPAddress? BoundV6 { get; private set; }
 
-    internal DnsListenerStatus Listener { get; } = new(null, null, false, null);
+    internal DnsListenerStatus Listener { get; private set; } = new(null, null, false, null);
 
     internal Func<long> CacheTime { get; init; } = static () => Environment.TickCount64;
 
@@ -992,7 +992,28 @@ internal sealed class DnsProxy
         }
     }
 
-    private (bool Bound, bool InUse, DnsPortOwner? Owner) Bind(IPAddress address)
+    internal bool TakeIPv6Listener()
+    {
+        if (BoundV4 is null || BoundV6 is not null)
+        {
+            return false;
+        }
+
+        var address = IPAddress.IPv6Loopback;
+        var binding = Bind(address, start: true);
+        if (!binding.Bound)
+        {
+            return false;
+        }
+
+        BoundV6 = address;
+        Listener = Listener with { Ipv6 = address.ToString() };
+        return true;
+    }
+
+    private (bool Bound, bool InUse, DnsPortOwner? Owner) Bind(
+        IPAddress address,
+        bool start = false)
     {
         var endpoint = new IPEndPoint(address, 53);
         var server = default(UdpClient);
@@ -1000,7 +1021,19 @@ internal sealed class DnsProxy
         {
             server = new UdpClient(endpoint);
             server.Client.IOControl(SioUdpConnReset, new byte[4], null);
-            _servers.Add(server);
+            if (start)
+            {
+                var thread = new Thread(() => ServeOne(server, clients: false))
+                {
+                    IsBackground = true,
+                };
+                thread.Start();
+            }
+            else
+            {
+                _servers.Add(server);
+            }
+
             return (true, false, null);
         }
         catch (SocketException ex)

@@ -15,6 +15,31 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
 {
+    private string? _transferring;
+    private readonly Dictionary<string, string[]> _fallback = new(StringComparer.OrdinalIgnoreCase);
+
+    internal void BeginTransfer(string name)
+    {
+        _transferring = TunnelPaths.DnsStateFile(name);
+        _fallback.Clear();
+    }
+
+    internal bool CommitTransfer(string name)
+    {
+        return WithRedirectLock(() =>
+        {
+            if (!OwnsRedirect(name))
+            {
+                return false;
+            }
+
+            DropForeignRecords(name);
+            _transferring = null;
+            _fallback.Clear();
+            return true;
+        });
+    }
+
     // A machine sends its lookups to one place, so a record another tunnel left is not the redirect in force.
     // Left where it is, it would be put back over this one and take the machine's name lookups off the tunnel
     // holding them.
@@ -182,23 +207,93 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
     /// Sets every IP-enabled adapter's DNS to the proxy servers. The adapters' own settings are recorded
     /// first, so a crash between the record and the redirect still leaves something to put back.
     /// </summary>
-    public void Apply(string name, IReadOnlyList<string> proxyServers)
+    public bool Apply(
+        string name,
+        IReadOnlyList<string> proxyServers)
     {
+        return WithRedirectLock(() => ApplyRedirect(name, proxyServers));
+    }
+
+    private bool WithRedirectLock(Func<bool> operation)
+    {
+        using var guard = new Mutex(false, @"Global\AmneziaGeo.DnsRedirect");
+        try
+        {
+            var limit = TimeSpan.FromSeconds(15);
+            if (!guard.WaitOne(limit))
+            {
+                logger.LogWarning("DNS redirect is still in use by another tunnel");
+                return false;
+            }
+        }
+        catch (AbandonedMutexException ex)
+        {
+            logger.LogWarning(ex, "Recovering the interrupted DNS redirect");
+        }
+
+        try
+        {
+            return operation();
+        }
+        finally
+        {
+            guard.ReleaseMutex();
+        }
+    }
+
+    internal static bool OwnsRedirect(string name)
+    {
+        var file = TunnelPaths.DnsStateFile(name);
+        return File.Exists(file);
+    }
+
+    private bool ApplyRedirect(
+        string name,
+        IReadOnlyList<string> proxyServers)
+    {
+        var previous = new List<DnsRedirectState>();
+        foreach (var file in TunnelPaths.DnsStateFiles())
+        {
+            try
+            {
+                var state = DnsStateFile.Read(file);
+                previous.Add(state);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not read the previous DNS redirect");
+                return false;
+            }
+        }
+
         var saved = new Dictionary<string, SavedDns>(StringComparer.OrdinalIgnoreCase);
+        var transfers = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var adapter in Adapters())
         {
             using (adapter)
             {
                 if (AdapterGuid(adapter) is { } guid)
                 {
-                    saved[guid] = Capture(guid, proxyServers);
+                    var inherited = PreviousSettings(guid, previous, IsRedirected);
+                    saved[guid] = inherited ?? Capture(guid, proxyServers);
+
+                    bool IsRedirected(string[] servers)
+                    {
+                        if (!IsOurs(adapter, guid, servers))
+                        {
+                            return false;
+                        }
+
+                        transfers[guid] = servers;
+                        return true;
+                    }
                 }
             }
         }
 
-        DnsStateFile.Write(TunnelPaths.DnsStateFile(name), saved, proxyServers);
-        DropForeignRecords(name);
-
+        var path = TunnelPaths.DnsStateFile(name);
+        DnsStateFile.Write(path, saved, proxyServers);
+        var applied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var adapter in Adapters())
         {
             using (adapter)
@@ -210,14 +305,88 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
                     continue;
                 }
 
-                SetDns(adapter, proxyServers);
-                // WMI SetDNSServerSearchOrder is IPv4-only and leaves the adapter's IPv6 DNS in place;
-                // point IPv6 DNS at the proxy's ::1 too so every query reaches us.
-                RedirectV6Dns(Convert.ToUInt32(adapter["InterfaceIndex"]));
+                if (SetDns(adapter, proxyServers))
+                {
+                    applied.Add(guid);
+                }
             }
         }
 
-        logger.LogDebug("every adapter now sends its name lookups to {Servers}; the settings they had before are saved and put back on disconnect", string.Join(",", proxyServers));
+        if (!TransferComplete(applied, transfers.Keys))
+        {
+            var restored = true;
+            foreach (var adapter in Adapters())
+            {
+                using (adapter)
+                {
+                    if (AdapterGuid(adapter) is { } guid && applied.Contains(guid))
+                    {
+                        var restore = transfers.GetValueOrDefault(guid) ?? saved[guid].V4;
+                        restored &= SetDns(adapter, restore);
+                    }
+                }
+            }
+
+            if (restored && transfers.Count > 0)
+            {
+                TryDelete(path);
+            }
+
+            logger.LogWarning("Could not transfer DNS to the new tunnel");
+            return false;
+        }
+
+        foreach (var adapter in Adapters())
+        {
+            using (adapter)
+            {
+                if (AdapterGuid(adapter) is { } guid && applied.Contains(guid))
+                {
+                    var index = Convert.ToUInt32(adapter["InterfaceIndex"]);
+                    RedirectV6Dns(index);
+                }
+            }
+        }
+
+        if (path == _transferring)
+        {
+            foreach (var (guid, servers) in transfers)
+            {
+                _fallback.TryAdd(guid, servers);
+            }
+        }
+        else
+        {
+            DropForeignRecords(name);
+        }
+
+        var targets = string.Join(",", proxyServers);
+        logger.LogDebug("Adapters now send DNS requests to {Servers}", targets);
+        return true;
+    }
+
+    internal static bool TransferComplete(
+        IReadOnlySet<string> applied,
+        IEnumerable<string> previous)
+    {
+        return applied.Count > 0 && previous.All(applied.Contains);
+    }
+
+    internal static SavedDns? PreviousSettings(
+        string guid,
+        IEnumerable<DnsRedirectState> previous,
+        Func<string[], bool> owns)
+    {
+        foreach (var state in previous)
+        {
+            var match = state.Entries.FirstOrDefault(entry => string.Equals(entry.Guid, guid, StringComparison.OrdinalIgnoreCase));
+            if (match is not null && owns(state.RedirectTargets))
+            {
+                return Resolve(match, guid);
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -264,12 +433,16 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
         var file = TunnelPaths.DnsStateFile(name);
         try
         {
-            if (RestoreFile(file) != RestoreOutcome.Done)
+            WithRedirectLock(() =>
             {
-                return;
-            }
+                if (RestoreFile(file) != RestoreOutcome.Done)
+                {
+                    return false;
+                }
 
-            TryDelete(file);
+                TryDelete(file);
+                return true;
+            });
         }
         catch (Exception ex)
         {
@@ -401,9 +574,14 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
         var state = DnsStateFile.Read(path);
         var absent = false;
         var pending = false;
+        var rollback = path == _transferring && _fallback.Count > 0;
+        var owners = rollback
+            ? TunnelPaths.DnsStateFiles().Where(file => file != path).Select(DnsStateFile.Read).ToArray()
+            : [];
         foreach (var entry in state.Entries)
         {
-            switch (RestoreEntry(entry, state.RedirectTargets))
+            var restore = TransferRollback(entry, _fallback, owners);
+            switch (RestoreEntry(restore, state.RedirectTargets))
             {
                 case RestoreOutcome.Pending:
                     pending = true;
@@ -420,6 +598,27 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
         }
 
         return absent ? RestoreOutcome.Absent : RestoreOutcome.Done;
+    }
+
+    internal static DnsStateEntry TransferRollback(
+        DnsStateEntry entry,
+        IReadOnlyDictionary<string, string[]> fallback,
+        IReadOnlyList<DnsRedirectState> owners)
+    {
+        if (entry.Guid is not { } guid || !fallback.TryGetValue(guid, out var servers) || servers.Length == 0)
+        {
+            return entry;
+        }
+
+        var active = owners.Any(owner => owner.RedirectTargets.SequenceEqual(servers)
+            && owner.Entries.Any(item => string.Equals(item.Guid, guid, StringComparison.OrdinalIgnoreCase)));
+        if (!active)
+        {
+            return entry;
+        }
+
+        var saved = new SavedDns(servers, ["::1"]);
+        return entry with { Saved = saved, Legacy = false };
     }
 
     private RestoreOutcome RestoreEntry(DnsStateEntry entry, string[] targets)
@@ -647,17 +846,22 @@ internal sealed class DnsConfigurator(ILogger<DnsConfigurator> logger)
         return DnsStateFile.IsAdapterGuid(guid) ? guid : null;
     }
 
-    private static void SetDns(ManagementObject adapter, IReadOnlyList<string> servers)
+    private bool SetDns(
+        ManagementObject adapter,
+        IReadOnlyList<string> servers)
     {
         try
         {
             using var inParams = adapter.GetMethodParameters("SetDNSServerSearchOrder");
             inParams["DNSServerSearchOrder"] = servers.Count > 0 ? servers.ToArray() : null;
-            adapter.InvokeMethod("SetDNSServerSearchOrder", inParams, null);
+            using var result = adapter.InvokeMethod("SetDNSServerSearchOrder", inParams, null);
+            var code = result?["ReturnValue"];
+            return code is uint value && value == 0;
         }
-        catch (ManagementException)
+        catch (ManagementException ex)
         {
-            // A single adapter rejecting the change must not abort the whole apply/restore.
+            logger.LogDebug(ex, "The adapter rejected the DNS settings");
+            return false;
         }
     }
 

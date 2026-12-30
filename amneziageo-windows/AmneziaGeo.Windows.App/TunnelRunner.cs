@@ -260,7 +260,11 @@ internal sealed partial class TunnelRunner(
 
         // What this tunnel is on the hook for: the default route and the machine's name lookups go to one tunnel,
         // and the agent names which. A machine running a single tunnel hands it both.
-        var duties = TunnelDuties.Parse(await store.GetSettingAsync(TunnelPaths.DutiesKey(name)));
+        _resolverReady = false;
+        var dutiesKey = TunnelPaths.DutiesKey(name);
+        var launch = await store.GetSettingAsync(dutiesKey, ct).ConfigureAwait(false);
+        var duties = TunnelDuties.Parse(launch);
+        var staging = duties == TunnelDuties.Sole && CarrierLaunch.Staging(launch);
         _duties = duties;
 
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
@@ -389,6 +393,8 @@ internal sealed partial class TunnelRunner(
             .Where(peer => !string.Equals(peer, name, StringComparison.Ordinal))
             .ToArray();
         _knownPeers = peers;
+        var sharedSession = duties.CarriesDefault && peers.Length == 0;
+        var watchDevice = TunnelDevice.NameOf(name);
         _prepared = null;
 
         // Every bucket is resolved per destination, whatever its size: nothing is materialized at bring-up.
@@ -424,7 +430,7 @@ internal sealed partial class TunnelRunner(
         TunnelServices PlanServices(ServerOffer server, bool resolveNames)
         {
             var local = routes.LocalSubnets();
-            var hostRoutes = geoSplit || !duties.CarriesDefault;
+            var hostRoutes = staging || geoSplit || !duties.CarriesDefault;
             var services = TunnelServices.Plan(original, server, dnsChoice, local, lanResolvers, ipv6, allowSignal, resolveNames, useCarrier, encrypted, hostRoutes, serverPlan);
             return _xray?.FakeDnsRange is { } range ? services with { Routes = [.. services.Routes, range] } : services;
         }
@@ -529,7 +535,8 @@ internal sealed partial class TunnelRunner(
         // contact. Materializing a geo database up front is what put thousands of routes on the adapter.
         var startupRoutes = geoSplit ? resolverRoutes.Union(standing.All).ToList() : geoRoutes;
         var declaredRoutes = serverRoutes ? carriedRoutes : _xray?.DefaultRoutes ?? WgConfigEditor.GetAllowedIps(config);
-        var allowedIps = StartupAllowedIps(geoSplit, declaredRoutes, startupRoutes, services.Routes, stripV6, duties.CarriesDefault);
+        var planned = StartupAllowedIps(geoSplit, declaredRoutes, startupRoutes, services.Routes, stripV6, duties.CarriesDefault);
+        var allowedIps = CarrierLaunch.Prepare(planned, staging, out var deferred);
         if (stripV6 && !isXray)
         {
             config = Ipv6Plan.ForTunnel(config, false);
@@ -834,6 +841,14 @@ internal sealed partial class TunnelRunner(
         var signalOpened = false;
         var firewallReady = Task.CompletedTask;
         var guardSettled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var authorization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var activation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!staging)
+        {
+            authorization.TrySetResult();
+            activation.TrySetResult();
+        }
+
         var changes = new SemaphoreSlim(1, 1);
         var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
         bool UpdateResolverRoutes(bool carriesDomains)
@@ -986,10 +1001,9 @@ internal sealed partial class TunnelRunner(
                 return ChangeAsync(op, ct);
             }
 
-            if (op is RuntimeSnapshotPipe.OpVpnPeer or RuntimeSnapshotPipe.OpGuardedVpnPeer)
+            if (op is RuntimeSnapshotPipe.OpVpnPeer or RuntimeSnapshotPipe.OpGuardedVpnPeer or RuntimeSnapshotPipe.OpActivateCarrier)
             {
-                var requireGuard = op == RuntimeSnapshotPipe.OpGuardedVpnPeer;
-                return ReportVpnPeerAsync(requireGuard, ct);
+                return ReportVpnPeerAsync(op, ct);
             }
 
             if (op == RuntimeSnapshotPipe.OpPeerTransports)
@@ -1013,15 +1027,74 @@ internal sealed partial class TunnelRunner(
             return ServeAsync(op, routing, name, ct);
         }
 
-        async Task<string> ReportVpnPeerAsync(bool requireGuard, CancellationToken ct)
+        async Task ActivateAsync(CancellationToken token)
         {
+            await changes.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                if (activation.Task.IsCompleted || !firewall.Enabled || sessionCts.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (TunnelInterface() is not { } index || destinationKey is null)
+                {
+                    return;
+                }
+
+                var installed = TunnelServices.Apply([], deferred, _ => false,
+                    added => destinations.AddAllowedIps(name, destinationKey, added),
+                    route => routes.AddTunnelCidr(route, index),
+                    route => routes.RemoveTunnelCidr(route, index),
+                    retired => destinations.RemoveAllowedIps(name, destinationKey, retired));
+                if (!installed)
+                {
+                    logger.LogWarning("{Name}: could not activate the default routes", name);
+                    return;
+                }
+
+                if (!dns.CommitTransfer(name))
+                {
+                    foreach (var route in deferred)
+                    {
+                        routes.RemoveTunnelCidr(route, index);
+                    }
+
+                    destinations.RemoveAllowedIps(name, destinationKey, deferred);
+                    return;
+                }
+
+                var mode = RoutingMode(geoSplit, activeList is not null);
+                var list = activeList?.Name ?? string.Empty;
+                session.SetPlan(mode, list, planned);
+                activation.TrySetResult();
+            }
+            finally
+            {
+                changes.Release();
+            }
+        }
+
+        async Task<string> ReportVpnPeerAsync(string op, CancellationToken ct)
+        {
+            var requireGuard = op != RuntimeSnapshotPipe.OpVpnPeer;
             var ready = !requireGuard || await guardSettled.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (ready && killSwitch && firewall.Enabled && op == RuntimeSnapshotPipe.OpActivateCarrier && !activation.Task.IsCompleted)
+            {
+                authorization.TrySetResult();
+                if (_resolverReady && DnsConfigurator.OwnsRedirect(name))
+                {
+                    await ActivateAsync(ct).ConfigureAwait(false);
+                }
+            }
+
             var armed = ready && firewall.Enabled;
             var report = runningPeer with
             {
                 Guarded = armed && killSwitch,
                 Split = geoSplit || !killSwitch,
-                RoutesReady = requireGuard && armed,
+                RoutesReady = requireGuard && armed && activation.Task.IsCompletedSuccessfully,
+                ResolverReady = requireGuard && armed && duties.HoldsResolver && _resolverReady && DnsConfigurator.OwnsRedirect(name),
                 StandbyAdapterLuid = armed && !killSwitch ? firewall.StandbyAdapterLuid : 0,
             };
             return System.Text.Json.JsonSerializer.Serialize(report);
@@ -1065,7 +1138,7 @@ internal sealed partial class TunnelRunner(
             matcher = new AppMatcher(apps, loggerFactory.CreateLogger<AppMatcher>(), _processImages);
             _appMatcher = matcher;
             matcher.ReportRuleProblems();
-            appDns = new AppDnsTracker(matcher, loggerFactory.CreateLogger<AppDnsTracker>(), WatchSession.Name(WatchSession.Names, duties.CarriesDefault, TunnelDevice.NameOf(name)));
+            appDns = new AppDnsTracker(matcher, loggerFactory.CreateLogger<AppDnsTracker>(), WatchSession.Name(WatchSession.Names, sharedSession, watchDevice));
             routing.SetAppMatch(matcher.MatchesDevicePath);
             liveDestinations.SetAppMatch(matcher.MatchPids);
         }
@@ -1078,7 +1151,7 @@ internal sealed partial class TunnelRunner(
             routing.SetDirectAppMatch(directMatcher.MatchesDevicePath);
             liveDestinations.SetDirectAppMatch(directMatcher.MatchPids);
             routing.AppDestination += address => synReset.AbortOwnedThroughTunnel([address], directMatcher.MatchPids);
-            passDns = new AppDnsTracker(directMatcher, loggerFactory.CreateLogger<AppDnsTracker>(), WatchSession.Name(WatchSession.Names + "-direct", duties.CarriesDefault, TunnelDevice.NameOf(name)), past: true);
+            passDns = new AppDnsTracker(directMatcher, loggerFactory.CreateLogger<AppDnsTracker>(), WatchSession.Name(WatchSession.Names + "-direct", sharedSession, watchDevice), past: true);
         }
 
         var blockRules = ApplicationRules(activeList, RouteRole.Block);
@@ -1337,8 +1410,18 @@ internal sealed partial class TunnelRunner(
         if (redirectServers.Count > 0 && duties.HoldsResolver)
         {
             applied = true;
+            if (staging)
+            {
+                dns.BeginTransfer(name);
+            }
+
             var learner = proxy is null ? null : new DnsAnswerLearner(proxy, ForeignTo(name, underlayProbe), loggerFactory.CreateLogger<DnsAnswerLearner>());
-            dnsApplyTask = Task.Run(() => ApplyDnsWhenTunnelUpAsync(name, redirectServers, proxy, learner, appSettings.LocalDoh, sessionCts.Token));
+            var token = sessionCts.Token;
+            dnsApplyTask = Task.Run(async () =>
+            {
+                await authorization.Task.WaitAsync(token).ConfigureAwait(false);
+                await ApplyDnsWhenTunnelUpAsync(name, redirectServers, proxy, learner, appSettings.LocalDoh, token).ConfigureAwait(false);
+            });
         }
         else if (!duties.HoldsResolver)
         {
@@ -1399,7 +1482,7 @@ internal sealed partial class TunnelRunner(
             var flowTracker = new NetworkFlowTracker(matcher, tracker, allUdp, !stripV6, endpoint, loggerFactory.CreateLogger<NetworkFlowTracker>(), routing is null ? null : routing.Note, _processImages,
                 address => substituted.Contains(address) || routes.HeldByAnother(address, TunnelInterface()),
                 Addresses([.. localResolver, .. lanResolvers]),
-                WatchSession.Name(WatchSession.Flows, duties.CarriesDefault, TunnelDevice.NameOf(name)),
+                WatchSession.Name(WatchSession.Flows, sharedSession, watchDevice),
                 address => routes.HolderOf(address, TunnelInterface()) is { } holder ? peers.FirstOrDefault(peer => routes.FindTunnelIndex(peer) == holder) : null,
                 _directAppMatcher, routing is null ? null : routing.NoteDirectApplication);
             flows = flowTracker;
@@ -2073,6 +2156,7 @@ internal sealed partial class TunnelRunner(
     }
 
     // How long the proxy has to answer its own health query, and how often the answer is asked for again.
+    private volatile bool _resolverReady;
     private const int DnsProbeTimeoutMs = 2000;
     private static readonly TimeSpan AddressSettleLimit = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DnsProbeRetryDelay = TimeSpan.FromSeconds(15);
@@ -2096,7 +2180,12 @@ internal sealed partial class TunnelRunner(
 
             if (proxyAddress is null)
             {
-                RedirectDns(name, redirectServers);
+                while (!RedirectDns(name, redirectServers))
+                {
+                    await Task.Delay(DnsProbeRetryDelay, ct).ConfigureAwait(false);
+                }
+
+                _resolverReady = true;
                 return;
             }
 
@@ -2111,6 +2200,7 @@ internal sealed partial class TunnelRunner(
             {
                 encrypted = await TakeNamesOverHttpsAsync(doh, proxy, name, redirectServers, redirected, ct).ConfigureAwait(false);
                 redirected = encrypted;
+                _resolverReady = redirected;
                 if (encrypted)
                 {
                     await Task.Delay(DnsWatchInterval, ct).ConfigureAwait(false);
@@ -2119,6 +2209,18 @@ internal sealed partial class TunnelRunner(
 
             while (true)
             {
+                if (redirected && !DnsConfigurator.OwnsRedirect(name))
+                {
+                    _resolverReady = false;
+                    if (TunnelPaths.DnsStateFiles().Any())
+                    {
+                        await Task.Delay(DnsWatchInterval, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    redirected = false;
+                }
+
                 // Once the system asks over HTTPS, a plain query of our own proves nothing about its path.
                 var answered = encrypted
                     ? await DnsHealthProbe.SystemAnswersAsync(ct).ConfigureAwait(false)
@@ -2131,9 +2233,9 @@ internal sealed partial class TunnelRunner(
                         learning?.Cancel();
                         learning?.Dispose();
                         learning = null;
-                        RedirectDns(name, redirectServers);
-                        redirected = true;
-                        if (released)
+                        redirected = RedirectDns(name, redirectServers);
+                        _resolverReady = redirected;
+                        if (redirected && released)
                         {
                             logger.LogInformation("{Name}: the name proxy on {Address} answers again, so name lookups go through it once more and rules by domain apply", name, proxyAddress);
                         }
@@ -2149,11 +2251,13 @@ internal sealed partial class TunnelRunner(
                     {
                         encrypted = true;
                         redirected = true;
+                        _resolverReady = true;
                         released = false;
                         misses = 0;
                     }
                     else if (redirected && misses >= DnsWatchStrikes)
                     {
+                        _resolverReady = false;
                         using (logger.Step("restore DNS + flush cache"))
                         {
                             dns.Restore(name);
@@ -2216,9 +2320,9 @@ internal sealed partial class TunnelRunner(
         {
             dns.FlushCache();
         }
-        else
+        else if (!RedirectDns(name, redirectServers))
         {
-            RedirectDns(name, redirectServers);
+            return false;
         }
 
         if (await doh.ConfirmAsync(DnsHealthProbe.SystemAnswersAsync, ct).ConfigureAwait(false))
@@ -2265,15 +2369,23 @@ internal sealed partial class TunnelRunner(
     }
 
     // Points the adapters at the proxy and clears the answers cached before.
-    private void RedirectDns(string name, IReadOnlyList<string> redirectServers)
+    private bool RedirectDns(
+        string name,
+        IReadOnlyList<string> redirectServers)
     {
         using (logger.Step("apply DNS + flush cache"))
         {
-            dns.Apply(name, redirectServers);
+            if (!dns.Apply(name, redirectServers))
+            {
+                return false;
+            }
+
             dns.FlushCache();
         }
 
-        logger.LogDebug("{Name}: the server answered, so name lookups now go to {Servers} and the cached ones were cleared", name, string.Join(",", redirectServers));
+        var servers = string.Join(",", redirectServers);
+        logger.LogDebug("{Name}: the server answered, so name lookups now go to {Servers} and the cached ones were cleared", name, servers);
+        return true;
     }
 
     // How long the adapters settle after a change before their resolvers are read, and when they are read once more.
@@ -2529,6 +2641,11 @@ internal sealed partial class TunnelRunner(
                     alongside.Add(sibling);
                     active.Add(peer);
                 }
+            }
+
+            if (_resolverReady && session.Proxy is { } resolver && resolver.TakeIPv6Listener())
+            {
+                session.SetDnsListener(resolver.Listener);
             }
 
             var (added, removed) = firewall.PermitAlongside(alongside);
@@ -2876,12 +2993,15 @@ internal sealed partial class TunnelRunner(
                 return;
             }
 
+            var refresh = peers.Select(peer => RuntimeSnapshotPipe.RefreshPeerAdaptersAsync(peer, logger, ct));
+            await Task.WhenAll(refresh).ConfigureAwait(false);
+
             if (killSwitch)
             {
                 // The kill-switch protects an established tunnel, not the dial: a server that never answers
                 // would otherwise firewall the machine off for the whole attempt (#208).
                 logger.LogDebug("{Name}: the leak protection waits for the server's first answer, so a server that never replies cannot cut this machine off the network", name);
-                await WaitForHandshakeAsync(name, ct);
+                await WaitForHandshakeAsync(name, ct).ConfigureAwait(false);
             }
 
             var alongside = new List<uint>();
@@ -2897,9 +3017,6 @@ internal sealed partial class TunnelRunner(
             {
                 logger.LogInformation("{Name}: {Count} other tunnel(s) of the set are let through its leak protection, so what a rule sends to them is not blocked here", name, alongside.Count);
             }
-
-            var refresh = peers.Select(peer => RuntimeSnapshotPipe.RefreshPeerAdaptersAsync(peer, logger, ct));
-            await Task.WhenAll(refresh).ConfigureAwait(false);
 
             // Soft block only where a verdict is still coming: without the cache nothing would ever unblock the retry.
             var (armed, attempts) = await ArmRetry.RunAsync(

@@ -847,6 +847,15 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     }
 
     /// <inheritdoc/>
+    internal override bool Staging(string name)
+    {
+        lock (_gate)
+        {
+            return CarrierLocked() == name && (live.Pending(name) || live.Serving(name, _wanted) != name);
+        }
+    }
+
+    /// <inheritdoc/>
     public override TunnelDuties For(string name)
     {
         lock (_gate)

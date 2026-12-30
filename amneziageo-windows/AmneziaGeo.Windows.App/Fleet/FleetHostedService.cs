@@ -164,7 +164,8 @@ internal sealed class FleetHostedService(
 
     private async Task<bool> ProtectHandoffAsync(
         IReadOnlyCollection<string> changing,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? replacement = null)
     {
         try
         {
@@ -201,7 +202,17 @@ internal sealed class FleetHostedService(
                 await FleetHandoff.CollectKnownAsync(store, name, addresses, logger, ct).ConfigureAwait(false);
             }
 
-            if (previous is not null && _carrierGuard is null
+            if (previous is not null && replacement is null && !fleet.HoldingWithdrawal && !live.Handoff
+                && fleet.Carrier is { } serving && !changing.Contains(serving) && live.Carrier(serving) is not null)
+            {
+                var confirmed = await GuardedAsync(serving, ct, requireResolver: true).ConfigureAwait(false);
+                if (CanTransfer(fleet, live, serving, confirmed))
+                {
+                    replacement = serving;
+                }
+            }
+
+            if (previous is not null && replacement is null && _carrierGuard is null
                 && !await ProtectCarrierAsync(previous, changing, ct).ConfigureAwait(false))
             {
                 return false;
@@ -217,6 +228,17 @@ internal sealed class FleetHostedService(
                 _handoff = next;
                 _held.UnionWith(addresses);
                 logger.LogDebug("Holding {Count} destinations during VPN handoff", _held.Count);
+            }
+
+            if (replacement is not null)
+            {
+                if (previous is null || changing.Contains(replacement))
+                {
+                    return false;
+                }
+
+                var ready = await GuardedAsync(replacement, ct, requireResolver: true).ConfigureAwait(false);
+                return CanTransfer(fleet, live, replacement, ready);
             }
 
             if (previous is not null && (_handoff is not null || _carrierGuard is not null))
@@ -480,15 +502,42 @@ internal sealed class FleetHostedService(
             return;
         }
 
+        var next = fleet.Carrier;
+        var retained = fleet.HoldingWithdrawal ? null : live.RetainCarrier(next, wanted);
+        if (next is not null && (retained is not null || live.Pending(next)))
+        {
+            selected.SignalStatus();
+            var prepared = await PrepareCarrierAsync(next, ct, change).ConfigureAwait(false);
+            if (!prepared)
+            {
+                _retryRules = true;
+                return;
+            }
+
+            if (retained is null)
+            {
+                live.ReleaseCarrier();
+            }
+
+            moved = true;
+        }
+
         var ordered = Ordered(fleet, wanted);
         var (stopping, starting) = PlanChange(ordered, RunningDuties, fleet.For);
         if (stopping.Count > 0)
         {
-            var ready = await ProtectHandoffAsync(stopping, ct).ConfigureAwait(false);
-            if (!ready)
+            var replacement = retained is null ? null : next;
+            var ready = await ProtectHandoffAsync(stopping, ct, replacement).ConfigureAwait(false);
+            if (!ready || change.IsCancellationRequested)
             {
                 _retryRules = true;
                 return;
+            }
+
+            if (retained is not null)
+            {
+                live.ReleaseCarrier();
+                selected.SignalStatus();
             }
 
             foreach (var name in stopping)
@@ -631,7 +680,79 @@ internal sealed class FleetHostedService(
         return guarded && live.ConnectedCarrier(carrier) is not null;
     }
 
-    private async Task<bool> GuardedAsync(string name, CancellationToken ct)
+    private async Task<bool> PrepareCarrierAsync(
+        string next,
+        CancellationToken ct,
+        CancellationToken change)
+    {
+        if (change.IsCancellationRequested || fleet.Carrier != next)
+        {
+            return false;
+        }
+
+        if (_members.TryGetValue(next, out var candidate) && !candidate.Duties.CarriesDefault)
+        {
+            var protectedRoutes = await ProtectHandoffAsync([next], ct).ConfigureAwait(false);
+            if (!protectedRoutes || change.IsCancellationRequested || fleet.Carrier != next)
+            {
+                return false;
+            }
+
+            await StopAsync(next).ConfigureAwait(false);
+        }
+
+        if (change.IsCancellationRequested || fleet.Carrier != next)
+        {
+            return false;
+        }
+
+        if (!_members.ContainsKey(next))
+        {
+            await StartAsync(next, ct).ConfigureAwait(false);
+            var member = _members[next];
+            await SettleAsync(member, live, true, change).ConfigureAwait(false);
+            await SquarePeersAsync(ct).ConfigureAwait(false);
+        }
+
+        if (change.IsCancellationRequested || fleet.Carrier != next || live.ConnectedCarrier(next) is null)
+        {
+            return false;
+        }
+
+        var ready = await GuardedAsync(next, ct, requireResolver: true).ConfigureAwait(false);
+        if (change.IsCancellationRequested || fleet.Carrier != next)
+        {
+            return false;
+        }
+
+        if (CanReleaseHandoff(fleet, live, next, ready))
+        {
+            return true;
+        }
+
+        var now = Environment.TickCount64;
+        if (live.PreparationExpired(next, now, WintunPromotionLimit))
+        {
+            logger.LogWarning("{Name}: retrying the pending carrier after a route or DNS timeout", next);
+            await StopAsync(next).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    internal static bool CanTransfer(
+        FleetControl fleet,
+        FleetLive live,
+        string replacement,
+        bool ready)
+    {
+        return !fleet.HoldingWithdrawal && !live.Handoff && CanReleaseHandoff(fleet, live, replacement, ready);
+    }
+
+    private async Task<bool> GuardedAsync(
+        string name,
+        CancellationToken ct,
+        bool requireResolver = false)
     {
         var serviceName = TunnelPaths.ServiceName(name);
         using var service = new ServiceStatusWatch(serviceName);
@@ -641,8 +762,14 @@ internal sealed class FleetHostedService(
             return false;
         }
 
-        var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, true, logger, ct).ConfigureAwait(false);
-        return peer is { Guarded: true } && service.Read()?.RunningPid == pid;
+        if (fleet.Carrier != name || live.ConnectedCarrier(name) is null)
+        {
+            return false;
+        }
+
+        var peer = await RuntimeSnapshotPipe.ActivateCarrierAsync(name, pid, logger, ct).ConfigureAwait(false);
+        var current = service.Read()?.RunningPid;
+        return CarrierLaunch.Ready(peer, pid, current, requireResolver);
     }
 
     private TunnelDuties? RunningDuties(string name) => _members.GetValueOrDefault(name)?.Duties;
@@ -902,9 +1029,11 @@ internal sealed class FleetHostedService(
         var standing = _members.Keys.Append(name).ToArray();
         await WritePeersAsync(standing, ct).ConfigureAwait(false);
         var duties = fleet.For(name);
-        var member = factory.Start(name, duties, fleet.StampOf(name), ct);
+        var staging = duties.CarriesDefault && fleet.Staging(name);
+        var stamp = fleet.StampOf(name);
+        var member = factory.Start(name, duties, stamp, ct);
         _members[name] = member;
-        live.Publish(name, member.Control, member.Duties);
+        live.Publish(name, member.Control, member.Duties, staging);
         _ = WatchAsync(member, member.Stop.Token);
         logger.LogInformation("{Name}: connecting as one of {Count} tunnel(s); it {Carries} what no rule sends elsewhere",
             name, _members.Count, duties.CarriesDefault ? "carries" : "does not carry");

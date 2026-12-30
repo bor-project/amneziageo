@@ -168,15 +168,28 @@ internal sealed partial class FleetStatusBroker(
 
     internal static FleetSnapshot DescribeCarrier(FleetSnapshot snapshot, FleetLive live)
     {
-        if (snapshot.Carrier.Length == 0 || live.Carrier(snapshot.Carrier) is not null)
+        var requested = snapshot.Carrier;
+        if (requested.Length == 0)
+        {
+            return snapshot;
+        }
+
+        var wanted = snapshot.Servers.Where(entry => entry.Wanted).Select(entry => entry.Name);
+        var serving = live.Serving(requested, wanted);
+        var active = serving is not null && live.Carrier(serving) is not null ? serving : string.Empty;
+        if (active == requested)
         {
             return snapshot;
         }
 
         return snapshot with
         {
-            Carrier = string.Empty,
-            Servers = [.. snapshot.Servers.Select(entry => entry with { CarriesDefault = false, HoldsResolver = false })],
+            Carrier = active,
+            Servers = [.. snapshot.Servers.Select(entry => entry with
+            {
+                CarriesDefault = entry.Wanted && entry.Name == active,
+                HoldsResolver = entry.Wanted && entry.Name == active,
+            })],
         };
     }
 
@@ -899,7 +912,7 @@ internal sealed partial class FleetStatusBroker(
             return ConnectionStatus.Disconnected;
         }
 
-        var carrier = fleet.Carrier;
+        var carrier = live.Serving(fleet.Carrier, wanted);
         if (carrier is not null && live.Carrier(carrier) is null && live.Of(carrier)?.Connected == true)
         {
             return ConnectionStatus.Connecting;

@@ -1192,7 +1192,10 @@ internal sealed partial class ConfigRunner(
         // Hand the tunnel what it is on the hook for; it reads this at bring-up. The only tunnel on a machine
         // holds every duty, which is what it has always done.
         var duties = roster.For(member);
-        await store.SetSettingAsync(TunnelPaths.DutiesKey(member), duties.Format(), ct);
+        var dutiesKey = TunnelPaths.DutiesKey(member);
+        var staging = duties.CarriesDefault && roster.Staging(member);
+        var launch = Fleet.CarrierLaunch.Format(duties, staging);
+        await store.SetSettingAsync(dutiesKey, launch, ct).ConfigureAwait(false);
 
         // The tunnels standing alongside it. The one carrying the machine permits their adapters in its leak
         // protection, or traffic a rule hands to them dies on its block. A machine running one tunnel has none

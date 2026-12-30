@@ -1289,6 +1289,8 @@ internal sealed partial class TunnelController : IDisposable
             async (address, socket, cancellation) => await CanReachInsideAsync(address, cancellation).ConfigureAwait(false)
                 && DeviceSocket.Bind(socket, _iface), token), ct);
 
+    internal long TransmittedPackets => DeviceCount("tx_packets");
+
     // One counter of the tunnel device as the kernel keeps it; -1 where it cannot be read.
     private long DeviceCount(string counter)
     {

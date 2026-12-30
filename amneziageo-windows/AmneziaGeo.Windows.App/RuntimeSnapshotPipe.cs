@@ -22,12 +22,14 @@ internal static class RuntimeSnapshotPipe
     public const string OpLogSettings = "log-settings";
     internal const string OpPeerTransports = "peer-transports";
     public const string OpVpnPeer = "vpn-peer";
+    internal const string OpActivateCarrier = "activate-carrier";
     public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
     internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
         IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded, bool Split = false, bool RoutesReady = false)
     {
         public ulong StandbyAdapterLuid { get; init; }
+        public bool ResolverReady { get; init; }
     }
 
     private const int ConnectTimeoutMs = 1500;
@@ -164,7 +166,7 @@ internal static class RuntimeSnapshotPipe
     }
 
     private static bool IsServiceOperation(string operation) =>
-        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer or OpPeerTransports;
+        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer or OpActivateCarrier or OpPeerTransports;
 
     private static async Task AnswerAsync(
         NamedPipeServerStream server,
@@ -309,6 +311,15 @@ internal static class RuntimeSnapshotPipe
 
     public static Task<DnsListenerStatus?> ReadDnsListenerAsync(string tunnel, ILogger logger, CancellationToken ct) =>
         ReadAsync<DnsListenerStatus>(tunnel, OpDnsListener, logger, ct);
+
+    internal static Task<VpnPeer?> ActivateCarrierAsync(
+        string tunnel,
+        uint pid,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        return ReadAsync<VpnPeer>(tunnel, OpActivateCarrier, logger, ct, pid, timeoutMs: 10_000);
+    }
 
     public static Task<VpnPeer?> ReadVpnPeerAsync(
         string tunnel,

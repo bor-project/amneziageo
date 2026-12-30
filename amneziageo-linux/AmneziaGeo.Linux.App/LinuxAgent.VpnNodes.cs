@@ -95,6 +95,11 @@ internal sealed partial class LinuxAgent
             await PushAsync(ct).ConfigureAwait(false);
         }
 
+        if (command.Op == IpcContract.OpSelectVpnNode && _selectedTarget == name)
+        {
+            _personalReconnect.Clear();
+        }
+
         return change.Ack;
     }
 }

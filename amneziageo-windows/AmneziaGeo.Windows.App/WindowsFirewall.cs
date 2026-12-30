@@ -79,6 +79,18 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
     // The filters that refuse the tunnel adapter to the programs a list keeps direct, and the adapter refused.
     private readonly List<ulong> _offTunnel = [];
     private ulong _tunnelLuid;
+    private ulong _standbyAdapterLuid;
+
+    internal ulong StandbyAdapterLuid
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _standbyAdapterLuid;
+            }
+        }
+    }
 
     /// <summary>
     /// True while the kill-switch filters are installed.
@@ -212,6 +224,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
                 _engine = engine;
                 _tunnelLuid = killSwitch ? luid : 0;
+                _standbyAdapterLuid = killSwitch ? 0 : luid;
                 Interlocked.Increment(ref _generation);
                 if (killSwitch)
                 {
@@ -601,6 +614,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _signalFilters.Clear();
         _inboundLuid = 0;
         _tunnelLuid = 0;
+        _standbyAdapterLuid = 0;
         logger.LogInformation("Removed this session's traffic filters");
     }
 
@@ -610,10 +624,12 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         Disable();
     }
 
-    public static WindowsFirewall? HoldAcrossDial(ILogger<WindowsFirewall> log)
+    public static WindowsFirewall? HoldAcrossDial(
+        ILogger<WindowsFirewall> log,
+        IReadOnlyCollection<ulong>? standbyAdapters = null)
     {
         var guard = new WindowsFirewall(log);
-        if (guard.HoldOutbound())
+        if (guard.HoldOutbound(standbyAdapters))
         {
             return guard;
         }
@@ -758,7 +774,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         }
     }
 
-    private bool HoldOutbound()
+    private bool HoldOutbound(IReadOnlyCollection<ulong>? standbyAdapters)
     {
         var session = new FWPM_SESSION0 { flags = SessionFlagDynamic };
         var code = FwpmEngineOpen0(IntPtr.Zero, RpcCAuthnWinnt, IntPtr.Zero, ref session, out var engine);
@@ -775,6 +791,11 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
             PermitLoopback(engine);
             PermitDhcpV4(engine);
             PermitNeighborDiscovery(engine);
+            foreach (var luid in standbyAdapters ?? [])
+            {
+                PermitTunInterface(engine, luid, outboundOnly: true);
+            }
+
             Add(engine, LayerAleAuthConnectV4, WeightBlock, ActionBlock, 0, [], "Hold IPv4 until VPN switch");
             Add(engine, LayerAleAuthConnectV6, WeightBlock, ActionBlock, 0, [], "Hold IPv6 until VPN switch");
             _engine = engine;
@@ -883,7 +904,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         }
     }
 
-    private void PermitTunInterface(IntPtr engine, ulong luid)
+    private void PermitTunInterface(IntPtr engine, ulong luid, bool outboundOnly = false)
     {
         var luidPtr = Marshal.AllocHGlobal(sizeof(ulong));
         try
@@ -894,7 +915,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                 Condition(CondIpLocalInterface, MatchEqual, FwpUint64, (ulong)luidPtr),
             };
 
-            foreach (var layer in DecisionLayers)
+            var layers = outboundOnly ? new[] { LayerAleAuthConnectV4, LayerAleAuthConnectV6 } : DecisionLayers;
+            foreach (var layer in layers)
             {
                 Add(engine, layer, WeightTun, ActionPermit, 0, cond, "Permit tunnel interface");
             }

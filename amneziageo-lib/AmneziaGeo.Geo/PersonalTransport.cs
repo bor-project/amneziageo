@@ -209,8 +209,9 @@ internal sealed class PersonalTransport
 
         try
         {
+            var source = (_invitation.Issuer, _invitation.Subscription);
             using var response = await _http.ReadSubscriptionAsync(
-                request, string.Empty, ct, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                request, string.Empty, ct, HttpCompletionOption.ResponseHeadersRead, source).ConfigureAwait(false);
             if (request.Method == HttpMethod.Post && response.StatusCode == HttpStatusCode.NoContent)
             {
                 return new PersonalIndexResponse(null, string.Empty);

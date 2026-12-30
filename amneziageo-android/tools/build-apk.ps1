@@ -19,6 +19,7 @@
   about twice as fast on a weak TV, so it is the default. Release is not debuggable: run-as cannot reach the
   application's private files, so set the device up through the interface and read results from logcat.
   -Abi selects one architecture; public releases take android-arm64 or android-arm.
+  -TvEmulator builds a local x86_64 APK with the SDK debug key and the adb console.
 #>
 param(
   [Alias('c')][ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
@@ -26,12 +27,20 @@ param(
   [string]$UpdateUrl = 'https://github.com/bor-project/amneziageo/releases/latest/download/update.json',
   [ValidateSet('', 'stable', 'beta', 'test')][string]$Channel = '',
   [ValidateSet('', 'android-arm64', 'android-arm', 'android-x64', 'android-x86')][string]$Abi = '',
-  [switch]$Prerelease
+  [switch]$Prerelease,
+  [switch]$TvEmulator
 )
 
 $ErrorActionPreference = 'Stop'
 
 $channel = if ($Prerelease -and -not $Channel) { 'beta' } else { $Channel }
+if ($TvEmulator) {
+  if ($channel -or ($Abi -and $Abi -ne 'android-x64') -or $PSBoundParameters.ContainsKey('UpdateUrl')) {
+    throw 'The Android TV emulator requires android-x64 without a release channel or update URL.'
+  }
+  $Abi = 'android-x64'
+  $UpdateUrl = ''
+}
 if ($Configuration -eq 'Release' -and $channel) {
   if ($Abi -notin @('android-arm64', 'android-arm')) { throw 'Public releases require one phone/tablet/TV ABI: android-arm64 or android-arm.' }
   if (-not $env:ANDROID_KEYSTORE) { throw 'Public releases require the release keystore.' }
@@ -65,7 +74,10 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 # Release keystore from the environment; the passwords stay in variables, off the command line.
 $sign = @()
-if ($env:ANDROID_KEYSTORE) {
+if ($TvEmulator) {
+  $sign = @('-p:AndroidKeyStore=false', '-p:DebugCommands=true')
+}
+elseif ($env:ANDROID_KEYSTORE) {
   if (-not $env:ANDROID_KEY_ALIAS) { throw 'ANDROID_KEY_ALIAS is not set.' }
   Write-Host "   signing with $env:ANDROID_KEYSTORE"
   $sign = @(
@@ -103,6 +115,23 @@ if (-not $apk) {
          Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
 if (-not $apk) { throw "APK not found under $binDir after build." }
+
+if ($TvEmulator) {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $apk = Get-Item -LiteralPath (Join-Path $binDir 'org.amneziageo.android-Signed.apk')
+  $package = [IO.Compression.ZipFile]::OpenRead($apk.FullName)
+  try {
+    $libs = $package.Entries.FullName | Where-Object { $_ -like 'lib/*/*.so' }
+    if (($libs | Where-Object { $_ -notlike 'lib/x86_64/*' }) -or
+        $libs -notcontains 'lib/x86_64/libamneziawg-go.so' -or
+        $libs -notcontains 'lib/x86_64/libamneziageo-xray.so') {
+      throw 'Expected an x86_64 APK with both AmneziaWG and Xray.'
+    }
+  }
+  finally {
+    $package.Dispose()
+  }
+}
 
 $target = if ($Abi) { $Abi } else { 'android' }
 $distName = "AmneziaGeo-$version-$target.apk"

@@ -1902,25 +1902,26 @@ internal sealed partial class ConfigRunner(
         control.SetProbe(probe);
         _ = Task.Run(() => probe.RunAsync(token), token);
         _ = Task.Run(() => MonitorProtectionAsync(config, token), token);
+        var offers = broker.ConnectedOffers;
+        var updates = new SemaphoreSlim(1, 1);
+        void Received(string name)
+        {
+            if (name == config && !token.IsCancellationRequested)
+            {
+                _ = Task.Run(() => FollowOfferAsync(config, offers, updates, token), token);
+            }
+        }
+
+        _connectedOffers = offers;
+        _received = Received;
+        offers.Received += Received;
         if (peer is null)
         {
-            var offers = broker.ConnectedOffers;
-            var updates = new SemaphoreSlim(1, 1);
-            void Received(string name)
-            {
-                if (name == config && !token.IsCancellationRequested)
-                {
-                    _ = Task.Run(() => FollowOfferAsync(config, offers, updates, token), token);
-                }
-            }
-
-            _connectedOffers = offers;
-            _received = Received;
-            offers.Received += Received;
             StartSignal(config, place, token);
-            Received(config);
             broker.RefreshConnectedOffer(config, token);
         }
+
+        Received(config);
     }
 
     private void StopLossProbe()
@@ -1973,6 +1974,25 @@ internal sealed partial class ConfigRunner(
             {
                 if (offers != broker.ConnectedOffers || ct.IsCancellationRequested)
                 {
+                    return;
+                }
+
+                if (_linkedPeer is { } peer)
+                {
+                    var scoped = store;
+                    var removed = await LinkedVpn.IsRemovedAsync(scoped, config, peer.Id, ct).ConfigureAwait(false);
+                    if (removed && !ct.IsCancellationRequested && offers == broker.ConnectedOffers
+                        && ReferenceEquals(peer, _linkedPeer) && control.ActiveVpnNodeFor(config)?.Id == peer.Id)
+                    {
+                        var choices = VpnNodeSelections.For(scoped);
+                        var selected = choices.Get(config);
+                        if (selected is null || selected.Id == peer.Id)
+                        {
+                            choices.ClearManual(config, selected);
+                            control.ApplyVpnSelection(true);
+                        }
+                    }
+
                     return;
                 }
 

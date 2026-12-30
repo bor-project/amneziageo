@@ -113,6 +113,120 @@ public sealed class FleetPersonalTests
         Assert.Equal(expected, fleet.Carrier);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReissuedProfilesRestoreTheRequestedSetAcrossPartialOffers(bool partial)
+    {
+        var source = (Guid.NewGuid(), Guid.NewGuid());
+        var other = (source.Item1, Guid.NewGuid());
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var guarded = new HashSet<string> { "xray", "a", "c", "off" };
+        var main = new PersonalSlot("xray", 0, null);
+        var first = new PersonalSlot("a", 1, null);
+        var last = new PersonalSlot("c", 2, null);
+        var stopped = new PersonalSlot("off", 3, null);
+        var all = new[] { main, first, last, stopped };
+        fleet.Recommend(all);
+        fleet.Add("xray");
+        fleet.Add("a");
+        fleet.Add("c");
+        fleet.Add("off");
+        fleet.Remove("off");
+        fleet.Withdraw(["xray", "a", "c", "off"], [], guarded, source);
+
+        var unrelated = fleet.ResumeBackup(other, all);
+        Assert.False(unrelated);
+        fleet.Recommend([stopped]);
+        var dormant = fleet.ResumeBackup(source, [stopped]);
+        Assert.False(dormant);
+        Assert.Empty(fleet.Wanted);
+        if (partial)
+        {
+            fleet.Recommend([last, stopped]);
+            var early = fleet.ResumeBackup(source, [last, stopped]);
+            Assert.True(early);
+            Assert.Equal(["c"], fleet.Wanted);
+            fleet.ReplacementReady();
+            Assert.False(fleet.HoldingWithdrawal);
+            Assert.True(fleet.AwaitingProfiles);
+        }
+
+        fleet.Recommend(all);
+        var resumed = fleet.ResumeBackup(source, all);
+        Assert.True(resumed);
+        fleet.ReplacementReady();
+        Assert.False(fleet.AwaitingProfiles);
+        var requested = fleet.Wanted.Order().ToArray();
+        Assert.Equal(["a", "c", "xray"], requested);
+        Assert.Equal("xray", fleet.Carrier);
+        var duplicate = fleet.ResumeBackup(source, all);
+        Assert.False(duplicate);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DisconnectDuringPartialRecoveryCancelsTheRest(bool allDown)
+    {
+        var source = (Guid.NewGuid(), Guid.NewGuid());
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var guarded = new HashSet<string> { "main", "backup" };
+        var main = new PersonalSlot("main", 0, null);
+        var backup = new PersonalSlot("backup", 1, null);
+        fleet.Recommend([main, backup]);
+        fleet.Add("main");
+        fleet.Add("backup");
+        fleet.Withdraw(["main", "backup"], [], guarded, source);
+        fleet.Recommend([backup]);
+        fleet.ResumeBackup(source, [backup]);
+        fleet.ReplacementReady();
+        if (allDown)
+        {
+            fleet.TakeAllDown();
+        }
+        else
+        {
+            fleet.Remove("backup");
+        }
+
+        fleet.Recommend([main, backup]);
+        var resumed = fleet.ResumeBackup(source, [main, backup]);
+        Assert.False(resumed);
+        Assert.Empty(fleet.Wanted);
+        Assert.False(fleet.AwaitingProfiles);
+    }
+
+    [Fact]
+    public void PendingProfilesRespectAnIndividualStopAfterPartialRecovery()
+    {
+        var source = (Guid.NewGuid(), Guid.NewGuid());
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var guarded = new HashSet<string> { "main", "backup", "pending" };
+        var main = new PersonalSlot("main", 0, null);
+        var backup = new PersonalSlot("backup", 1, null);
+        var pending = new PersonalSlot("pending", 2, null);
+        var all = new[] { main, backup, pending };
+        fleet.Recommend(all);
+        fleet.Add("main");
+        fleet.Add("backup");
+        fleet.Add("pending");
+        fleet.Withdraw(["main", "backup", "pending"], [], guarded, source);
+        fleet.Recommend([backup]);
+        fleet.ResumeBackup(source, [backup]);
+        fleet.ReplacementReady();
+        fleet.Remove("pending");
+        fleet.Recommend(all);
+        fleet.ResumeBackup(source, all);
+        var requested = fleet.Wanted.Order().ToArray();
+        Assert.Equal(["backup", "main"], requested);
+        Assert.False(fleet.AwaitingProfiles);
+        Assert.Equal("main", fleet.Carrier);
+    }
+
     [Fact]
     public void ReorderedReservesChangeCarrierWithoutChangingUnrelatedTunnels()
     {

@@ -28,6 +28,18 @@ internal sealed partial class ConfigRunner
         }
     }
 
+    private async Task<WindowsFirewall?> HoldOutboundAsync(string name, CancellationToken ct)
+    {
+        if (roster is not FleetControl fleet)
+        {
+            return WindowsFirewall.HoldAcrossDial(guardLogger);
+        }
+
+        var changing = new[] { name };
+        var adapters = await FleetHandoff.ReadAdaptersAsync(fleet, changing, logger, ct).ConfigureAwait(false);
+        return WindowsFirewall.HoldAcrossDial(guardLogger, adapters);
+    }
+
     private async Task<WindowsFirewall?> HoldProxySwitchAsync(string name, CancellationToken ct)
     {
         try
@@ -46,7 +58,7 @@ internal sealed partial class ConfigRunner
 
             if (!peer.Split)
             {
-                return WindowsFirewall.HoldAcrossDial(guardLogger);
+                return await HoldOutboundAsync(name, ct).ConfigureAwait(false);
             }
 
             var destinations = await RuntimeSnapshotPipe.ReadHandoffAsync(name, logger, ct).ConfigureAwait(false);

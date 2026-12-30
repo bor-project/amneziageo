@@ -75,12 +75,15 @@ internal sealed class FleetHostedService(
         }
     }
 
-    private async Task<bool> ProtectCarrierAsync(string previous, CancellationToken ct)
+    private async Task<bool> ProtectCarrierAsync(
+        string previous,
+        IReadOnlyCollection<string> changing,
+        CancellationToken ct)
     {
         if (!fleet.HoldingWithdrawal)
         {
             var next = fleet.Carrier;
-            if (next is null || next == previous || !fleet.Wanted.Contains(previous))
+            if (next is null || next == previous)
             {
                 return true;
             }
@@ -102,20 +105,20 @@ internal sealed class FleetHostedService(
             return true;
         }
 
-        _carrierGuard = WindowsFirewall.HoldAcrossDial(firewallLog);
+        var adapters = await FleetHandoff.ReadAdaptersAsync(fleet, changing, logger, ct).ConfigureAwait(false);
+        _carrierGuard = WindowsFirewall.HoldAcrossDial(firewallLog, adapters);
         return _carrierGuard is not null;
     }
 
     private async Task UpdateTransportAsync(CancellationToken ct)
     {
-        var next = fleet.Carrier;
         var guard = _carrierGuard;
         if (guard is null)
         {
             return;
         }
 
-        var candidates = next is null ? Array.Empty<string>() : [next];
+        var candidates = fleet.Wanted;
         var endpoints = await PeerTransports.ReadAsync(candidates, ReadAsync, ct).ConfigureAwait(false);
         guard.PermitHandoffTransports(endpoints);
 
@@ -199,7 +202,7 @@ internal sealed class FleetHostedService(
             }
 
             if (previous is not null && _carrierGuard is null
-                && !await ProtectCarrierAsync(previous, ct).ConfigureAwait(false))
+                && !await ProtectCarrierAsync(previous, changing, ct).ConfigureAwait(false))
             {
                 return false;
             }
@@ -463,6 +466,11 @@ internal sealed class FleetHostedService(
 
             foreach (var name in leaving)
             {
+                if (change.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 await StopAsync(name).ConfigureAwait(false);
             }
         }
@@ -485,6 +493,11 @@ internal sealed class FleetHostedService(
 
             foreach (var name in stopping)
             {
+                if (change.IsCancellationRequested)
+                {
+                    return;
+                }
+
                 logger.LogInformation("{Name}: reconnecting to change route and DNS duties", name);
                 await StopAsync(name).ConfigureAwait(false);
             }
@@ -492,57 +505,24 @@ internal sealed class FleetHostedService(
             moved = true;
         }
 
-        foreach (var name in starting)
+        var settling = StartAndRouteAsync(wanted, stopping, starting, moved, ct, change);
+        if (_carrierGuard is not null)
         {
-            if (change.IsCancellationRequested)
+            try
             {
-                break;
+                await FollowTransportAsync(settling, UpdateTransportAsync, change).ConfigureAwait(false);
             }
-
-            await StartAsync(name, ct).ConfigureAwait(false);
-            moved = true;
-            var member = _members[name];
-            var changingDuties = stopping.Contains(name);
-            var settling = SettleAsync(member, live, changingDuties, change);
-            if (_carrierGuard is not null && member.Duties.CarriesDefault)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                try
-                {
-                    await FollowTransportAsync(settling, UpdateTransportAsync, change).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    logger.LogWarning(ex, "Unable to update the replacement VPN transport during startup");
-                    _retryRules = true;
-                }
+                logger.LogWarning(ex, "Unable to update VPN transports during handoff");
+                _awaitingTransport = true;
             }
-
-            await settling.ConfigureAwait(false);
         }
 
-        if (moved)
-        {
-            await SquarePeersAsync(ct).ConfigureAwait(false);
-        }
-
-        if (change.IsCancellationRequested)
+        var readdressed = await settling.ConfigureAwait(false);
+        if (change.IsCancellationRequested || _retryRules)
         {
             return;
-        }
-
-        _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
-        var receivers = Receivers(wanted);
-        var recipients = receivers.Select(member => member.Name);
-        var readdressed = _retryRules || moved
-            || !_appliedMembers.SetEquals(recipients)
-            || receivers.Any(member => fleet.StampOf(member.Name) != member.Stamp);
-        if (readdressed)
-        {
-            _retryRules = !await ReaddressAsync(receivers, ct, change).ConfigureAwait(false);
-            if (_retryRules)
-            {
-                return;
-            }
         }
 
         if ((_handoff is not null || _carrierGuard is not null || fleet.HoldingWithdrawal) && !change.IsCancellationRequested)
@@ -580,6 +560,56 @@ internal sealed class FleetHostedService(
         {
             _ = Task.Run(() => RuntimeSnapshotPipe.Send(name, RuntimeSnapshotPipe.OpLent, logger), CancellationToken.None);
         }
+    }
+
+    private async Task<bool> StartAndRouteAsync(
+        IReadOnlyList<string> wanted,
+        IReadOnlyList<string> stopping,
+        IReadOnlyList<string> starting,
+        bool moved,
+        CancellationToken ct,
+        CancellationToken change)
+    {
+        foreach (var name in starting)
+        {
+            if (change.IsCancellationRequested)
+            {
+                break;
+            }
+
+            await StartAsync(name, ct).ConfigureAwait(false);
+            moved = true;
+            var member = _members[name];
+            var changingDuties = stopping.Contains(name) || _carrierGuard is not null && member.Duties.CarriesDefault;
+            await SettleAsync(member, live, changingDuties, change).ConfigureAwait(false);
+        }
+
+        if (moved)
+        {
+            await SquarePeersAsync(ct).ConfigureAwait(false);
+        }
+
+        if (change.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        _changedApps.RemoveWhere(name => !_members.ContainsKey(name));
+        var receivers = Receivers(wanted);
+        var recipients = receivers.Select(member => member.Name);
+        var readdressed = _retryRules || moved
+            || !_appliedMembers.SetEquals(recipients)
+            || receivers.Any(member => fleet.StampOf(member.Name) != member.Stamp);
+        if (readdressed)
+        {
+            _retryRules = !await ReaddressAsync(receivers, ct, change).ConfigureAwait(false);
+            if (_retryRules)
+            {
+                return false;
+            }
+        }
+
+        return readdressed;
     }
 
     internal static bool CanReleaseHandoff(

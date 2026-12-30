@@ -172,12 +172,37 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
                 return false;
             }
 
-            _wanted.Add(name);
+            AddWantedLocked(name);
             TouchLocked();
         }
 
         Signal();
         return true;
+    }
+
+    private void AddWantedLocked(string name)
+    {
+        var current = CarrierLocked();
+        _wanted.Add(name);
+        if (current is not null && CarrierLocked() == name && live.Carrier(current) is not null)
+        {
+            // До первого ответа основного маршрут и DNS остаются у резерва.
+            _unavailableCarriers.Add(name);
+        }
+    }
+
+    internal AgentControl? ConnectedStandby(string name)
+    {
+        lock (_gate)
+        {
+            if (!_wanted.Contains(name) || CarrierLocked() == name)
+            {
+                return null;
+            }
+
+            var member = live.Of(name);
+            return member is { CanCarry: true } ? member : null;
+        }
     }
 
     /// <summary>
@@ -195,10 +220,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             }
 
             _holdingWithdrawal = holdForOwnerChange;
-            if (holdForOwnerChange)
-            {
-                _withdrawalSource = default;
-            }
+            ClearRecoveryLocked();
 
             _resume.Clear();
             _resume.AddRange(_wanted);
@@ -237,7 +259,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             {
                 if (!_wanted.Contains(name))
                 {
-                    _wanted.Add(name);
+                    AddWantedLocked(name);
                 }
             }
 
@@ -259,6 +281,11 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             var withdrawing = _holdingWithdrawal && CarrierLocked() == name;
             _unavailableCarriers.Remove(name);
             var dropped = _wanted.Remove(name);
+            if (_awaitingProfiles.Remove(name))
+            {
+                _inactiveProfiles.Add(name);
+                dropped = true;
+            }
             dropped |= _resume.Remove(name);
             if (!dropped)
             {
@@ -268,6 +295,11 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             if (withdrawing && CarrierLocked() is null)
             {
                 _holdingWithdrawal = false;
+            }
+
+            if (_wanted.Count == 0 && !_holdingWithdrawal)
+            {
+                ClearRecoveryLocked();
             }
 
             TouchLocked();
@@ -292,6 +324,8 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         {
             _unavailableCarriers.Remove(name);
             var struck = _wanted.Remove(name);
+            struck |= _awaitingProfiles.Remove(name);
+            struck |= _inactiveProfiles.Remove(name);
             struck |= _resume.Remove(name);
             struck |= _order.Remove(name);
             struck |= _roles.Remove(name);
@@ -482,6 +516,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             _quiet = 0;
             _renamed.Clear();
             _holdingWithdrawal = false;
+            ClearRecoveryLocked();
             _stamp++;
             _revision++;
             _moved = requested;

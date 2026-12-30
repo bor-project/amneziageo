@@ -47,7 +47,7 @@ internal sealed partial class FleetStatusBroker
         return PersonalPriorities.RememberAsync(scope.Store, fleet, names, ct);
     }
 
-    protected override bool AwaitingReplacement => mode.MultiServer ? fleet.HoldingWithdrawal : base.AwaitingReplacement;
+    protected override bool AwaitingReplacement => mode.MultiServer ? fleet.AwaitingProfiles : base.AwaitingReplacement;
 
     protected override async Task ResumeAsync(
         BrokerScope scope,

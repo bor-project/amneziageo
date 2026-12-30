@@ -188,6 +188,7 @@ internal sealed partial class LinuxAgent : IDisposable
             dialed: (config, _) => Task.FromResult(Carries(config) ? _tunnel.EndpointAddress : null),
             insidePath: (config, address, ct) => Carries(config) ? _tunnel.CanReachInsideAsync(address, ct) : Task.FromResult(false),
             askConfined: (config, point, ct) => Carries(config) ? _tunnel.AskInsideAsync(point, ct) : Task.FromResult(new HelloReply(null, false)));
+        _offers.Received += OnVpnOfferReceived;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -2050,6 +2051,10 @@ internal sealed partial class LinuxAgent : IDisposable
             if (OnOriginal)
             {
                 _offers.WarmFresh(configName, config, OfferChangedAsync, CancellationToken.None);
+            }
+            else
+            {
+                OnVpnOfferReceived(configName);
             }
 
             Stood();
@@ -5161,6 +5166,7 @@ internal sealed partial class LinuxAgent : IDisposable
         }
 
         _disposed = true;
+        _offers.Received -= OnVpnOfferReceived;
         _connectionPreparation.Cancel();
         _connectWork.GetAwaiter().GetResult();
         StopLossProbe();

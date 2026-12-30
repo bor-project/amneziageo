@@ -1009,6 +1009,7 @@ internal sealed partial class TunnelRunner(
                 Guarded = armed && killSwitch,
                 Split = geoSplit || !killSwitch,
                 RoutesReady = requireGuard && armed,
+                StandbyAdapterLuid = armed && !killSwitch ? firewall.StandbyAdapterLuid : 0,
             };
             return System.Text.Json.JsonSerializer.Serialize(report);
         }

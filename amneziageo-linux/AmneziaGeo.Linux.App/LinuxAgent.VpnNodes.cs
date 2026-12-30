@@ -5,6 +5,50 @@ namespace AmneziaGeo.Linux.App;
 
 internal sealed partial class LinuxAgent
 {
+    private void OnVpnOfferReceived(string config)
+    {
+        if (!_disposed && _desiredConnected && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
+            && _activeVpnNode is { Id: not LinkedVpn.Original } node)
+        {
+            _ = CheckVpnNodeAsync(config, node);
+        }
+    }
+
+    private async Task CheckVpnNodeAsync(string config, VpnPriorityEntry node)
+    {
+        try
+        {
+            await GatedAsync(async () =>
+            {
+                if (_disposed || !_desiredConnected || _boundTarget != config || _boundStatus != ConnectionStatus.Connected
+                    || !_tunnel.Running || !ReferenceEquals(node, _activeVpnNode))
+                {
+                    return;
+                }
+
+                var removed = await LinkedVpn.IsRemovedAsync(_store, config, node.Id, CancellationToken.None).ConfigureAwait(false);
+                if (!removed || _disposed || !await BeginVpnSwitchAsync().ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                ForgetFailedVpnSelection(config, node.Id);
+                var ack = await SetConnectionAsync("connect", CancellationToken.None, config).ConfigureAwait(false);
+                if (!ack.Ok)
+                {
+                    _log.Error("agent", "could not switch away from the removed VPN node");
+                }
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log.Error("agent", "could not check the active VPN node", ex);
+        }
+    }
+
+    private async Task<bool> BeginVpnSwitchAsync() =>
+        !_tunnel.Running || !_hold.Active || await _handoff.BeginAsync().ConfigureAwait(false);
+
     private async Task<IpcAck> ExecuteVpnNodeAsync(IpcCommand command, CancellationToken ct)
     {
         if (command.Args.Count == 0 || string.IsNullOrWhiteSpace(command.Args[0]))
@@ -27,7 +71,7 @@ internal sealed partial class LinuxAgent
 
         if (change.Dial)
         {
-            if (_tunnel.Running && _hold.Active && !await _handoff.BeginAsync().ConfigureAwait(false))
+            if (!await BeginVpnSwitchAsync().ConfigureAwait(false))
             {
                 choices.Set(name, previous);
                 var reason = IpcMessage.Key("MainVm_NoticeConnectFailed_NoHandshake");

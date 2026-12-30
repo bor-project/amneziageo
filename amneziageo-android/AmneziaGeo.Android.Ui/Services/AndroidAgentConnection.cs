@@ -297,6 +297,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
             askManual: (point, ct) => ServerHello.AskAsync(point,
                 (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct),
             runningProxy: VpnBridge.ReadRunningTransport);
+        _offers.Received += OnVpnOfferReceived;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -435,6 +436,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         }
 
         _disposed = true;
+        _offers.Received -= OnVpnOfferReceived;
         _connectionPreparation.Cancel();
         ReleasePreparationTun();
         _geoChecks.Cancel();
@@ -2020,6 +2022,10 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
                     {
                         _offers.WarmFresh(session, _configs.GetValueOrDefault(session), OfferChangedAsync, CancellationToken.None,
                             refreshed: () => FollowSignalAsync(session));
+                    }
+                    else if (!string.IsNullOrEmpty(session))
+                    {
+                        OnVpnOfferReceived(session);
                     }
                 }
 

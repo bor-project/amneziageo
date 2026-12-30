@@ -145,7 +145,43 @@ public static partial class LinkedVpn
         }
     }
 
-    private static Verified? Read(ServerOffer offer, string text)
+    public static async Task<bool> IsRemovedAsync(
+        IStateStore store,
+        string name,
+        string? activeId,
+        CancellationToken ct,
+        string? text = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (activeId is null or "" or Original)
+        {
+            return false;
+        }
+
+        var generation = ServerOfferStore.CacheGeneration(store, name);
+        using var lease = await ServerOfferStore.EnterCacheWriteAsync(store, name, generation, ct).ConfigureAwait(false);
+        if (lease is null)
+        {
+            return false;
+        }
+
+        text ??= await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(text))
+        {
+            return false;
+        }
+
+        var kept = await ServerOfferStore.KeptAsync(store, name, text, ct).ConfigureAwait(false);
+        if (kept is not { Heard: true, Misses: 0, Foreign: 0, Offer.Ours: true })
+        {
+            return false;
+        }
+
+        var verified = Read(kept.Offer, text, requireComplete: true);
+        return verified is not null && !verified.Choices.Any(choice => choice.Node.Id == activeId);
+    }
+
+    private static Verified? Read(ServerOffer offer, string text, bool requireComplete = false)
     {
         var now = DateTimeOffset.UtcNow;
         if (offer.Arguments(LinkedNodes.VpnFeature) is not { ValueKind: JsonValueKind.Object } raw
@@ -158,7 +194,7 @@ public static partial class LinkedVpn
 
         try
         {
-            if (raw.Deserialize<VpnEntries>(LinkedProfileReader.Json) is not { Entries.Length: > 0 and <= 128 } list
+            if (raw.Deserialize<VpnEntries>(LinkedProfileReader.Json) is not { Entries.Length: <= 128 } list
                 || list.Revision != nodes.Revision)
             {
                 return null;
@@ -174,7 +210,19 @@ public static partial class LinkedVpn
                 }
             }
 
-            return choices.Count == 0 ? null : new Verified(nodes, [.. choices]);
+            if (requireComplete)
+            {
+                var catalog = offer.Features[LinkedNodes.Feature];
+                var expected = nodes.Nodes.Count(node => node.Role == "amnezia" && node.Id != "profile");
+                if (!catalog.TryGetProperty("nodes", out var declared) || declared.ValueKind != JsonValueKind.Array
+                    || declared.GetArrayLength() != nodes.Nodes.Length
+                    || expected != choices.Count || list.Entries.Length != choices.Count)
+                {
+                    return null;
+                }
+            }
+
+            return choices.Count == 0 && !requireComplete ? null : new Verified(nodes, [.. choices]);
         }
         catch (JsonException ex)
         {

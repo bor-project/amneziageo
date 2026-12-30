@@ -105,14 +105,24 @@ public sealed class GeoHttp(
         }
     }
 
+    public IPersonalRecoveryTransport? RecoveryTransport { get; init; }
+
     internal HttpClient? SubscriptionTransport { get; init; }
 
     internal Task<HttpResponseMessage> ReadSubscriptionAsync(
         HttpRequestMessage request,
         string pin,
         CancellationToken ct,
-        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
+        HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead,
+        (Guid Issuer, Guid Subscription)? source = null)
     {
+        if (source is { } owner && RecoveryTransport is { } recovery && recovery.IsHolding(owner))
+        {
+            var recoveryKey = "recovery:" + pin;
+            var channel = _proven.GetOrAdd(recoveryKey, _ => CreateSubscriptionClient(pin, recovery));
+            return channel.SendAsync(request, completion, ct);
+        }
+
         var key = "subscription:" + pin;
         var client = SubscriptionTransport ?? _proven.GetOrAdd(key, _ => CreateSubscriptionClient(pin));
         return client.SendAsync(request, completion, ct);
@@ -202,9 +212,16 @@ public sealed class GeoHttp(
         return new HttpClient(handler);
     }
 
-    private HttpClient CreateSubscriptionClient(string pin)
+    private HttpClient CreateSubscriptionClient(string pin, IPersonalRecoveryTransport? recovery = null)
     {
         var handler = CreateHandler(redirects: false);
+        if (recovery is not null)
+        {
+            handler.PooledConnectionLifetime = TimeSpan.Zero;
+            handler.ConnectCallback = recovery.ConnectAsync;
+        }
+
+
         ConfigureSubscriptionTls(handler, pin, _roots);
         return new HttpClient(handler);
     }

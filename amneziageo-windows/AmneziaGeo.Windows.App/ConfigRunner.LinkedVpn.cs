@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
@@ -53,7 +52,7 @@ internal sealed partial class ConfigRunner
         var peers = roster.Standing(name).Where(peer => peer != name);
         var transports = await PeerTransports.ReadAsync(peers, ReadAsync, ct).ConfigureAwait(false);
         var guard = await HoldProxySwitchAsync(name, ct).ConfigureAwait(false)
-            ?? WindowsFirewall.HoldAcrossDial(guardLogger);
+            ?? await HoldOutboundAsync(name, ct).ConfigureAwait(false);
         try
         {
             guard?.PermitHandoffTransports(transports);
@@ -202,39 +201,6 @@ internal sealed partial class ConfigRunner
             return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
         }
 
-        foreach (var address in dns.CaptureUpstream().Take(2))
-        {
-            if (!IPAddress.TryParse(address, out var resolver) || resolver.AddressFamily != AddressFamily.InterNetwork)
-            {
-                continue;
-            }
-
-            var answers = await Task.WhenAll(AskAsync(resolver, 1), AskAsync(resolver, 28)).ConfigureAwait(false);
-            var found = answers.SelectMany(answer => answer).Distinct().ToArray();
-            if (found.Length > 0)
-            {
-                return found;
-            }
-        }
-
-        return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
-
-        async Task<IReadOnlyList<IPAddress>> AskAsync(IPAddress resolver, int type)
-        {
-            try
-            {
-                var query = DnsMessage.BuildQuery(host, type);
-                var answer = await StreamDns.AskAsync(query, resolver, TimeSpan.FromSeconds(2), ct: ct).ConfigureAwait(false);
-                return answer.Length >= 12 && answer[0] == query[0] && answer[1] == query[1]
-                    && DnsMessage.QuestionType(answer) == type
-                    && string.Equals(DnsMessage.QuestionName(answer), host.TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
-                    ? DnsMessage.Addresses(answer) : [];
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested && ex is IOException or SocketException or OperationCanceledException)
-            {
-                logger.LogDebug(ex, "Could not resolve the VPN endpoint on {Resolver}", resolver);
-                return [];
-            }
-        }
+        return await AdapterDns.ResolveAsync(host, dns, logger, ct).ConfigureAwait(false);
     }
 }

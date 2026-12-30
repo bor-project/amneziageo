@@ -45,6 +45,68 @@ internal sealed partial class AndroidAgentConnection
         choices.Set(config, request.VpnSelection);
     }
 
+    private void OnVpnOfferReceived(string config)
+    {
+        if (!_disposed && _active && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
+            && _activeVpnNode is { Id: not LinkedVpn.Original } node)
+        {
+            var version = Volatile.Read(ref _connectionVersion);
+            _ = CheckVpnNodeAsync(config, node.Id, version, _geoChecks.Token);
+        }
+    }
+
+    private async Task CheckVpnNodeAsync(
+        string config,
+        string activeId,
+        int version,
+        CancellationToken ct)
+    {
+        bool Current() => !_disposed && _active && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
+            && version == Volatile.Read(ref _connectionVersion) && _activeVpnNode?.Id == activeId;
+
+        try
+        {
+            await _vpnNodeGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!Current() || VpnBridge.ReadRequest() is not { } request || request.Name != config
+                    || request.Config != _configs.GetValueOrDefault(config))
+                {
+                    return;
+                }
+
+                var removed = await LinkedVpn.IsRemovedAsync(_store, config, activeId, ct, request.Config).ConfigureAwait(false);
+                if (!removed || !Current() || request.Config != _configs.GetValueOrDefault(config)
+                    || VpnBridge.ReadRunningSession(config)?.SessionId != request.SessionId
+                    || VpnBridge.ReadRunningVpnNode(config)?.Id != activeId
+                    || request.VpnSelection is { } manual && manual.Id != activeId
+                    || !VpnBridge.ChangeVpnSelection(request.SessionId, request.VpnSelection, null))
+                {
+                    return;
+                }
+
+                var choices = VpnNodeSelections.For(_store);
+                choices.Clear(config);
+                var started = await SetConnectionAsync("connect", config).ConfigureAwait(false);
+                if (!started.Ok)
+                {
+                    RequireRestart();
+                }
+            }
+            finally
+            {
+                ReleaseVpnNodeGate();
+            }
+        }
+        catch (System.OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log.Error("agent", "could not check the active VPN node", ex);
+        }
+    }
+
     private async Task<IpcAck> ExecuteVpnNodeAsync(IpcCommand command)
     {
         await EnsureInitAsync().ConfigureAwait(false);
@@ -129,12 +191,17 @@ internal sealed partial class AndroidAgentConnection
         }
         finally
         {
-            _vpnNodeGate.Release();
-            if (Interlocked.Exchange(ref _restorePending, null) is { } pending)
-            {
-                RestoreVpnNode(pending);
-                PushSnapshot();
-            }
+            ReleaseVpnNodeGate();
+        }
+    }
+
+    private void ReleaseVpnNodeGate()
+    {
+        _vpnNodeGate.Release();
+        if (Interlocked.Exchange(ref _restorePending, null) is { } pending)
+        {
+            RestoreVpnNode(pending);
+            PushSnapshot();
         }
     }
 }

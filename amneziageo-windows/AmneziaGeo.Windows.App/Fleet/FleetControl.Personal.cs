@@ -7,6 +7,35 @@ internal sealed partial class FleetControl
     private bool _holdingWithdrawal;
     private (Guid Issuer, Guid Subscription) _withdrawalSource;
 
+    private readonly HashSet<string> _awaitingProfiles = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _inactiveProfiles = new(StringComparer.Ordinal);
+
+    internal bool AwaitingProfiles
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _holdingWithdrawal || _awaitingProfiles.Count > 0;
+            }
+        }
+    }
+
+    internal bool HoldsSubscription((Guid Issuer, Guid Subscription) source)
+    {
+        lock (_gate)
+        {
+            return _holdingWithdrawal && _withdrawalSource == source;
+        }
+    }
+
+    private void ClearRecoveryLocked()
+    {
+        _awaitingProfiles.Clear();
+        _inactiveProfiles.Clear();
+        _withdrawalSource = default;
+    }
+
     internal override bool HoldingTraffic => live.Handoff || HoldingWithdrawal;
 
     internal bool HoldingWithdrawal
@@ -108,18 +137,42 @@ internal sealed partial class FleetControl
             .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
         lock (_gate)
         {
-            if (!_holdingWithdrawal || _withdrawalSource != source || CarrierLocked() is not null)
+            if (_withdrawalSource != source || (!_holdingWithdrawal && _awaitingProfiles.Count == 0))
             {
                 return false;
             }
 
-            var backup = _order.FirstOrDefault(name => allowed.Contains(name) && RoleLocked(name) != TunnelRoles.Neutral);
-            if (backup is null)
+            var changed = false;
+            foreach (var profile in backups)
+            {
+                if (_awaitingProfiles.Remove(profile.Name) && !_wanted.Contains(profile.Name))
+                {
+                    AddWantedLocked(profile.Name);
+                    changed = true;
+                }
+            }
+
+            if (_holdingWithdrawal && CarrierLocked() is null)
+            {
+                var backup = _order.FirstOrDefault(name => allowed.Contains(name)
+                    && !_inactiveProfiles.Contains(name) && RoleLocked(name) != TunnelRoles.Neutral);
+                if (backup is not null)
+                {
+                    AddWantedLocked(backup);
+                    changed = true;
+                }
+            }
+
+            if (!_holdingWithdrawal && _awaitingProfiles.Count == 0)
+            {
+                ClearRecoveryLocked();
+            }
+
+            if (!changed)
             {
                 return false;
             }
 
-            _wanted.Add(backup);
             TouchLocked();
         }
 
@@ -140,11 +193,30 @@ internal sealed partial class FleetControl
         {
             var carrier = CarrierLocked();
             var replace = carrier is not null && withdrawn.Contains(carrier);
+            var hold = replace && guarded.Contains(carrier!);
+            if (hold)
+            {
+                if (_withdrawalSource != source)
+                {
+                    ClearRecoveryLocked();
+                }
+
+                _withdrawalSource = source;
+                _holdingWithdrawal = true;
+            }
+
+            var remember = (hold || _awaitingProfiles.Count > 0) && _withdrawalSource == source;
             var changed = false;
             foreach (var name in withdrawn)
             {
                 _unavailableCarriers.Remove(name);
-                changed |= _wanted.Remove(name);
+                var requested = _wanted.Remove(name);
+                if (remember)
+                {
+                    RememberWithdrawalLocked(name, requested);
+                }
+
+                changed |= requested;
                 changed |= _resume.Remove(name);
                 changed |= _order.Remove(name);
                 changed |= _roles.Remove(name);
@@ -162,18 +234,12 @@ internal sealed partial class FleetControl
             }
 
             ApplyRecommendationsLocked(remaining);
-            if (replace && guarded.Contains(carrier!))
-            {
-                _holdingWithdrawal = true;
-                _withdrawalSource = source;
-            }
-
             if (replace && CarrierLocked() is null)
             {
                 var backup = _order.FirstOrDefault(name => allowed.Contains(name) && RoleLocked(name) != TunnelRoles.Neutral);
                 if (backup is not null)
                 {
-                    _wanted.Add(backup);
+                    AddWantedLocked(backup);
                 }
             }
 
@@ -184,6 +250,19 @@ internal sealed partial class FleetControl
         return true;
     }
 
+    private void RememberWithdrawalLocked(string name, bool requested)
+    {
+        if (requested)
+        {
+            _awaitingProfiles.Add(name);
+            _inactiveProfiles.Remove(name);
+        }
+        else if (!_awaitingProfiles.Contains(name))
+        {
+            _inactiveProfiles.Add(name);
+        }
+    }
+
     internal void ReplacementReady()
     {
         lock (_gate)
@@ -191,6 +270,10 @@ internal sealed partial class FleetControl
             if (CarrierLocked() is not null)
             {
                 _holdingWithdrawal = false;
+                if (_awaitingProfiles.Count == 0)
+                {
+                    ClearRecoveryLocked();
+                }
             }
         }
     }

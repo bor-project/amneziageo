@@ -22,6 +22,12 @@ internal sealed class AgentControl
 
     internal bool HoldingWithdrawal => _running && _withdrawnTarget is not null && _runningTarget is null;
 
+    internal bool HoldsSubscription((Guid Issuer, Guid Subscription) source)
+    {
+        var pending = Volatile.Read(ref _awaitingBackup);
+        return pending?.Source == source && HoldingWithdrawal;
+    }
+
     internal bool Withdrawing(string name) => name == _withdrawnTarget;
 
     internal bool Resume((Guid Issuer, Guid Subscription) source, string backup)

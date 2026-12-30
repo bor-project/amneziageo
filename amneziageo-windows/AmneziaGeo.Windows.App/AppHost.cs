@@ -135,7 +135,27 @@ internal static class AppHost
         services.AddSingleton<GeoActivator>();
         services.AddSingleton<IGeoFileStore, WindowsGeoFileStore>();
         services.AddSingleton<GeoConfigurator>();
-        services.AddSingleton<GeoHttp>();
+        if (isAgent)
+        {
+            services.AddSingleton<IPersonalRecoveryTransport>(sp =>
+            {
+                var mode = sp.GetRequiredService<AgentMode>();
+                var fleet = sp.GetRequiredService<FleetControl>();
+                var control = sp.GetRequiredService<AgentControl>();
+                var dns = sp.GetRequiredService<DnsConfigurator>();
+                var log = sp.GetRequiredService<ILogger<PersonalRecoveryTransport>>();
+                return new PersonalRecoveryTransport(mode, fleet, control,
+                    (host, ct) => AdapterDns.ResolveAsync(host, dns, log, ct));
+            });
+        }
+
+        services.AddSingleton(sp =>
+        {
+            var http = sp.GetRequiredService<HttpClient>();
+            var logger = sp.GetRequiredService<ILogger<GeoHttp>>();
+            var recovery = sp.GetService<IPersonalRecoveryTransport>();
+            return new GeoHttp(http, logger) { RecoveryTransport = recovery };
+        });
         services.AddSingleton<GeoFileUpdater>();
         services.AddSingleton<GeoUpdateChecker>();
         services.AddSingleton<UpdateChecker>();

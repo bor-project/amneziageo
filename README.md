@@ -33,6 +33,8 @@ Android releases contain two APKs. Both support phones, tablets, Android TVs and
 
 Automatic updates select the matching APK, including upgrades from an older universal installation. Universal and x86 builds are reserved for internal testing.
 
+For an [Android TV x86_64 emulator](docs/android-tv-emulator.md), use a native test APK built with `-TvEmulator`.
+
 Installation, configuration, command-line reference and build instructions are on the **[documentation site](https://bor-project.github.io/amneziageo/)**.
 
 Build from source with the .NET SDK selected by [global.json](global.json) (10.0.403 or a later patch in the same feature band).

@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using AmneziaGeo.Ui.Fleet;
 using AmneziaGeo.Ui.ViewModels;
 
@@ -15,9 +17,29 @@ internal sealed partial class VpnNodeCard : UserControl
     {
         InitializeComponent();
         SizeChanged += OnCardResized;
+        SwitchPart.LostFocus += OnSwitchLostFocus;
     }
 
     private bool _wide;
+
+    private void OnSwitchLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (SwitchPart.IsEffectivelyEnabled)
+        {
+            return;
+        }
+
+        var row = DataContext;
+        Dispatcher.UIThread.Post(() =>
+        {
+            var focus = TopLevel.GetTopLevel(this)?.FocusManager;
+            if (focus is not null && focus.GetFocusedElement() is null
+                && DataContext == row && PriorityPart.IsEffectivelyVisible && PriorityPart.IsEffectivelyEnabled)
+            {
+                PriorityPart.Focus(NavigationMethod.Directional);
+            }
+        }, DispatcherPriority.Send);
+    }
 
     private void OnCardResized(object? sender, SizeChangedEventArgs e)
     {

@@ -25,7 +25,10 @@ internal static class RuntimeSnapshotPipe
     public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
     internal sealed record VpnPeer(string Id, string? Endpoint, string? PublicKey, IReadOnlyList<string> Addresses,
-        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded, bool Split = false, bool RoutesReady = false);
+        IReadOnlyList<string> Dns, int RekeySeconds, bool Guarded, bool Split = false, bool RoutesReady = false)
+    {
+        public ulong StandbyAdapterLuid { get; init; }
+    }
 
     private const int ConnectTimeoutMs = 1500;
     // More than one instance, so a caller never meets the gap between one connection closing and the next opening.
@@ -277,6 +280,23 @@ internal static class RuntimeSnapshotPipe
         }
 
         return ReadAsync<PeerTransports>(tunnel, OpPeerTransports, logger, ct, service.Value.RunningPid);
+    }
+
+    internal static async Task<VpnPeer?> ReadStandbyAsync(
+        string tunnel,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        var name = TunnelPaths.ServiceName(tunnel);
+        using var watch = new ServiceStatusWatch(name);
+        var pid = watch.Read()?.RunningPid ?? 0;
+        if (pid == 0)
+        {
+            return null;
+        }
+
+        var peer = await ReadAsync<VpnPeer>(tunnel, OpVpnPeer, logger, ct, pid).ConfigureAwait(false);
+        return watch.Read()?.RunningPid == pid ? peer : null;
     }
 
     internal static Task<string?> RefreshPeerAdaptersAsync(string tunnel, ILogger logger, CancellationToken ct) =>

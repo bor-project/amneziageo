@@ -117,7 +117,7 @@ public sealed class Ipv6PlanTests
             {
                 await connection.OpenAsync().ConfigureAwait(false);
                 await using var command = connection.CreateCommand();
-                command.CommandText = "DROP TABLE state_schema; ALTER TABLE config_transport DROP COLUMN ipv6_mode";
+                command.CommandText = SchemaProbe.Unmarked + " ALTER TABLE config_transport DROP COLUMN ipv6_mode";
                 await command.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
 
@@ -156,8 +156,8 @@ public sealed class Ipv6PlanTests
                 await connection.OpenAsync().ConfigureAwait(false);
                 using var command = connection.CreateCommand();
                 command.CommandText = columnExists
-                    ? "DROP TABLE state_schema;"
-                    : "DROP TABLE state_schema; ALTER TABLE config_transport DROP COLUMN ipv6_mode;";
+                    ? SchemaProbe.Unmarked
+                    : SchemaProbe.Unmarked + " ALTER TABLE config_transport DROP COLUMN ipv6_mode;";
                 await command.ExecuteNonQueryAsync().ConfigureAwait(false);
             }
 

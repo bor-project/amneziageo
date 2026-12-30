@@ -2,7 +2,7 @@ namespace AmneziaGeo.Dal;
 
 internal static class StateDatabaseSchema
 {
-    internal const int Version = 1;
+    internal const int Version = 2;
 
     internal const string Marker = """
         CREATE TABLE state_schema (
@@ -268,7 +268,7 @@ internal static class StateDatabaseSchema
         FROM routing_lists
         """;
 
-    internal static readonly IReadOnlyDictionary<string, string> Objects = new Dictionary<string, string>
+    internal static readonly IReadOnlyDictionary<string, string> VersionOneObjects = new Dictionary<string, string>
     {
         ["routing_lists_uid"] = "CREATE UNIQUE INDEX routing_lists_uid ON routing_lists (uid)",
         ["routing_lists_catalog"] = "CREATE INDEX routing_lists_catalog ON routing_lists (sort_order, name, id)",
@@ -292,5 +292,12 @@ internal static class StateDatabaseSchema
                 DELETE FROM routing_list_totals WHERE list_id = OLD.id;
             END
             """,
+    };
+
+    internal static readonly IReadOnlyDictionary<string, string> ReadIndexes = new Dictionary<string, string>
+    {
+        ["routing_list_rules_role"] = "CREATE INDEX routing_list_rules_role ON routing_list_rules (list_id, role)",
+        ["configs_catalog"] = "CREATE INDEX configs_catalog ON configs (sort_order, name)",
+        ["subscription_configs_member"] = "CREATE INDEX subscription_configs_member ON subscription_configs (config_name, present DESC)",
     };
 }

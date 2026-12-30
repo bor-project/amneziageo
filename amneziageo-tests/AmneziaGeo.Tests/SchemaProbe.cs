@@ -4,6 +4,15 @@ namespace AmneziaGeo.Tests;
 
 internal static class SchemaProbe
 {
+    private const string RemoveReadIndexes = """
+        DROP INDEX routing_list_rules_role;
+        DROP INDEX configs_catalog;
+        DROP INDEX subscription_configs_member;
+        """;
+
+    internal const string VersionOne = RemoveReadIndexes + " UPDATE state_schema SET version = 1;";
+    internal const string Unmarked = RemoveReadIndexes + " DROP TABLE state_schema;";
+
     internal static void Execute(string path, string sql)
     {
         using var connection = ConnectTo(path, SqliteOpenMode.ReadWriteCreate);

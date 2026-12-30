@@ -231,7 +231,7 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
             command.Transaction = transaction;
             const string select = "SELECT subscription, remark, config_name, present, profile FROM subscription_configs";
             command.CommandText = configName is not null
-                ? select + " WHERE config_name = $config ORDER BY present DESC;"
+                ? select + " WHERE config_name = $config ORDER BY present DESC, rowid;"
                 : subscription is null
                     ? select + " ORDER BY subscription, position, remark;"
                     : select + " WHERE subscription = $name ORDER BY position, remark;";

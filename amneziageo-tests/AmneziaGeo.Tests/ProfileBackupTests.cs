@@ -154,22 +154,26 @@ public sealed class ProfileBackupTests : IDisposable
         AssertClean();
     }
 
-    [Fact]
-    public async Task EarlierSchemaIsUpgradedBeforeReturningTheRestoredProfile()
+    [Theory]
+    [InlineData(SchemaProbe.VersionOne)]
+    [InlineData(SchemaProbe.Unmarked + """
+        ALTER TABLE subscription_configs DROP COLUMN profile;
+        ALTER TABLE subscriptions DROP COLUMN personal_state;
+        ALTER TABLE configs DROP COLUMN sort_order;
+        """)]
+    public async Task EarlierSchemaIsUpgradedBeforeReturningTheRestoredProfile(string layout)
     {
         await PackAsync().ConfigureAwait(false);
         var id = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
-        ChangeArchive("""
-            DROP TABLE state_schema;
-            ALTER TABLE subscription_configs DROP COLUMN profile;
-            ALTER TABLE subscriptions DROP COLUMN personal_state;
-            ALTER TABLE configs DROP COLUMN sort_order;
+        var sql = $"""
+            {layout}
             UPDATE subscriptions SET upload = 113, download = 691 WHERE name = 'source';
             INSERT INTO configs (name, text, created_at, updated_at)
             VALUES ('home', 'profile text', '2026-01-01', '2026-01-01');
             INSERT INTO subscription_configs (subscription, remark, config_name, updated_at)
             VALUES ('source', 'nl', 'home', '2026-01-01');
-            """);
+            """;
+        ChangeArchive(sql);
         var original = await File.ReadAllBytesAsync(_archive, _ct).ConfigureAwait(false);
 
         var restored = await _import.RestoreAsync(_archive, true).ConfigureAwait(false);
@@ -178,7 +182,7 @@ public sealed class ProfileBackupTests : IDisposable
         var file = await File.ReadAllBytesAsync(_archive, _ct).ConfigureAwait(false);
         Assert.Equal(original, file);
         var version = SchemaProbe.Scalar(_database, "SELECT version FROM state_schema WHERE id = 1;");
-        Assert.Equal(1L, version);
+        Assert.Equal(2L, version);
         var after = await XrayOrigin.HwidAsync(_destination, _ct).ConfigureAwait(false);
         Assert.Equal(id, after);
         var entries = await _destination.ListSubscriptionsAsync(_ct).ConfigureAwait(false);
@@ -196,10 +200,13 @@ public sealed class ProfileBackupTests : IDisposable
 
     [Theory]
     [InlineData("PRAGMA user_version = 2;")]
-    [InlineData("UPDATE state_schema SET version = 2;")]
-    [InlineData("ALTER TABLE configs DROP COLUMN sort_order;")]
-    [InlineData("DROP TABLE state_schema; DROP TABLE configs;")]
-    [InlineData("DROP TABLE state_schema; CREATE TABLE unrelated(id INTEGER PRIMARY KEY);")]
+    [InlineData("UPDATE state_schema SET version = 3;")]
+    [InlineData("UPDATE state_schema SET version = 1;")]
+    [InlineData("DROP INDEX routing_list_rules_role;")]
+    [InlineData("DROP INDEX subscription_configs_member; CREATE INDEX subscription_configs_member ON subscription_configs (config_name, present);")]
+    [InlineData("DROP INDEX configs_catalog; ALTER TABLE configs DROP COLUMN sort_order;")]
+    [InlineData(SchemaProbe.Unmarked + " DROP TABLE configs;")]
+    [InlineData(SchemaProbe.Unmarked + " CREATE TABLE unrelated(id INTEGER PRIMARY KEY);")]
     [InlineData("PRAGMA foreign_keys = OFF; INSERT INTO routing_settings(list_id, updated_at) VALUES (19, '2026-01-01');")]
     public async Task IncompatibleDatabaseNeverReplacesTheLiveProfile(string sql)
     {

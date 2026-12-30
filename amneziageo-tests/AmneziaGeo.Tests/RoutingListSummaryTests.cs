@@ -80,8 +80,8 @@ public sealed class RoutingListSummaryTests : IDisposable
         using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync().ConfigureAwait(false);
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            DROP TABLE state_schema;
+        command.CommandText = $"""
+            {SchemaProbe.Unmarked}
             DROP TRIGGER routing_list_totals_insert;
             DROP TRIGGER routing_list_totals_delete;
             DROP TRIGGER routing_list_totals_update;
@@ -164,7 +164,7 @@ public sealed class RoutingListSummaryTests : IDisposable
         const string oldRoutes = """["192.0.2.1/32"]""";
         const string oldDomains = """[{"Kind":2,"Value":"legacy.example"}]""";
         var old = $"""
-            DROP TABLE state_schema;
+            {SchemaProbe.Unmarked}
             DROP TRIGGER routing_list_totals_update;
             UPDATE routing_lists SET exclude_routes_json = '{oldRoutes}', exclude_domains_json = '{oldDomains}';
             INSERT INTO routing_list_rules (list_id, kind, value, role, position, updated_at)

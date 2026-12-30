@@ -106,6 +106,7 @@ public sealed partial class SqliteStateStore
     {
         Unmarked,
         PreviousTotals,
+        VersionOne,
         Current,
     }
 
@@ -136,28 +137,45 @@ public sealed partial class SqliteStateStore
             throw new InvalidDataException("Invalid state database marker.");
         }
 
-        command.CommandText = "SELECT version FROM state_schema WHERE id = 1;";
-        if (command.ExecuteScalar() is not long version || version != StateDatabaseSchema.Version)
+        command.CommandText = "SELECT version FROM state_schema WHERE id = 1 AND NOT EXISTS (SELECT 1 FROM state_schema WHERE id <> 1);";
+        if (command.ExecuteScalar() is not long version || version is not (1 or StateDatabaseSchema.Version))
         {
             throw new InvalidDataException("Unsupported state database version.");
         }
 
         var tables = StateDatabaseSchema.Tables;
-        var indexes = StateDatabaseSchema.Objects;
-        if (objects.Count != tables.Count + indexes.Count + 1 || !ContainsDefinitions(objects, tables))
+        var baseline = StateDatabaseSchema.VersionOneObjects;
+        var indexes = StateDatabaseSchema.ReadIndexes;
+        var expected = tables.Count + baseline.Count + 1;
+        if (version == StateDatabaseSchema.Version)
+        {
+            expected += indexes.Count;
+        }
+
+        if (objects.Count != expected || !ContainsDefinitions(objects, tables))
         {
             throw new InvalidDataException("Incomplete or unknown state database schema.");
         }
 
-        if (ContainsDefinitions(objects, indexes))
+        if (version == StateDatabaseSchema.Version)
         {
-            return SchemaState.Current;
+            if (ContainsDefinitions(objects, baseline) && ContainsDefinitions(objects, indexes))
+            {
+                return SchemaState.Current;
+            }
         }
-
-        var previous = LegacyRoutingTotals.BeforeExclusions(indexes);
-        if (ContainsDefinitions(objects, previous))
+        else
         {
-            return SchemaState.PreviousTotals;
+            if (ContainsDefinitions(objects, baseline))
+            {
+                return SchemaState.VersionOne;
+            }
+
+            var previous = LegacyRoutingTotals.BeforeExclusions(baseline);
+            if (ContainsDefinitions(objects, previous))
+            {
+                return SchemaState.PreviousTotals;
+            }
         }
 
         throw new InvalidDataException("Unknown state database index or trigger.");
@@ -230,22 +248,70 @@ public sealed partial class SqliteStateStore
             return;
         }
 
-        if (state == SchemaState.PreviousTotals)
+        if (state == SchemaState.Unmarked)
         {
-            var insert = StateDatabaseSchema.Objects["routing_list_totals_insert"];
-            var update = StateDatabaseSchema.Objects["routing_list_totals_update"];
-            command.CommandText = $"""
-                DROP TRIGGER routing_list_totals_insert;
-                DROP TRIGGER routing_list_totals_update;
-                {insert};
-                {update};
-                {StateDatabaseSchema.Totals};
-                """;
-            command.ExecuteNonQuery();
-            CommitSchema(command, transaction, ct);
-            return;
+            await CreateBaselineAsync(command, objects, path, ipv6Mode, restoring, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            if (!restoring)
+            {
+                var snapshot = StateSnapshot.Save(path, ".pre-state-v2.bak", ct);
+                await ValidateBackupAsync(snapshot, ct).ConfigureAwait(false);
+            }
+
+            if (state == SchemaState.PreviousTotals)
+            {
+                UpgradeTotals(command);
+            }
         }
 
+        foreach (var sql in StateDatabaseSchema.ReadIndexes.Values)
+        {
+            ct.ThrowIfCancellationRequested();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+
+        command.CommandText = "PRAGMA foreign_key_check;";
+        if (command.ExecuteScalar() is not null)
+        {
+            throw new InvalidDataException("Invalid state database references.");
+        }
+
+        command.CommandText = state == SchemaState.Unmarked
+            ? $"""
+                {StateDatabaseSchema.Marker};
+                INSERT INTO state_schema (id, version) VALUES (1, {StateDatabaseSchema.Version});
+                PRAGMA user_version = 1;
+                """
+            : $"UPDATE state_schema SET version = {StateDatabaseSchema.Version} WHERE id = 1;";
+        command.ExecuteNonQuery();
+        CommitSchema(command, transaction, ct);
+    }
+
+    private static void UpgradeTotals(SqliteCommand command)
+    {
+        var insert = StateDatabaseSchema.VersionOneObjects["routing_list_totals_insert"];
+        var update = StateDatabaseSchema.VersionOneObjects["routing_list_totals_update"];
+        command.CommandText = $"""
+            DROP TRIGGER routing_list_totals_insert;
+            DROP TRIGGER routing_list_totals_update;
+            {insert};
+            {update};
+            {StateDatabaseSchema.Totals};
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private static async Task CreateBaselineAsync(
+        SqliteCommand command,
+        IReadOnlyDictionary<string, string> objects,
+        string path,
+        Ipv6Mode? ipv6Mode,
+        bool restoring,
+        CancellationToken ct)
+    {
         command.CommandText = "PRAGMA user_version;";
         var format = command.ExecuteScalar();
         if (objects.Count == 0 && format is 0L && !restoring)
@@ -281,7 +347,7 @@ public sealed partial class SqliteStateStore
             throw new InvalidDataException("Unrecognized state database.");
         }
 
-        foreach (var sql in StateDatabaseSchema.Objects.Values)
+        foreach (var sql in StateDatabaseSchema.VersionOneObjects.Values)
         {
             command.CommandText = sql;
             command.ExecuteNonQuery();
@@ -298,19 +364,6 @@ public sealed partial class SqliteStateStore
         command.Parameters.AddWithValue("$now", timestamp);
         command.ExecuteNonQuery();
         command.Parameters.Clear();
-        command.CommandText = "PRAGMA foreign_key_check;";
-        if (command.ExecuteScalar() is not null)
-        {
-            throw new InvalidDataException("Invalid state database references.");
-        }
-
-        command.CommandText = $"""
-            {StateDatabaseSchema.Marker};
-            INSERT INTO state_schema (id, version) VALUES (1, {StateDatabaseSchema.Version});
-            PRAGMA user_version = 1;
-            """;
-        command.ExecuteNonQuery();
-        CommitSchema(command, transaction, ct);
     }
 
     private static void CommitSchema(

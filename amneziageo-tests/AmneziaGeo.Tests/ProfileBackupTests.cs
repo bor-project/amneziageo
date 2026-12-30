@@ -156,6 +156,8 @@ public sealed class ProfileBackupTests : IDisposable
 
     [Theory]
     [InlineData(SchemaProbe.VersionOne)]
+    [InlineData(SchemaProbe.LegacyPort)]
+    [InlineData(SchemaProbe.LegacyTransport)]
     [InlineData(SchemaProbe.Unmarked + """
         ALTER TABLE subscription_configs DROP COLUMN profile;
         ALTER TABLE subscriptions DROP COLUMN personal_state;
@@ -168,6 +170,7 @@ public sealed class ProfileBackupTests : IDisposable
         var sql = $"""
             {layout}
             UPDATE subscriptions SET upload = 113, download = 691 WHERE name = 'source';
+            INSERT INTO config_transport (name, services_port, updated_at) VALUES ('home', 9443, '2026-01-01');
             INSERT INTO configs (name, text, created_at, updated_at)
             VALUES ('home', 'profile text', '2026-01-01', '2026-01-01');
             INSERT INTO subscription_configs (subscription, remark, config_name, updated_at)
@@ -195,6 +198,9 @@ public sealed class ProfileBackupTests : IDisposable
         Assert.Equal("home", member.ConfigName);
         var text = await _destination.GetConfigTextAsync(member.ConfigName, _ct).ConfigureAwait(false);
         Assert.Equal("profile text", text);
+        var transport = await _destination.GetConfigTransportAsync("home", _ct).ConfigureAwait(false);
+        Assert.NotNull(transport);
+        Assert.Equal(9443, transport.ServicesPort);
         AssertClean();
     }
 
@@ -206,6 +212,8 @@ public sealed class ProfileBackupTests : IDisposable
     [InlineData("DROP INDEX subscription_configs_member; CREATE INDEX subscription_configs_member ON subscription_configs (config_name, present);")]
     [InlineData("DROP INDEX configs_catalog; ALTER TABLE configs DROP COLUMN sort_order;")]
     [InlineData(SchemaProbe.Unmarked + " DROP TABLE configs;")]
+    [InlineData(SchemaProbe.UnknownTransport)]
+    [InlineData(SchemaProbe.Unmarked + " ALTER TABLE config_transport ADD COLUMN api_port TEXT;")]
     [InlineData(SchemaProbe.Unmarked + " CREATE TABLE unrelated(id INTEGER PRIMARY KEY);")]
     [InlineData("PRAGMA foreign_keys = OFF; INSERT INTO routing_settings(list_id, updated_at) VALUES (19, '2026-01-01');")]
     public async Task IncompatibleDatabaseNeverReplacesTheLiveProfile(string sql)

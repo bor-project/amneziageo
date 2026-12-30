@@ -219,6 +219,19 @@ internal static class LegacyStateMigration
         }
         else if (table == "config_transport")
         {
+            if (source.ContainsKey("api_port"))
+            {
+                command.CommandText = """
+                    SELECT 1 FROM pragma_table_info('previous_state_table')
+                    WHERE name = 'api_port' AND upper(type) = 'INTEGER'
+                        AND "notnull" = 1 AND dflt_value = '0' AND pk = 0;
+                    """;
+                if (command.ExecuteScalar() is not null)
+                {
+                    source.Remove("api_port");
+                }
+            }
+
             source.Remove("leak_guard");
         }
 

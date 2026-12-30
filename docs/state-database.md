@@ -14,6 +14,8 @@ The client owns one SQLite schema across platforms. On Windows the service opens
 
 Existing clients can erase their tables when the SQLite header version changes. Keep `user_version` at 1. The application version and the integer revision in `state_schema` advance independently. A compatible header alone cannot guarantee that an older binary understands newer data.
 
+The unmarked transport table may still contain the retired `api_port` and `leak_guard` columns. The upgrade keeps them in the original snapshot only. It preserves the current `services_port` and `hold_traffic` settings or uses their defaults if absent. An unexpected column still stops the upgrade.
+
 Plan to ship the compatibility library with the 2.3 and 2.4 client series. Review retirement no earlier than 2.5. Removal needs separate owner approval, passing upgrade and recovery tests, and published instructions for users who skipped both series. There is no automatic cutoff. While the library ships, those users can upgrade a recognized old database directly. If a later client rejects an archive, first upgrade a copy with a documented compatible release, verify it, and export a new backup before continuing.
 
 ## Revision 2
@@ -37,7 +39,7 @@ The 2.3.1.6 development check upgraded synthetic `machine.db` and `state.db` fil
 On normal startup, SQLite corruption and invalid database file errors can trigger quarantine. Keep any files with a `.corrupt-` suffix for diagnosis. An unsupported schema or a failed migration does not trigger this recovery path.
 
 1. Stop all writers before copying files. Preserve the database, its matching `.secrets` file if present, any WAL sidecars and the profile's configuration files. Keep each Windows user's files separate from the machine database.
-2. Keep the original and the pre-upgrade snapshot. A snapshot ends in `.pre-state-v2.bak`, `.pre-state-schema.bak`, `.pre-profiles.bak` or `.pre-list-ids.bak`. A unique identifier precedes the suffix if an earlier snapshot already exists. Its key has the snapshot name plus `.secrets`. Older named profiles carry the selected or most recent pairing into the client. The snapshot retains all original pairings.
+2. Keep the original and the pre-upgrade snapshot. A snapshot ends in `.pre-state-v2.bak`, `.pre-state-schema.bak`, `.pre-profiles.bak` or `.pre-list-ids.bak`. The key has the snapshot name plus `.secrets`. A retry compares a fresh SQLite snapshot, including committed WAL changes, with existing snapshots for that database and upgrade step. It reuses an identical snapshot only if the keys also match or both are absent. A different database or key gets a separate snapshot with a unique identifier before the suffix. A snapshot with journal files is never reused. Missing or incorrect keys still block access to protected data. Older named profiles carry the selected or most recent pairing into the client. The snapshot retains all original pairings.
 3. For a Windows profile archive, use the normal restore operation. It checks and upgrades a temporary copy before replacement. For a failed live upgrade, fix the reported cause and restart with the original files. If recovery from a snapshot is necessary, work on a copy, restore its corresponding key under the database name plus `.secrets`, and keep unrelated WAL files away.
 4. Verify the configuration names, subscription associations, counters, routing choices and access to protected values. If the matching key is missing, recover it from the same backup before retrying.
 

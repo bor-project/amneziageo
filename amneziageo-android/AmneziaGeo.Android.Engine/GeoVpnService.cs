@@ -1136,6 +1136,11 @@ public sealed partial class GeoVpnService : VpnService
         if (nodes.Length < 2 && selection is null)
         {
             _activeVpnId = null;
+            if (direct && nodes is [{ Original: true } source])
+            {
+                _dialNode = new VpnPriorityEntry(source.Id, source.Host, source.Port);
+            }
+
             return await OriginalAsync(ct).ConfigureAwait(false);
         }
 

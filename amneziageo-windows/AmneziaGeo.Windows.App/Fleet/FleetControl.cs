@@ -274,11 +274,19 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     /// <summary>
     /// Drops a tunnel from the set and from the set it comes back on; answers whether it was in either.
     /// </summary>
-    public bool Remove(string name)
+    public bool Remove(string name) => Remove(name, transfer: false);
+
+    internal bool Disconnect(string name) => Remove(name, transfer: true);
+
+    private bool Remove(
+        string name,
+        bool transfer)
     {
         lock (_gate)
         {
-            var withdrawing = _holdingWithdrawal && CarrierLocked() == name;
+            var current = CarrierLocked();
+            var withdrawing = _holdingWithdrawal && current == name;
+            var handover = transfer && !_holdingWithdrawal && current == name;
             _unavailableCarriers.Remove(name);
             var dropped = _wanted.Remove(name);
             if (_awaitingProfiles.Remove(name))
@@ -287,6 +295,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
                 dropped = true;
             }
             dropped |= _resume.Remove(name);
+            dropped |= live.CancelDeparture(name);
             if (!dropped)
             {
                 return false;
@@ -303,6 +312,10 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             }
 
             TouchLocked();
+            if (handover)
+            {
+                BeginDepartureLocked(name);
+            }
         }
 
         Signal();
@@ -385,6 +398,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
 
             // The rules ride the same tunnel as before, so nobody takes their share again; a tunnel that is up
             // follows the name instead of being dialled again.
+            live.CancelDeparture();
             _renamed.Add((oldName, newName));
             _moved = true;
             _revision++;
@@ -485,6 +499,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     {
         lock (_gate)
         {
+            live.CancelDeparture();
             _order.Clear();
             Fill(_order, state.Order);
             _roles.Clear();
@@ -794,7 +809,20 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     {
         lock (_gate)
         {
-            return _wanted.Contains(name) ? _wanted.ToArray() : [.. _wanted, name];
+            var next = CarrierLocked();
+            var departing = live.Departing(next);
+            var standing = new List<string>(_wanted);
+            if (departing is not null && departing != name && !standing.Contains(departing))
+            {
+                standing.Add(departing);
+            }
+
+            if (!standing.Contains(name))
+            {
+                standing.Add(name);
+            }
+
+            return standing;
         }
     }
 
@@ -1065,17 +1093,40 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         }
     }
 
-    private string? CarrierLocked()
+    private IEnumerable<string> CarrierCandidatesLocked()
     {
-        var first = default(string);
         foreach (var name in PriorityLocked())
         {
             var role = RoleLocked(name);
-            if (!TunnelRoles.Balanced(role))
+            if (TunnelRoles.Balanced(role))
             {
+                yield return name;
+            }
+        }
+    }
+
+    private void BeginDepartureLocked(string outgoing)
+    {
+        foreach (var name in CarrierCandidatesLocked())
+        {
+            if (live.Of(name) is not { CanCarry: true })
+            {
+                _unavailableCarriers.Add(name);
                 continue;
             }
 
+            _unavailableCarriers.Remove(name);
+            var now = Environment.TickCount64;
+            live.BeginDeparture(outgoing, name, now);
+            return;
+        }
+    }
+
+    private string? CarrierLocked()
+    {
+        var first = default(string);
+        foreach (var name in CarrierCandidatesLocked())
+        {
             first ??= name;
             if (!_unavailableCarriers.Contains(name))
             {
@@ -1111,6 +1162,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     // their share again. A set nobody addressed a rule in reads the same after the move as before it.
     private void TouchLocked()
     {
+        live.CancelDeparture();
         _revision++;
         _moved = true;
         if (_targets.Count > 0)

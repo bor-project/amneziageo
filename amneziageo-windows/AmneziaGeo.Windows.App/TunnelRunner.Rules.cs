@@ -112,25 +112,47 @@ internal sealed partial class TunnelRunner
     internal static async Task DrainAsync(
         HashSet<IPAddress> hosts,
         Func<TcpConnectionInformation[]> connections,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool local = false)
     {
         var until = Environment.TickCount64 + 2000;
+        var pending = default(HashSet<(IPEndPoint Local, IPEndPoint Remote)>);
         while (Environment.TickCount64 < until)
         {
             ct.ThrowIfCancellationRequested();
             var active = connections();
+            if (local && pending is null)
+            {
+                pending = active.Where(IsBusy).Select(row => (row.LocalEndPoint, row.RemoteEndPoint)).ToHashSet();
+            }
+
             if (!active.Any(IsBusy))
             {
                 return;
             }
 
-            await Task.Delay(50, ct).ConfigureAwait(false);
+            var remaining = until - Environment.TickCount64;
+            if (remaining > 0)
+            {
+                var delay = (int)Math.Min(remaining, 50);
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
         }
 
         bool IsBusy(TcpConnectionInformation connection)
         {
-            return connection.State is TcpState.SynSent or TcpState.SynReceived or TcpState.Established
-                && hosts.Contains(connection.RemoteEndPoint.Address);
+            if (connection.State is not (TcpState.SynSent or TcpState.SynReceived or TcpState.Established))
+            {
+                return false;
+            }
+
+            if (!local)
+            {
+                return hosts.Contains(connection.RemoteEndPoint.Address);
+            }
+
+            var key = (connection.LocalEndPoint, connection.RemoteEndPoint);
+            return pending?.Contains(key) ?? RouteManager.Own(connection.LocalEndPoint.Address, hosts);
         }
     }
 

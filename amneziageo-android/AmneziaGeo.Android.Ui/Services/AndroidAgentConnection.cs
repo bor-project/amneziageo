@@ -4365,7 +4365,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         }
     }
 
-    private async Task RefreshRunningTransportAsync()
+    private async Task RefreshRunningTransportAsync(bool linkedOnly = false)
     {
         await _transportRefreshGate.WaitAsync().ConfigureAwait(false);
         try
@@ -4378,10 +4378,23 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
 
             if (_configs.GetValueOrDefault(request.Name) == request.Config)
             {
+                var version = Volatile.Read(ref _connectionVersion);
                 var linked = await LinkedVpn.ExportAsync(_store, request.Name, request.Config, CancellationToken.None).ConfigureAwait(false);
-                VpnBridge.UpdateRequest(current => current.SessionId == request.SessionId && current.Config == request.Config
-                    ? current with { Linked = linked }
-                    : current);
+                if (linkedOnly && linked is null)
+                {
+                    return;
+                }
+
+                var updated = VpnBridge.UpdateLinkedPlan(request, linked);
+                if (updated?.Linked is not null)
+                {
+                    PublishConfirmedNode(updated, version);
+                }
+            }
+
+            if (linkedOnly)
+            {
+                return;
             }
 
             if (request.ProxyCandidates is not null)
@@ -4420,11 +4433,11 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         }
     }
 
-    private async Task RefreshRunningTransportLaterAsync()
+    private async Task RefreshRunningTransportLaterAsync(bool linkedOnly = false)
     {
         try
         {
-            await RefreshRunningTransportAsync().ConfigureAwait(false);
+            await RefreshRunningTransportAsync(linkedOnly).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

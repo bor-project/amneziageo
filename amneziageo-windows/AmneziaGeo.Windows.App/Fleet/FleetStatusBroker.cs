@@ -187,8 +187,8 @@ internal sealed partial class FleetStatusBroker(
             Carrier = active,
             Servers = [.. snapshot.Servers.Select(entry => entry with
             {
-                CarriesDefault = entry.Wanted && entry.Name == active,
-                HoldsResolver = entry.Wanted && entry.Name == active,
+                CarriesDefault = entry.Name == active,
+                HoldsResolver = entry.Name == active,
             })],
         };
     }
@@ -690,7 +690,7 @@ internal sealed partial class FleetStatusBroker(
             return new IpcAck(false, "a server has to be named");
         }
 
-        if (!fleet.Remove(name))
+        if (!fleet.Disconnect(name))
         {
             return new IpcAck(true, $"not asked for: {name}");
         }

@@ -384,6 +384,173 @@ public sealed class FleetHandoffTests
         }
     }
 
+    [Theory]
+    [InlineData("xray", "awg")]
+    [InlineData("awg", "xray")]
+    public void ManualStopKeepsTheServingTunnelWhileTheBackupAcquiresItsDuties(
+        string primary,
+        string backup)
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { primary, backup, "third" };
+        fleet.SetOrder(order);
+        foreach (var name in order)
+        {
+            fleet.Add(name);
+        }
+
+        var original = Publish(live, primary, TunnelDuties.Sole);
+        Publish(live, backup, TunnelDuties.None);
+        var third = Publish(live, "third", TunnelDuties.None);
+        var removed = fleet.Disconnect(primary);
+        Assert.True(removed);
+        Assert.Equal(backup, fleet.Carrier);
+        var saved = fleet.Snapshot();
+        Assert.DoesNotContain(primary, saved.Desired);
+        var standing = fleet.Standing(backup);
+        Assert.Contains(primary, standing);
+        Assert.Contains("third", standing);
+        var staging = fleet.Staging(backup);
+        Assert.True(staging);
+        CheckOwner(primary);
+
+        live.Drop(backup);
+        CheckOwner(primary);
+        var promoted = new AgentControl();
+        promoted.SetTarget(backup);
+        promoted.SetRunning(true);
+        live.Publish(backup, promoted, TunnelDuties.Sole, staging: true);
+        var beforeConnection = FleetHostedService.CanTransfer(fleet, live, backup, true);
+        Assert.False(beforeConnection);
+        CheckOwner(primary);
+
+        promoted.SetConnected(true);
+        var beforeResolver = FleetHostedService.CanTransfer(fleet, live, backup, false);
+        Assert.False(beforeResolver);
+        CheckOwner(primary);
+        var before = live.Carrier(primary);
+        Assert.Same(original, before);
+        var ready = FleetHostedService.CanTransfer(fleet, live, backup, true);
+        Assert.True(ready);
+        live.ReleaseCarrier();
+        CheckOwner(backup);
+        live.Drop(primary);
+        var after = fleet.Standing(backup);
+        Assert.DoesNotContain(primary, after);
+        var independent = live.Of("third");
+        Assert.Same(third, independent);
+
+        void CheckOwner(string expected)
+        {
+            var requested = fleet.Describe(order);
+            var view = FleetStatusBroker.DescribeCarrier(requested, live);
+            var route = Assert.Single(view.Servers, member => member.CarriesDefault);
+            var resolver = Assert.Single(view.Servers, member => member.HoldsResolver);
+            Assert.Equal(expected, view.Carrier);
+            Assert.Equal(expected, route.Name);
+            Assert.Equal(expected, resolver.Name);
+        }
+    }
+
+    [Fact]
+    public void ManualStopChoosesTheFirstAvailableReserve()
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var names = new[] { "main", "held", "ready", "neutral" };
+        fleet.SetOrder(names);
+        fleet.Place("neutral", TunnelRoles.Aside);
+        foreach (var name in names)
+        {
+            fleet.Add(name);
+        }
+
+        Publish(live, "main", TunnelDuties.Sole);
+        var held = Publish(live, "held", TunnelDuties.None);
+        held.HoldTraffic();
+        Publish(live, "ready", TunnelDuties.None);
+        Publish(live, "neutral", TunnelDuties.None);
+        fleet.Disconnect("main");
+        Assert.Equal("ready", fleet.Carrier);
+        var outgoing = live.Departing("ready");
+        Assert.Equal("main", outgoing);
+        var stale = live.Departing("held");
+        Assert.Null(stale);
+    }
+
+    [Theory]
+    [InlineData("server")]
+    [InlineData("forget")]
+    [InlineData("withdraw")]
+    [InlineData("all")]
+    [InlineData("repeat")]
+    [InlineData("reconnect")]
+    [InlineData("lost")]
+    [InlineData("replaced")]
+    public void DepartingTunnelCannotOutliveTheManualRequestOrItsConnection(string cause)
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        fleet.SetOrder(["main", "backup"]);
+        fleet.Add("main");
+        fleet.Add("backup");
+        var owner = Publish(live, "main", TunnelDuties.Sole);
+        Publish(live, "backup", TunnelDuties.None);
+        fleet.Disconnect("main");
+        var started = live.Departing("backup");
+        Assert.Equal("main", started);
+
+        switch (cause)
+        {
+            case "server":
+                fleet.ServerAskedDown("main");
+                break;
+            case "forget":
+                fleet.Forget("main");
+                break;
+            case "withdraw":
+                var guarded = new HashSet<string> { "main" };
+                var remaining = new PersonalSlot("backup", 1, null);
+                fleet.Withdraw(["main"], [remaining], guarded);
+                break;
+            case "all":
+                fleet.TakeAllDown();
+                break;
+            case "repeat":
+                fleet.Disconnect("main");
+                break;
+            case "reconnect":
+                fleet.Add("main");
+                break;
+            case "lost":
+                owner.HoldTraffic();
+                break;
+            case "replaced":
+                Publish(live, "main", TunnelDuties.Sole);
+                break;
+        }
+
+        var stale = live.Departing("backup");
+        Assert.Null(stale);
+    }
+
+    [Fact]
+    public void AStalledBackupCannotDelayManualStopIndefinitely()
+    {
+        var live = new FleetLive();
+        var limit = TimeSpan.FromSeconds(30);
+        Publish(live, "main", TunnelDuties.Sole);
+        Publish(live, "backup", TunnelDuties.None);
+        live.BeginDeparture("main", "backup", 100);
+        live.ExpireDeparture(30099, limit);
+        var active = live.Departing("backup");
+        Assert.Equal("main", active);
+        live.ExpireDeparture(30100, limit);
+        var expired = live.Departing("backup");
+        Assert.Null(expired);
+    }
+
     private static AgentControl Publish(
         FleetLive live,
         string name,

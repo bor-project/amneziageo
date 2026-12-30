@@ -467,33 +467,42 @@ internal sealed class FleetHostedService(
         {
             await Task.WhenAll(leaving.Select(StopAsync).ToArray());
         }
-        else
+        else if (leaving.Count > 0)
         {
-            if (leaving.Count > 0)
+            var incoming = fleet.Carrier;
+            var now = Environment.TickCount64;
+            live.ExpireDeparture(now, PromotionLimit);
+            var departing = live.Departing(incoming);
+            var replacement = departing is not null && leaving.Contains(departing) ? incoming : null;
+            if (replacement is not null)
             {
-                var ready = await ProtectHandoffAsync(leaving, ct).ConfigureAwait(false);
-                if (!ready)
-                {
-                    _retryRules = true;
-                    return;
-                }
-
-                var remaining = Receivers(wanted);
-                if (remaining.Length > 0 && !await ReaddressAsync(remaining, ct, change).ConfigureAwait(false))
+                selected.SignalStatus();
+                var prepared = await PrepareCarrierAsync(replacement, ct, change).ConfigureAwait(false);
+                if (!prepared || change.IsCancellationRequested || live.Departing(replacement) != departing)
                 {
                     _retryRules = true;
                     return;
                 }
             }
 
-            foreach (var name in leaving)
+            var ready = await ProtectHandoffAsync(leaving, ct, replacement).ConfigureAwait(false);
+            if (!ready || change.IsCancellationRequested)
             {
-                if (change.IsCancellationRequested)
-                {
-                    return;
-                }
+                _retryRules = true;
+                return;
+            }
 
-                await StopAsync(name).ConfigureAwait(false);
+            var remaining = Receivers(wanted);
+            if (remaining.Length > 0 && !await ReaddressAsync(remaining, ct, change).ConfigureAwait(false))
+            {
+                _retryRules = true;
+                return;
+            }
+
+            if (!await StopMembersAsync(leaving, departing, replacement, change).ConfigureAwait(false))
+            {
+                _retryRules = true;
+                return;
             }
         }
 
@@ -534,21 +543,10 @@ internal sealed class FleetHostedService(
                 return;
             }
 
-            if (retained is not null)
+            if (!await StopMembersAsync(stopping, retained, replacement, change).ConfigureAwait(false))
             {
-                live.ReleaseCarrier();
-                selected.SignalStatus();
-            }
-
-            foreach (var name in stopping)
-            {
-                if (change.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                logger.LogInformation("{Name}: reconnecting to change route and DNS duties", name);
-                await StopAsync(name).ConfigureAwait(false);
+                _retryRules = true;
+                return;
             }
 
             moved = true;
@@ -678,6 +676,69 @@ internal sealed class FleetHostedService(
         }
 
         return guarded && live.ConnectedCarrier(carrier) is not null;
+    }
+
+    private async Task<bool> StopMembersAsync(
+        IReadOnlyList<string> names,
+        string? outgoing,
+        string? incoming,
+        CancellationToken change)
+    {
+        foreach (var name in names)
+        {
+            if (change.IsCancellationRequested)
+            {
+                return false;
+            }
+
+            if (name == outgoing && incoming is not null)
+            {
+                var transferred = await FinishTransferAsync(name, incoming, change).ConfigureAwait(false);
+                if (!transferred)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                await StopAsync(name).ConfigureAwait(false);
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<bool> FinishTransferAsync(
+        string outgoing,
+        string incoming,
+        CancellationToken change)
+    {
+        var candidate = live.ConnectedCarrier(incoming);
+        if (candidate is null || fleet.Carrier != incoming || fleet.HoldingWithdrawal || live.Handoff)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var lease = await RouteManager.DrainCarrierAsync(outgoing, incoming, logger, change).ConfigureAwait(false);
+            var ready = await GuardedAsync(incoming, change, requireResolver: true).ConfigureAwait(false);
+            if (change.IsCancellationRequested || candidate != live.ConnectedCarrier(incoming)
+                || !CanTransfer(fleet, live, incoming, ready))
+            {
+                return false;
+            }
+
+            live.ReleaseCarrier();
+            selected.SignalStatus();
+            await StopAsync(outgoing).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException ex) when (change.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "Cancelled carrier transfer from {Outgoing} to {Incoming}", outgoing, incoming);
+            return false;
+        }
     }
 
     private async Task<bool> PrepareCarrierAsync(

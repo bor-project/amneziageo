@@ -22,6 +22,7 @@ internal sealed class FleetLive
     private bool _handoff;
     private AgentControl? _retained;
     private AgentControl? _pending;
+    private (string Name, string Replacement, AgentControl Owner, long Started)? _departure;
     private long? _preparingSince;
     private TaskCompletionSource _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -161,6 +162,11 @@ internal sealed class FleetLive
         {
             if (_up.Remove(name, out var member))
             {
+                if (member.Control == _departure?.Owner)
+                {
+                    _departure = null;
+                }
+
                 if (member.Control == _retained)
                 {
                     _retained = null;
@@ -210,6 +216,7 @@ internal sealed class FleetLive
         lock (_gate)
         {
             _up.Clear();
+            _departure = null;
             _retained = null;
             _pending = null;
             _preparingSince = null;
@@ -350,6 +357,7 @@ internal sealed class FleetLive
             _handoff = active;
             if (active)
             {
+                _departure = null;
                 _retained = null;
             }
         }
@@ -380,12 +388,71 @@ internal sealed class FleetLive
         }
     }
 
+    internal void BeginDeparture(
+        string outgoing,
+        string incoming,
+        long now)
+    {
+        lock (_gate)
+        {
+            if (_handoff || _pending is not null || outgoing == incoming
+                || Carrier(outgoing) is not { } owner || Of(incoming) is not { CanCarry: true })
+            {
+                return;
+            }
+
+            _departure = (outgoing, incoming, owner, now);
+        }
+    }
+
+    internal bool CancelDeparture(string? name = null)
+    {
+        lock (_gate)
+        {
+            if (_departure is not { } stop || name is not null && stop.Name != name)
+            {
+                return false;
+            }
+
+            _departure = null;
+            return true;
+        }
+    }
+
+    internal string? Departing(string? next)
+    {
+        lock (_gate)
+        {
+            return _departure is { } stop && stop.Replacement == next && stop.Owner == Carrier(stop.Name)
+                ? stop.Name
+                : null;
+        }
+    }
+
+    internal void ExpireDeparture(
+        long now,
+        TimeSpan limit)
+    {
+        lock (_gate)
+        {
+            if (_departure is { } stop && now - stop.Started >= limit.TotalMilliseconds)
+            {
+                _departure = null;
+            }
+        }
+    }
+
     internal string? Serving(
         string? next,
         IEnumerable<string> wanted)
     {
         lock (_gate)
         {
+            if (Departing(next) is { } outgoing)
+            {
+                return outgoing;
+            }
+
             if (next is not null && _retained is not null && !_handoff)
             {
                 foreach (var name in wanted)
@@ -430,6 +497,7 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
+            _departure = null;
             _retained = null;
             _pending = null;
             _preparingSince = null;

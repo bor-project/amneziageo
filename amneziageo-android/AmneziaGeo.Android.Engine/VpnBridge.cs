@@ -1073,10 +1073,35 @@ public static class VpnBridge
         return true;
     }, false, "publishing the active VPN node");
 
-    public static VpnPriorityEntry? ReadRunningVpnNode(string name)
+    public static VpnRequest? UpdateLinkedPlan(VpnRequest request, LinkedVpnPlan? plan) => WithRequest(() =>
+    {
+        var current = ReadRequestLocked();
+        if (current is null || current.SessionId != request.SessionId
+            || current.Name != request.Name || current.Config != request.Config)
+        {
+            return null;
+        }
+
+        if (current.Linked is null && plan is null)
+        {
+            return current;
+        }
+
+        var updated = current with { Linked = plan };
+        WriteValidatedRequestLocked(updated);
+        return updated;
+    }, default(VpnRequest), "updating the linked VPN catalog");
+
+    public static VpnPriorityEntry? ReadRunningVpnNode(VpnRequest request)
     {
         var running = ReadRunningTransportState();
-        return running?.Name == name ? running.ActiveNode : null;
+        if (running?.Transport is null || running.Name != request.Name || string.IsNullOrEmpty(running.SessionId)
+            || running.SessionId != request.SessionId)
+        {
+            return null;
+        }
+
+        return LinkedVpn.ConfirmedNode(request.Linked, request.Config, running.Transport, running.ActiveNode);
     }
 
     /// <summary>

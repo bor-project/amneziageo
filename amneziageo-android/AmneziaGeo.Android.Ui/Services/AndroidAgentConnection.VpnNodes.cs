@@ -19,7 +19,11 @@ internal sealed partial class AndroidAgentConnection
             return;
         }
 
-        _activeVpnNode = _boundStatus == ConnectionStatus.Connected ? VpnBridge.ReadRunningVpnNode(config) : null;
+        var request = VpnBridge.ReadRequest();
+        _activeVpnNode = _boundStatus == ConnectionStatus.Connected && request?.Name == config
+            && request.Config == _configs.GetValueOrDefault(config)
+            ? VpnBridge.ReadRunningVpnNode(request)
+            : null;
         if (_vpnNodeGate.CurrentCount == 0)
         {
             Interlocked.Exchange(ref _restorePending, config);
@@ -29,7 +33,6 @@ internal sealed partial class AndroidAgentConnection
             }
         }
 
-        var request = VpnBridge.ReadRequest();
         if (request?.Name != config)
         {
             return;
@@ -47,11 +50,37 @@ internal sealed partial class AndroidAgentConnection
 
     private void OnVpnOfferReceived(string config)
     {
-        if (!_disposed && _active && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
-            && _activeVpnNode is { Id: not LinkedVpn.Original } node)
+        if (_disposed || !_active || _boundTarget != config || _boundStatus != ConnectionStatus.Connected)
+        {
+            return;
+        }
+
+        if (_activeVpnNode is { Id: not LinkedVpn.Original } node)
         {
             var version = Volatile.Read(ref _connectionVersion);
             _ = CheckVpnNodeAsync(config, node.Id, version, _geoChecks.Token);
+        }
+        else if (_activeVpnNode is null)
+        {
+            _ = RefreshRunningTransportLaterAsync(linkedOnly: true);
+        }
+    }
+
+    private void PublishConfirmedNode(VpnRequest request, int version)
+    {
+        bool Current() => !_disposed && _active && _boundStatus == ConnectionStatus.Connected
+            && _boundTarget == request.Name && request.Config == _configs.GetValueOrDefault(request.Name)
+            && version == Volatile.Read(ref _connectionVersion) && _activeVpnNode is null;
+
+        if (!Current() || VpnBridge.ReadRunningVpnNode(request) is not { } node
+            || VpnBridge.ReadRunningSession(request.Name)?.SessionId != request.SessionId || !Current())
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _activeVpnNode, node, null) is null)
+        {
+            PushSnapshot();
         }
     }
 
@@ -78,7 +107,7 @@ internal sealed partial class AndroidAgentConnection
                 var removed = await LinkedVpn.IsRemovedAsync(_store, config, activeId, ct, request.Config).ConfigureAwait(false);
                 if (!removed || !Current() || request.Config != _configs.GetValueOrDefault(config)
                     || VpnBridge.ReadRunningSession(config)?.SessionId != request.SessionId
-                    || VpnBridge.ReadRunningVpnNode(config)?.Id != activeId
+                    || VpnBridge.ReadRunningVpnNode(request)?.Id != activeId
                     || request.VpnSelection is { } manual && manual.Id != activeId
                     || !VpnBridge.ChangeVpnSelection(request.SessionId, request.VpnSelection, null))
                 {

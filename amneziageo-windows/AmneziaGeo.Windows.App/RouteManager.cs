@@ -1946,8 +1946,10 @@ internal sealed partial class RouteManager(ILogger<RouteManager> logger) : ITunn
     private struct MIB_IPINTERFACE_ROW
     {
         [FieldOffset(0)] public ushort Family;
+        [FieldOffset(8)] public ulong InterfaceLuid;
         [FieldOffset(16)] public uint InterfaceIndex;
         [FieldOffset(41)] public byte ForwardingEnabled;
+        [FieldOffset(148)] public uint Metric;
     }
 
     [LibraryImport("iphlpapi.dll")]

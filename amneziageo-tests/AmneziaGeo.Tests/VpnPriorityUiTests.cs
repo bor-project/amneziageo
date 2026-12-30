@@ -93,6 +93,31 @@ public sealed class VpnPriorityUiTests
     }
 
     [Fact]
+    public void LateCatalogMarksOnlyTheRunningNodeWithoutReconnecting()
+    {
+        using var link = new Link { Rows = [First] };
+        var settings = Open(link);
+        var group = settings.Configs[0].Linked;
+        var connected = Entries[0] with { Status = ConnectionStatus.Connected, ServerOurs = true };
+        settings.Apply([connected]);
+        Assert.Empty(group.Rows);
+
+        link.Rows = [Second, First];
+        var confirmed = connected with { ActiveVpnNode = First };
+        settings.Apply([confirmed]);
+        var active = Assert.Single(group.Rows, row => row.IsActive);
+        Assert.Equal(First, active.Node);
+        Assert.False(active.IsPrimary);
+        var reads = link.Reads;
+        settings.Apply([confirmed]);
+        Assert.Equal(reads, link.Reads);
+
+        settings.Apply(Entries);
+        Assert.DoesNotContain(group.Rows, row => row.IsActive);
+        Assert.Empty(link.Changes);
+    }
+
+    [Fact]
     public async Task ManualSelectionFollowsTheActiveServerUntilFailureOrDisconnect()
     {
         using var link = new Link { Rows = [First, Second] };

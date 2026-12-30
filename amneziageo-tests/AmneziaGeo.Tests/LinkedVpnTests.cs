@@ -95,6 +95,54 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task LateCatalogConfirmsTheDialedPeerRegardlessOfPriority()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var before = LinkedVpn.List(null, VpnText);
+        var source = Assert.Single(before);
+        var accepted = new VpnPriorityEntry(source.Id, source.Host, source.Port);
+        var transport = RunningTransportProxy.From(null, VpnText);
+        var pending = LinkedVpn.ConfirmedNode(null, VpnText, transport, accepted);
+        Assert.Null(pending);
+
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        await KeepVpnAsync(nodes, entry).ConfigureAwait(false);
+        var catalog = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        var backup = Assert.Single(catalog, item => !item.Original);
+        var moved = await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, backup.Id, 0, ct).ConfigureAwait(false);
+        Assert.True(moved);
+        var plan = await LinkedVpn.ExportAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.NotNull(plan);
+        var after = LinkedVpn.List(plan, VpnText);
+        Assert.Equal(backup, after[0]);
+
+        var confirmed = LinkedVpn.ConfirmedNode(plan, VpnText, transport, accepted);
+        Assert.Equal(accepted, confirmed);
+        var noHandshake = LinkedVpn.ConfirmedNode(plan, VpnText, transport, null);
+        Assert.Null(noHandshake);
+        var changed = transport with { ServerKey = string.Empty };
+        var otherPeer = LinkedVpn.ConfirmedNode(plan, VpnText, changed, accepted);
+        Assert.Null(otherPeer);
+        var otherAddress = transport with { TargetPort = backup.Port };
+        var mismatch = LinkedVpn.ConfirmedNode(plan, VpnText, otherAddress, accepted);
+        Assert.Null(mismatch);
+        var proxy = new ProxyReference("local", "one");
+        var proxied = transport with { Reference = proxy };
+        var indirect = LinkedVpn.ConfirmedNode(plan, VpnText, proxied, accepted);
+        Assert.Null(indirect);
+        var invalid = plan with { Profiles = "{}" };
+        var incomplete = LinkedVpn.ConfirmedNode(invalid, VpnText, transport, accepted);
+        Assert.Null(incomplete);
+        var selected = new VpnPriorityEntry(backup.Id, backup.Host, backup.Port);
+        var alternate = new RunningTransportProxy(null, backup.Host, backup.Port, entry.Profile.ServerPublicKey);
+        var running = LinkedVpn.ConfirmedNode(null, VpnText, alternate, selected);
+        Assert.Equal(selected, running);
+    }
+
+    [Fact]
     public async Task LinkedVpnPriorityFollowsNodeIdentityAcrossRestartAndCatalogChanges()
     {
         var ct = TestContext.Current.CancellationToken;

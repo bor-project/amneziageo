@@ -45,6 +45,36 @@ public static partial class LinkedVpn
     public static LinkedVpnNode[] List(LinkedVpnPlan? plan, string text) =>
         Ordered(text, Read(plan, text), plan?.Order ?? []);
 
+    /// <summary>
+    /// Сопоставляет подключённый узел с каталогом текущего профиля.
+    /// </summary>
+    public static VpnPriorityEntry? ConfirmedNode(
+        LinkedVpnPlan? plan,
+        string text,
+        RunningTransportProxy transport,
+        VpnPriorityEntry? connected)
+    {
+        if (connected is null || transport.Reference is not null
+            || transport.TargetHost != connected.Host || transport.TargetPort != connected.Port)
+        {
+            return null;
+        }
+
+        if (connected.Id != Original)
+        {
+            return connected;
+        }
+
+        if (plan is null || ConfigServices.Host(text) != connected.Host
+            || ConfigServices.EndpointPort(text) != connected.Port || ConfigServices.Target(text)?.ServerKey != transport.ServerKey)
+        {
+            return null;
+        }
+
+        var verified = Read(plan, text);
+        return verified is null ? null : connected;
+    }
+
     public static async Task<LinkedVpnPlan?> ExportAsync(IStateStore store, string name, string text, CancellationToken ct)
     {
         var verified = await ReadForDialAsync(store, name, text, ct).ConfigureAwait(false);

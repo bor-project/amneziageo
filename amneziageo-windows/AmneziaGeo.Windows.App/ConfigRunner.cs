@@ -58,6 +58,7 @@ internal sealed partial class ConfigRunner(
 
     private string _config = string.Empty;
     private bool _isXray;
+    private uint _xrayPid;
     private AppSettings _settings = new();
 
     // Liveness tracking. -1 forces the first poll after (re)connect to seed the baseline rather than count as
@@ -386,6 +387,12 @@ internal sealed partial class ConfigRunner(
                 }
 
                 var asked = Sample(config);
+                if (_isXray && !_serviceLost)
+                {
+                    await UpdateXrayHealthAsync(config, ct).ConfigureAwait(false);
+                    continue;
+                }
+
                 if (!_recovery.Repairing && _hold.Carries())
                 {
                     logger.LogInformation("{Config}: the tunnel carries again", config);
@@ -1294,6 +1301,7 @@ internal sealed partial class ConfigRunner(
                     if (state == "ready")
                     {
                         ct.ThrowIfCancellationRequested();
+                        _xrayPid = startupPid;
                         control.SetProtection(member, null, ct);
                         return ConnectOutcome.Success;
                     }
@@ -1595,6 +1603,28 @@ internal sealed partial class ConfigRunner(
         1073 => "service already exists",
         _ => $"code {code}",
     };
+
+    private async Task UpdateXrayHealthAsync(string config, CancellationToken ct)
+    {
+        var state = await RuntimeSnapshotPipe.ReadXrayStateAsync(config, _xrayPid, 1500, logger, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (state == "stalled" && !control.TrafficHeld)
+        {
+            logger.LogWarning("{Config}: the Xray path stopped responding", config);
+            var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var session = sessions.Of(config);
+            session.Dropped(timestamp);
+            await ShowHeldAsync().ConfigureAwait(false);
+        }
+        else if (state == "ready" && control.TrafficHeld)
+        {
+            logger.LogInformation("{Config}: the Xray path recovered", config);
+            var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var session = sessions.Of(config);
+            session.Raised(timestamp, config);
+            await SetStateAsync(ConnectionStatus.Connected).ConfigureAwait(false);
+        }
+    }
 
     // Reads the peer counters into the ladder and returns the repair it asks for. The same reading feeds the
     // screen: the connect control is coloured from the handshake age and the rates.

@@ -12,6 +12,7 @@ internal sealed class XrayTunnelEngine : IDisposable
 {
     private static readonly TimeSpan _probeTimeout = TimeSpan.FromSeconds(4);
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly XrayLinkHealth _health = new();
     private readonly XrayTunConfiguration _builder;
     private readonly XrayClientProfile _profile;
     private readonly XrayTunOptions _options;
@@ -49,6 +50,7 @@ internal sealed class XrayTunnelEngine : IDisposable
     public IReadOnlyList<string> Addresses => _builder.Addresses;
     public IReadOnlyList<string> DefaultRoutes => _builder.DefaultRoutes;
     public bool Ready => _ready.Task.IsCompletedSuccessfully;
+    internal string State => !Ready ? "starting" : _health.Stalled ? "stalled" : "ready";
     public NameUpstream? DnsResolver => _dns?.Upstream;
     public string? FakeDnsRange => _dns?.FakeRange;
     public IPAddress? DirectDns => _dns?.DirectAddress;
@@ -83,15 +85,13 @@ internal sealed class XrayTunnelEngine : IDisposable
         await using var core = await XrayProcess.StartAsync(configuration, logger, ct).ConfigureAwait(false);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = lifetime.Token;
-        var verify = ConfirmAsync(name, routes, waitForAdapter, waitForAddresses, logger, token);
+        var verify = WatchPathAsync(routes, waitForAdapter, waitForAddresses, logger, token);
         try
         {
             var first = await Task.WhenAny(verify, core.Exited).ConfigureAwait(false);
             if (first == verify)
             {
                 await verify.ConfigureAwait(false);
-                _ready.TrySetResult();
-                await core.Exited.WaitAsync(ct).ConfigureAwait(false);
             }
 
             var reason = Ready ? ConnectFailureReason.EngineStopped : ConnectFailureReason.EngineStartFailed;
@@ -106,15 +106,14 @@ internal sealed class XrayTunnelEngine : IDisposable
             }
             catch (Exception ex)
             {
-                logger.LogDebug(ex, "{Name}: Xray startup verification ended", name);
+                logger.LogDebug(ex, "{Name}: Xray path verification ended", name);
             }
         }
     }
 
     public void Dispose() => _dns?.Dispose();
 
-    private async Task ConfirmAsync(
-        string name,
+    private async Task WatchPathAsync(
         RouteManager routes,
         Func<CancellationToken, Task<uint?>> waitForAdapter,
         Func<CancellationToken, Task> waitForAddresses,
@@ -135,9 +134,34 @@ internal sealed class XrayTunnelEngine : IDisposable
             address => routes.AcquireProbeRoute(address, adapter),
             target => ProbeAsync(local, adapter, target, logger, ct),
             ct).ConfigureAwait(false);
+        _ready.TrySetResult();
+        await _health.MonitorAsync(CheckAsync, logger, ct).ConfigureAwait(false);
+
+        Task<bool?> CheckAsync(CancellationToken token) =>
+            TryRoutesAsync(
+                address => (RouteManager.ReachesOn(adapter, address), null),
+                target => ProbeAsync(local, adapter, target, logger, token),
+                token);
     }
 
     internal static async Task ConfirmRoutesAsync(
+        Func<IPAddress, (bool Available, Action? Release)> acquire,
+        Func<XrayTlsProbe, Task<bool>> probe,
+        CancellationToken ct)
+    {
+        var result = await TryRoutesAsync(acquire, probe, ct).ConfigureAwait(false);
+        if (!result.HasValue)
+        {
+            throw new ConnectFailureException(ConnectFailureReason.TunnelSetupFailed, "The Xray adapter has no route for its connection check.");
+        }
+
+        if (!result.Value)
+        {
+            throw new ConnectFailureException(ConnectFailureReason.NoHandshake, "The Xray tunnel did not pass its connection check.");
+        }
+    }
+
+    internal static async Task<bool?> TryRoutesAsync(
         Func<IPAddress, (bool Available, Action? Release)> acquire,
         Func<XrayTlsProbe, Task<bool>> probe,
         CancellationToken ct)
@@ -158,7 +182,7 @@ internal sealed class XrayTunnelEngine : IDisposable
                 attempted = true;
                 if (await probe(target).ConfigureAwait(false))
                 {
-                    return;
+                    return true;
                 }
             }
             finally
@@ -167,12 +191,7 @@ internal sealed class XrayTunnelEngine : IDisposable
             }
         }
 
-        if (!attempted)
-        {
-            throw new ConnectFailureException(ConnectFailureReason.TunnelSetupFailed, "The Xray adapter has no route for its connection check.");
-        }
-
-        throw new ConnectFailureException(ConnectFailureReason.NoHandshake, "The Xray tunnel did not pass its connection check.");
+        return attempted ? false : null;
     }
 
     private static async Task<bool> ProbeAsync(

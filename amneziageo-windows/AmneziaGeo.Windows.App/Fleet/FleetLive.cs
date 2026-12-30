@@ -307,6 +307,17 @@ internal sealed class FleetLive
         }
     }
 
+    internal bool Handoff
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _handoff;
+            }
+        }
+    }
+
     internal void SetHandoff(bool active)
     {
         lock (_gate)

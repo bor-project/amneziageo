@@ -98,6 +98,43 @@ public sealed class AddressCleanupTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FirstConnectionUsesSavedPrioritiesBeforeAnyNewSubscriptionCheck()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        foreach (var name in new[] { "B", "C", "A" })
+        {
+            await _store.SaveConfigAsync(name, "config", ct).ConfigureAwait(false);
+        }
+
+        var savedLive = new FleetLive();
+        var saved = new FleetControl(savedLive);
+        var first = new PersonalSlot("A", 0, null);
+        var reserve = new PersonalSlot("C", 1, null);
+        var last = new PersonalSlot("B", 2, null);
+        saved.Recommend([first, reserve, last], ["B", "C", "A"]);
+        saved.Add("B");
+        var state = saved.Snapshot();
+        var written = new Dictionary<string, string>(StringComparer.Ordinal);
+        await FleetStore.WriteAsync(_store, state, written, ct).ConfigureAwait(false);
+
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        fleet.SetOrder(["B", "C", "A"]);
+        var incoming = await FleetStore.ReadForConnectionAsync(_store, ct).ConfigureAwait(false);
+        fleet.Restore(incoming);
+        Assert.Empty(fleet.Wanted);
+        foreach (var name in new[] { "A", "B", "C" })
+        {
+            fleet.Add(name);
+            Assert.Equal("A", fleet.Carrier);
+        }
+
+        Assert.Equal(["A", "C", "B"], fleet.Order);
+        fleet.Remove("A");
+        Assert.Equal("C", fleet.Carrier);
+    }
+
+    [Fact]
     public void AServerTheLibraryNoLongerHolds_IsStruckFromEveryPartOfTheState()
     {
         var targets = Addressed();

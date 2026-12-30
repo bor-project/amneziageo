@@ -68,14 +68,21 @@ public static class FleetCommands
                 : await DownAsync(agent, [.. args.Skip(1)]).ConfigureAwait(false);
         }
 
-        if (snapshot.Fleet is null)
-        {
-            return Off(snapshot);
-        }
-
         if (args.Count < 2)
         {
             return Reply.Usage("usage: amneziageo fleet <status|up|down|primary|role|slot|order|target>");
+        }
+
+        if (!snapshot.MultiServer)
+        {
+            Output.Error("several servers is off; turn it on with 'amneziageo settings set multi-server on'");
+            return Exit.Failed;
+        }
+
+        if (snapshot.Fleet is null && args[1] is not ("status" or "up"))
+        {
+            Output.Error("no active tunnels for this user; start one with 'amneziageo fleet up <config>'");
+            return Exit.Failed;
         }
 
         var rest = (IReadOnlyList<string>)[.. args.Skip(2)];
@@ -93,21 +100,22 @@ public static class FleetCommands
         };
     }
 
-    // The set rides the snapshot only while the mode is on and the tunnels of the machine are this user's.
-    private static int Off(StatusSnapshot snapshot)
-    {
-        Output.Error(snapshot.MultiServer
-            ? "the tunnels of this machine belong to another user"
-            : "several servers is off; turn it on with 'amneziageo settings set multi-server on'");
-        return Exit.Failed;
-    }
-
     // Prints the set: what stands, who carries the machine and every rule addressed away from it.
     private static int Status(StatusSnapshot snapshot, bool shared)
     {
         if (snapshot.Fleet is not { } fleet)
         {
-            return Off(snapshot);
+            if (Output.Json)
+            {
+                var empty = new FleetSnapshot([]);
+                Output.AsJson(empty);
+            }
+            else
+            {
+                Output.Line("no active tunnels for this user");
+            }
+
+            return Exit.Ok;
         }
 
         if (Output.Json)
@@ -171,13 +179,14 @@ public static class FleetCommands
             return Reply.Usage(flags.Error!);
         }
 
-        if (flags.Positional.Count != 1)
+        var takeover = flags.Values("takeover");
+        if (flags.Positional.Count != 1 || takeover is not ([] or ["on"]))
         {
             return Reply.Usage("usage: amneziageo fleet up <config> [--takeover]");
         }
 
         var name = flags.Positional[0];
-        var ack = flags.Has("takeover")
+        var ack = takeover.Count == 1
             ? await agent.SendAsync(FleetOps.Connect, name, "takeover").ConfigureAwait(false)
             : await agent.SendAsync(FleetOps.Connect, name).ConfigureAwait(false);
         return Reply.Report(ack, $"asked for {name}");

@@ -5,6 +5,7 @@ using System.Text.Json;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Windows.App;
+using AmneziaGeo.Windows.App.Fleet;
 using Xunit;
 
 #pragma warning disable xUnit1030
@@ -222,6 +223,77 @@ public sealed class NetworkTargetTests : IAsyncLifetime
         Assert.Equal(proxied, target.Proxied);
         Assert.Equal([ip4, ip6, extra4], target.Addresses);
         Assert.True(target.Ready(address => address.Equals(ip6), () => false));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReissuedEndpointsResolveWhileWindowsDnsIsHeld(bool xray)
+    {
+        const string name = "consumer";
+        const string host = "vpn.example.net";
+        if (xray)
+        {
+            const string text = "vless://11111111-2222-3333-4444-555555555555@vpn.example.net:443?security=tls";
+            await _store.SaveConfigAsync(name, text).ConfigureAwait(false);
+        }
+        else
+        {
+            await ConfigAsync(name, host).ConfigureAwait(false);
+        }
+
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var source = (Guid.NewGuid(), Guid.NewGuid());
+        var guarded = new HashSet<string> { name };
+        var key = TunnelPaths.EndpointIpKey(name);
+        await _store.SetSettingAsync(key, "192.0.2.1").ConfigureAwait(false);
+        fleet.SetOrder([name]);
+        fleet.Add(name);
+        fleet.Withdraw([name], [], guarded, source);
+        await ServerOfferStore.ResetAsync(_store, name).ConfigureAwait(false);
+        var replacement = new PersonalSlot(name, 1, null);
+        fleet.Recommend([replacement]);
+        var resumed = fleet.ResumeBackup(source, [replacement]);
+        Assert.True(resumed);
+
+        var address = IPAddress.Parse("192.0.2.15");
+        var target = await ConfigRunner.NetworkTargetAsync(_store, name, Resolve).ConfigureAwait(false);
+        Assert.Equal(address, target.Address);
+        Assert.Equal(host, target.Host);
+        Assert.False(target.Proxied);
+
+        live.SetHandoff(true);
+        fleet.ReplacementReady();
+        var held = ConfigRunner.UseAdapterDns(host, fleet, false);
+        Assert.True(held);
+        live.SetHandoff(false);
+        var released = ConfigRunner.UseAdapterDns(host, fleet, false);
+        Assert.False(released);
+
+        Task<IReadOnlyList<IPAddress>> Resolve(string endpoint, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Assert.Equal(host, endpoint);
+            var adapter = ConfigRunner.UseAdapterDns(endpoint, fleet, false);
+            var answers = adapter ? new[] { address } : Array.Empty<IPAddress>();
+            return Task.FromResult<IReadOnlyList<IPAddress>>(answers);
+        }
+    }
+
+    [Theory]
+    [InlineData("vpn.example.net", true, true)]
+    [InlineData("vpn.example.net", false, false)]
+    [InlineData("192.0.2.10", true, false)]
+    [InlineData("2001:db8::1", true, false)]
+    public void SingleTunnelResolvesOnlyNamesDuringHandoff(
+        string host,
+        bool localHandoff,
+        bool expected)
+    {
+        var roster = new TunnelDutyRoster();
+        var adapter = ConfigRunner.UseAdapterDns(host, roster, localHandoff);
+        Assert.Equal(expected, adapter);
     }
 
     private async Task<ProxyReference> SelectLocalAsync(string host)

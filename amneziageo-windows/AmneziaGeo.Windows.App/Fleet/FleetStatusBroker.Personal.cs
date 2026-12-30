@@ -18,13 +18,21 @@ internal sealed partial class FleetStatusBroker
         var store = scope.Store;
         var slots = await PersonalPriorities.ResolveAsync(store, profiles, ct).ConfigureAwait(false);
         var library = await scope.ConfigRepo.ListAsync(ct).ConfigureAwait(false);
-        if (mode.MultiServer && owner.IsOwnedBy(scope.UserRoot, scope.Sid))
+        await _connectGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            fleet.Recommend(slots, library);
+            if (mode.MultiServer && owner.IsOwnedBy(scope.UserRoot, scope.Sid))
+            {
+                fleet.Recommend(slots, library);
+            }
+            else
+            {
+                await EditStoredSetAsync(store, set => set.Recommend(slots, library), ct).ConfigureAwait(false);
+            }
         }
-        else
+        finally
         {
-            await EditStoredSetAsync(store, set => set.Recommend(slots, library), ct).ConfigureAwait(false);
+            _connectGate.Release();
         }
     }
 
@@ -41,7 +49,7 @@ internal sealed partial class FleetStatusBroker
 
     protected override bool AwaitingReplacement => mode.MultiServer ? fleet.HoldingWithdrawal : base.AwaitingReplacement;
 
-    protected override Task ResumeAsync(
+    protected override async Task ResumeAsync(
         BrokerScope scope,
         (Guid Issuer, Guid Subscription) source,
         IReadOnlyList<PersonalSlot> backups,
@@ -49,15 +57,22 @@ internal sealed partial class FleetStatusBroker
     {
         if (!mode.MultiServer)
         {
-            return base.ResumeAsync(scope, source, backups, ct);
+            await base.ResumeAsync(scope, source, backups, ct).ConfigureAwait(false);
+            return;
         }
 
-        if (owner.IsOwnedBy(scope.UserRoot, scope.Sid))
+        await _connectGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            fleet.ResumeBackup(source, backups);
+            if (owner.IsOwnedBy(scope.UserRoot, scope.Sid))
+            {
+                fleet.ResumeBackup(source, backups);
+            }
         }
-
-        return Task.CompletedTask;
+        finally
+        {
+            _connectGate.Release();
+        }
     }
 
     protected override async Task WithdrawAsync(

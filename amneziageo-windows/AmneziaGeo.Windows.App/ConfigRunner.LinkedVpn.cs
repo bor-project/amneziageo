@@ -186,9 +186,18 @@ internal sealed partial class ConfigRunner
                 && endpoint.Port == node.Port && string.Equals(endpoint.Host, node.Host, StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrEmpty(peer.PublicKey) && peer.Addresses is { Count: > 0 } && peer.Dns is not null;
 
+    internal static bool UseAdapterDns(
+        string host,
+        TunnelDutyRoster duties,
+        bool localHandoff)
+    {
+        return (localHandoff || duties.HoldingTraffic) && !IPAddress.TryParse(host, out _);
+    }
+
     private async Task<IReadOnlyList<IPAddress>> ResolveDialAsync(string host, CancellationToken ct)
     {
-        if (_handoff is null || IPAddress.TryParse(host, out _))
+        var localHandoff = _handoff is not null;
+        if (!UseAdapterDns(host, roster, localHandoff))
         {
             return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
         }

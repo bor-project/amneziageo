@@ -516,56 +516,96 @@ internal sealed partial class FleetStatusBroker(
             return new IpcAck(true, "the set is down");
         }
 
-        var scope = CurrentScope;
-        if (fleet.Wanted.Count > 0
-            && !owner.IsOwnedBy(scope.UserRoot, scope.Sid)
-            && !args.Any(arg => arg.Equals("takeover", StringComparison.OrdinalIgnoreCase)))
-        {
-            return new IpcAck(false, IpcMessage.Key("Agent_TunnelOwnedByOther"));
-        }
-
-        var selected = await scope.Store.GetSettingAsync(AgentControl.SelectedTargetKey, ct) ?? string.Empty;
-        if (selected.Length == 0)
-        {
-            selected = fleet.Primary;
-        }
-
-        if (fleet.Resume.Count == 0 && selected.Length == 0)
-        {
-            return new IpcAck(false, "no configuration is selected");
-        }
-
-        owner.SetOwner(scope.UserRoot, scope.Sid);
-        await scope.Store.SetSettingAsync("last-owner-root", scope.UserRoot, ct);
-        var raised = fleet.BringBack(selected);
-
-        log.LogInformation("the set is asked back up on {Names}", string.Join(", ", raised));
-        return new IpcAck(true, $"asked for {string.Join(", ", raised)}");
+        return await ConnectAsync(null, args, ct).ConfigureAwait(false);
     }
 
-    // Asks for one server. The set belongs to whoever owns the machine's tunnels, so the first request takes it.
-    private async Task<IpcAck> ConnectAsync(string name, IReadOnlyList<string> args, CancellationToken ct)
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+
+    private async Task<IpcAck> ConnectAsync(
+        string? name,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
     {
-        if (name.Length == 0)
+        await _connectGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await ConnectLockedAsync(name, args, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    private async Task<IpcAck> ConnectLockedAsync(
+        string? name,
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        var scope = CurrentScope;
+        var ownsSet = owner.IsOwnedBy(scope.UserRoot, scope.Sid);
+        var refusal = ConnectRefusal(fleet, ownsSet, args);
+        if (refusal is not null)
+        {
+            return refusal;
+        }
+
+        if (name is { Length: 0 })
         {
             return new IpcAck(false, "a server has to be named");
         }
 
-        var scope = CurrentScope;
-        if (!await scope.ConfigRepo.ExistsAsync(name, ct))
+        if (name is not null && !await scope.ConfigRepo.ExistsAsync(name, ct).ConfigureAwait(false))
         {
             return new IpcAck(false, $"unknown config: {name}");
         }
 
-        if (fleet.Wanted.Count > 0
-            && !owner.IsOwnedBy(scope.UserRoot, scope.Sid)
-            && !args.Any(arg => arg.Equals("takeover", StringComparison.OrdinalIgnoreCase)))
+        var incoming = ownsSet ? null : await FleetStore.ReadForConnectionAsync(scope.Store, ct).ConfigureAwait(false);
+        var selected = name ?? await scope.Store.GetSettingAsync(AgentControl.SelectedTargetKey, ct).ConfigureAwait(false) ?? string.Empty;
+        if (selected.Length == 0)
         {
-            return new IpcAck(false, IpcMessage.Key("Agent_TunnelOwnedByOther"));
+            selected = incoming?.Primary ?? fleet.Primary;
         }
 
+        var resume = incoming?.Resume ?? fleet.Resume;
+        if (resume.Count == 0 && selected.Length == 0)
+        {
+            return new IpcAck(false, "no configuration is selected");
+        }
+
+        if (incoming is not null)
+        {
+            var confirmed = ConfirmedTakeover(args);
+            var ready = await WaitForPreviousOwnerAsync(fleet, live, confirmed, SettleWait, ct).ConfigureAwait(false);
+            if (!ready || !mode.MultiServer)
+            {
+                return UnconfirmedChange();
+            }
+
+            var restoreSet = name is null && resume.Count > 0;
+            incoming = incoming with
+            {
+                Desired = restoreSet ? resume : [selected],
+                Resume = name is null ? [] : resume,
+            };
+        }
+
+        await scope.Store.SetSettingAsync("last-owner-root", scope.UserRoot, ct).ConfigureAwait(false);
         owner.SetOwner(scope.UserRoot, scope.Sid);
-        await scope.Store.SetSettingAsync("last-owner-root", scope.UserRoot, ct);
+        if (incoming is not null)
+        {
+            fleet.Restore(incoming, requested: true);
+            return new IpcAck(true, "connecting");
+        }
+
+        if (name is null)
+        {
+            var raised = fleet.BringBack(selected);
+            var names = string.Join(", ", raised);
+            log.LogInformation("the set is asked back up on {Names}", names);
+            return new IpcAck(true, $"asked for {names}");
+        }
+
         if (!fleet.Add(name))
         {
             return new IpcAck(true, $"already asked for: {name}");
@@ -573,6 +613,60 @@ internal sealed partial class FleetStatusBroker(
 
         log.LogInformation("'{Name}' was asked for by {Root}; the machine is now asked for {Count} tunnel(s)", name, scope.UserRoot, fleet.Wanted.Count);
         return new IpcAck(true, "connecting");
+    }
+
+    internal static async Task<bool> WaitForPreviousOwnerAsync(
+        FleetControl fleet,
+        FleetLive live,
+        bool confirmed,
+        TimeSpan budget,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (confirmed)
+        {
+            fleet.TakeAllDown(holdForOwnerChange: true);
+        }
+        else if (fleet.Wanted.Count != 0 || fleet.HoldingWithdrawal)
+        {
+            return false;
+        }
+
+        var revision = fleet.Changes().Revision;
+        if (fleet.Moved || live.All().Count != 0)
+        {
+            var settled = await live.WaitForSettlementAsync(fleet, revision, false, budget, ct).ConfigureAwait(false);
+            if (!settled)
+            {
+                return false;
+            }
+        }
+
+        return fleet.Wanted.Count == 0 && live.All().Count == 0 && fleet.Changes().Revision == revision;
+    }
+
+    private static bool ConfirmedTakeover(IReadOnlyList<string> args)
+    {
+        return args.Count == 2 && string.Equals(args[1], "takeover", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static IpcAck? ConnectRefusal(
+        FleetControl fleet,
+        bool ownsSet,
+        IReadOnlyList<string> args)
+    {
+        if (ownsSet || fleet.Wanted.Count == 0 && !fleet.HoldingWithdrawal)
+        {
+            return null;
+        }
+
+        if (ConfirmedTakeover(args))
+        {
+            return null;
+        }
+
+        var message = IpcMessage.Key("Agent_TunnelOwnedByOther");
+        return new IpcAck(false, message);
     }
 
     // Takes one server out of the set; the rest stand.

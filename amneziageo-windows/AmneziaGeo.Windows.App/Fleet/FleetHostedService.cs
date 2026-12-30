@@ -30,6 +30,7 @@ internal sealed class FleetHostedService(
     private readonly HashSet<string> _changedApps = new(StringComparer.Ordinal);
     private HashSet<string> _appliedMembers = new(StringComparer.Ordinal);
     private bool _retryRules;
+    private bool _awaitingTransport;
     private WindowsFirewall? _handoff;
     private WindowsFirewall? _carrierGuard;
     private readonly HashSet<IPAddress> _held = [];
@@ -120,6 +121,42 @@ internal sealed class FleetHostedService(
 
         Task<PeerTransports?> ReadAsync(string name, CancellationToken token) =>
             RuntimeSnapshotPipe.ReadPeerTransportsAsync(name, logger, token);
+    }
+
+    internal static async Task FollowTransportAsync(
+        Task settling,
+        Func<CancellationToken, Task> update,
+        CancellationToken change)
+    {
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(change);
+        var token = watch.Token;
+        var refresh = RefreshAsync();
+        try
+        {
+            await Task.WhenAny(settling, refresh).ConfigureAwait(false);
+        }
+        finally
+        {
+            await watch.CancelAsync().ConfigureAwait(false);
+        }
+
+        try
+        {
+            await refresh.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+
+        async Task RefreshAsync()
+        {
+            var retry = TimeSpan.FromSeconds(1);
+            while (!settling.IsCompleted && !token.IsCancellationRequested)
+            {
+                await update(token).ConfigureAwait(false);
+                await Task.Delay(retry, token).ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task<bool> ProtectHandoffAsync(
@@ -242,7 +279,7 @@ internal sealed class FleetHostedService(
                     live.Turned(revision);
                 }
 
-                if (_retryRules)
+                if (_retryRules || _awaitingTransport)
                 {
                     var retry = TimeSpan.FromSeconds(2);
                     idle.CancelAfter(retry);
@@ -385,6 +422,7 @@ internal sealed class FleetHostedService(
     // Brings the running tunnels in line with the set.
     private async Task SyncAsync(CancellationToken ct, CancellationToken change)
     {
+        _awaitingTransport = false;
         foreach (var renamed in fleet.DrainRenames())
         {
             Follow(renamed.From, renamed.To);
@@ -465,7 +503,21 @@ internal sealed class FleetHostedService(
             moved = true;
             var member = _members[name];
             var changingDuties = stopping.Contains(name);
-            await SettleAsync(member, live, changingDuties, change).ConfigureAwait(false);
+            var settling = SettleAsync(member, live, changingDuties, change);
+            if (_carrierGuard is not null && member.Duties.CarriesDefault)
+            {
+                try
+                {
+                    await FollowTransportAsync(settling, UpdateTransportAsync, change).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Unable to update the replacement VPN transport during startup");
+                    _retryRules = true;
+                }
+            }
+
+            await settling.ConfigureAwait(false);
         }
 
         if (moved)
@@ -513,11 +565,12 @@ internal sealed class FleetHostedService(
                 try
                 {
                     await UpdateTransportAsync(ct).ConfigureAwait(false);
+                    _awaitingTransport = true;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     logger.LogWarning(ex, "Unable to update the replacement VPN transport");
-                    _retryRules = true;
+                    _awaitingTransport = true;
                 }
             }
         }

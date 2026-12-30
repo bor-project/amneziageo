@@ -10,6 +10,8 @@ namespace AmneziaGeo.Windows.App;
 /// </summary>
 internal class TunnelDutyRoster
 {
+    internal virtual bool HoldingTraffic => false;
+
     /// <summary>
     /// The duties of the named tunnel.
     /// </summary>

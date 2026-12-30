@@ -10,13 +10,15 @@ namespace AmneziaGeo.Windows.App.Fleet;
 internal sealed class FleetStore(ActiveTunnelScope scope)
 {
     private readonly Dictionary<string, string> _written = new(StringComparer.Ordinal);
+    private IStateStore? _library;
 
     /// <summary>
     /// Reads what the mode last stood on.
     /// </summary>
     public Task<FleetState> LoadAsync(CancellationToken ct = default)
     {
-        return ReadAsync(scope.Store, _written, ct);
+        var store = CurrentLibrary();
+        return ReadAsync(store, _written, ct);
     }
 
     /// <summary>
@@ -24,7 +26,33 @@ internal sealed class FleetStore(ActiveTunnelScope scope)
     /// </summary>
     public Task SaveAsync(FleetState state, CancellationToken ct = default)
     {
-        return WriteAsync(scope.Store, state, _written, ct);
+        var store = CurrentLibrary();
+        return WriteAsync(store, state, _written, ct);
+    }
+
+    private IStateStore CurrentLibrary()
+    {
+        var store = scope.Store;
+        if (!ReferenceEquals(store, _library))
+        {
+            _library = store;
+            _written.Clear();
+        }
+
+        return store;
+    }
+
+    internal static async Task<FleetState> ReadForConnectionAsync(
+        IStateStore store,
+        CancellationToken ct)
+    {
+        var written = new Dictionary<string, string>(StringComparer.Ordinal);
+        var saved = await ReadAsync(store, written, ct).ConfigureAwait(false);
+        var library = await store.ListConfigNamesAsync(ct).ConfigureAwait(false);
+        var known = library.ToHashSet(StringComparer.Ordinal);
+        var current = saved.Within(known);
+        var order = current.Order.Union(library, StringComparer.Ordinal).ToArray();
+        return current with { Order = order, Desired = [] };
     }
 
     /// <summary>

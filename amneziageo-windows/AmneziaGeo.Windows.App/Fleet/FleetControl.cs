@@ -183,16 +183,23 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     /// <summary>
     /// Takes the whole set down, remembering what stood; answers whether anything did.
     /// </summary>
-    public bool TakeAllDown()
+    public bool TakeAllDown() => TakeAllDown(holdForOwnerChange: false);
+
+    internal bool TakeAllDown(bool holdForOwnerChange)
     {
         lock (_gate)
         {
-            if (_wanted.Count == 0 && !_holdingWithdrawal)
+            if (_wanted.Count == 0 && (holdForOwnerChange || !_holdingWithdrawal))
             {
                 return false;
             }
 
-            _holdingWithdrawal = false;
+            _holdingWithdrawal = holdForOwnerChange;
+            if (holdForOwnerChange)
+            {
+                _withdrawalSource = default;
+            }
+
             _resume.Clear();
             _resume.AddRange(_wanted);
             _wanted.Clear();
@@ -438,7 +445,9 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     /// <summary>
     /// Stands the set on what the mode last stored.
     /// </summary>
-    public void Restore(FleetState state)
+    public void Restore(FleetState state) => Restore(state, requested: false);
+
+    internal void Restore(FleetState state, bool requested)
     {
         lock (_gate)
         {
@@ -475,7 +484,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
             _holdingWithdrawal = false;
             _stamp++;
             _revision++;
-            _moved = false;
+            _moved = requested;
         }
 
         Signal();

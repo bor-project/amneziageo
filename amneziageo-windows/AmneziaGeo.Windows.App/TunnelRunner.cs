@@ -986,7 +986,7 @@ internal sealed partial class TunnelRunner(
 
             if (op == RuntimeSnapshotPipe.OpXrayState)
             {
-                var state = _xray?.Ready == true ? "ready" : "starting";
+                var state = _xray?.State ?? "starting";
                 var payload = System.Text.Json.JsonSerializer.Serialize(state);
                 return Task.FromResult(payload);
             }

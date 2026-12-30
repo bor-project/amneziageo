@@ -7,6 +7,8 @@ internal sealed partial class FleetControl
     private bool _holdingWithdrawal;
     private (Guid Issuer, Guid Subscription) _withdrawalSource;
 
+    internal override bool HoldingTraffic => live.Handoff || HoldingWithdrawal;
+
     internal bool HoldingWithdrawal
     {
         get

@@ -131,6 +131,11 @@ public static class ServerHello
             client.MaxResponseContentBufferSize = 2 * OfferedRoutes.Limit;
             client.DefaultRequestHeaders.Add(ProfilePolicy.Header, "v1");
             client.DefaultRequestHeaders.Add(OfferedRoutes.Header, point.RouteRevision);
+            if (point.Connecting)
+            {
+                client.DefaultRequestHeaders.Add("X-AmneziaGeo-Client", "1");
+                client.DefaultRequestHeaders.Add("X-AmneziaGeo-Connect", "1");
+            }
         }
 
         var heard = false;

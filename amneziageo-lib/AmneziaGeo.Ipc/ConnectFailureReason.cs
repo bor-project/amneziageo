@@ -102,4 +102,15 @@ public enum ConnectFailureReason
 
     NoVpnNode,
     ServerRoutesUnavailable,
+    DeviceIdRequired,
+    DeviceMismatch,
+    AmneziaGeoRequired,
+    AdmissionUnavailable,
+}
+
+public static class AdmissionFailure
+{
+    public static bool IsDenied(ConnectFailureReason reason) =>
+        reason is ConnectFailureReason.DeviceIdRequired or ConnectFailureReason.DeviceMismatch
+        or ConnectFailureReason.AmneziaGeoRequired or ConnectFailureReason.AdmissionUnavailable;
 }

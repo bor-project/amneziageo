@@ -39,7 +39,7 @@ public sealed partial class SubscriptionRefresher
         foreach (var item in pending)
         {
             var file = await ReadPersonalFileAsync(run, item, null, ct).ConfigureAwait(false);
-            var decoded = DecodePersonalFile(item, file, null);
+            var decoded = DecodePersonalFile(item, file, null, manifest, invitation.Endpoint);
             var candidate = MatchLegacyProfile(invitation, local, item, file, decoded);
             if (candidate is null)
             {

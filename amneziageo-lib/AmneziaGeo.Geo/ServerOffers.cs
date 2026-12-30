@@ -365,6 +365,14 @@ public sealed partial class ServerOffers
             _ => throw new InvalidOperationException()
         };
         ct.ThrowIfCancellationRequested();
+        if (reply.Offer?.Features.TryGetValue(Admission, out var admission) == true
+            && admission.ValueKind == System.Text.Json.JsonValueKind.Object
+            && admission.TryGetProperty("credential", out var secret)
+            && secret.ValueKind != System.Text.Json.JsonValueKind.Null)
+        {
+            reply = new HelloReply(null, false, "hello-bad-answer");
+        }
+
         if (reply.SignedAnswer is null && (!reply.Heard || reply.Offer is not { Ours: true }))
         {
             if (manual)

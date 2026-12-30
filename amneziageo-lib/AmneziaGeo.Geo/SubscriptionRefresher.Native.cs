@@ -94,6 +94,11 @@ public sealed partial class SubscriptionRefresher
             request.Headers.Add(ProfilePolicy.Header, "v1");
         }
 
+        if (source.Native && request.RequestUri is { Scheme: "https" })
+        {
+            request.Headers.Add("X-AmneziaGeo-Client", "1");
+        }
+
         if (source.Device.Length > 0)
         {
             request.Headers.Add("X-Hwid", source.Device);
@@ -254,7 +259,7 @@ public sealed partial class SubscriptionRefresher
                 }
 
                 var current = previous is null ? null : await library.TextAsync(previous.ConfigName, ct).ConfigureAwait(false);
-                selected = SelectVariant(text, current, held.Allowed);
+                selected = SelectVariant(text, current, held.Allowed, item.Id, source.Address);
                 var settings = NativeSettings(source, item, held);
                 profile = profile with { Variants = text, NativeSettings = settings };
             }
@@ -312,7 +317,13 @@ public sealed partial class SubscriptionRefresher
         return new VpnLinkCodec.Imported(plain, item.Name);
     }
 
-    private static string SelectVariant(string text, string? current, string allowed)
+    private static string SelectVariant(
+        string text,
+        string? current,
+        string allowed,
+        string member,
+        Uri publisher,
+        PersonalManifest? manifest = null)
     {
         var links = text.Split('\n');
         if (links.Length is < 1 or > 4096 || text.Contains('\r'))
@@ -325,10 +336,23 @@ public sealed partial class SubscriptionRefresher
         var selected = default(string);
         foreach (var link in links)
         {
-            if (!XrayLinkCodec.TryRead(link, out _) || XrayLinkCodec.TrySplitHello(link, out _, out _))
+            if (!XrayLinkCodec.TryRead(link, out _))
             {
                 throw InvalidSnapshot();
             }
+
+            if (XrayLinkCodec.TrySplitHello(link, out _, out _))
+            {
+                var ticket = XrayHelloVerifier.ReadTicket(link);
+                if (ticket is null || ticket.Member != member || publisher.Scheme != Uri.UriSchemeHttps
+                    || !Uri.TryCreate(ticket.Address, UriKind.Absolute, out var address)
+                    || address.IdnHost != publisher.IdnHost
+                    || manifest is not null && (manifest.Issuer != ticket.Issuer || manifest.SigningKey != ticket.SigningKey))
+                {
+                    throw InvalidSnapshot();
+                }
+            }
+
             var hash = XrayHelloVerifier.Fingerprint(link);
             if (hash.Length == 0 || enabled is not null && !enabled.Contains(hash))
             {

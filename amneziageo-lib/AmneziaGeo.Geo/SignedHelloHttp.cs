@@ -11,10 +11,12 @@ internal static class SignedHelloHttp
     private const int MaxBody = 1024 * 1024;
     private static readonly HttpClient Client = CreateClient();
 
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient(
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null)
     {
         var handler = new SocketsHttpHandler
         {
+            ConnectCallback = connect,
             AllowAutoRedirect = false,
             UseCookies = false,
             UseProxy = false,
@@ -37,7 +39,9 @@ internal static class SignedHelloHttp
         string nonce,
         string? hwid,
         CancellationToken ct,
-        string? routes = null)
+        string? routes = null,
+        bool connecting = false,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
@@ -68,6 +72,12 @@ internal static class SignedHelloHttp
         if (hwid is not null)
         {
             request.Headers.Add("X-Hwid", hwid);
+            request.Headers.Add("X-AmneziaGeo-Client", "1");
+            if (connecting)
+            {
+                request.Headers.Add("X-AmneziaGeo-Connect", "1");
+            }
+
             if (routes is not null)
             {
                 request.Headers.Add(ProfilePolicy.Header, "v1");
@@ -81,7 +91,9 @@ internal static class SignedHelloHttp
         var token = deadline.Token;
         try
         {
-            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var dedicated = connect is null ? null : CreateClient(connect);
+            var client = dedicated ?? Client;
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             var code = (int)response.StatusCode;
             if (code != 200)
             {

@@ -1614,8 +1614,20 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
     // Takes the stage the running tunnel wrote last, so the first snapshot shows what runs.
     private void TakeTunnelStage()
     {
-        if (!VpnBridge.IsRunning(Application.Context) || VpnBridge.ReadStage() is not { } told
-            || told.Stage is not (VpnStage.Connecting or VpnStage.Connected))
+        if (VpnBridge.ReadStage() is not { } told)
+        {
+            return;
+        }
+
+        if (told.Stage == VpnStage.Failed && Enum.TryParse<ConnectFailureReason>(told.Detail, out var cause)
+            && AdmissionFailure.IsDenied(cause))
+        {
+            SetConnectFailure(told.Detail, string.Empty);
+            _dialWanted = false;
+            return;
+        }
+
+        if (!VpnBridge.IsRunning(Application.Context) || told.Stage is not (VpnStage.Connecting or VpnStage.Connected))
         {
             return;
         }
@@ -2052,6 +2064,12 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
                 _handshakeUnix = 0;
                 ResetLink();
                 ResetAlwaysOn();
+                if (Enum.TryParse<ConnectFailureReason>(reason, out var cause) && AdmissionFailure.IsDenied(cause))
+                {
+                    _dialWanted = false;
+                    Save();
+                }
+
                 SetConnectFailure(reason ?? nameof(ConnectFailureReason.Unknown), detail ?? string.Empty);
                 break;
         }

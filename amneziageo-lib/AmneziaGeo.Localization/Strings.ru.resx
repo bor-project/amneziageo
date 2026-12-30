@@ -3732,4 +3732,16 @@
   <data name="VpnNode_Failed" xml:space="preserve">
     <value>Не удалось обновить список серверов. Проверьте подключение и повторите попытку.</value>
   </data>
+  <data name="Admission_DeviceIdRequired" xml:space="preserve">
+    <value>Серверу нужен идентификатор устройства. Обновите AmneziaGeo и подключитесь снова.</value>
+  </data>
+  <data name="Admission_DeviceMismatch" xml:space="preserve">
+    <value>Конфигурация привязана к другому устройству. Попросите администратора отвязать её.</value>
+  </data>
+  <data name="Admission_AmneziaGeoRequired" xml:space="preserve">
+    <value>Сервер разрешает подключение только через AmneziaGeo. Обновите приложение и попробуйте снова.</value>
+  </data>
+  <data name="Admission_AdmissionUnavailable" xml:space="preserve">
+    <value>Не удалось подтвердить доступ к серверу. Попробуйте снова или обратитесь к администратору.</value>
+  </data>
 </root>

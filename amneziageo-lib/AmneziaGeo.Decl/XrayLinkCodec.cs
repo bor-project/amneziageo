@@ -212,6 +212,43 @@ public static class XrayLinkCodec
         return source[..query] + suffix + source[end..];
     }
 
+    public static string? WithCredential(string text, string credential)
+    {
+        if (credential.Length is 0 or > 1024 || credential.Any(char.IsControl)
+            || !TryRead(text, out var endpoint))
+        {
+            return null;
+        }
+
+        var source = text.TrimStart('\uFEFF');
+        var updated = string.Empty;
+        if (endpoint.Scheme == "vmess")
+        {
+            if (!XrayVmessLink.TryParse(source, out _, out var fields))
+            {
+                return null;
+            }
+
+            fields.Remove(Hello);
+            fields["id"] = JsonSerializer.SerializeToElement(credential, XrayLinkJsonContext.Default.String);
+            updated = XrayVmessLink.Encode(fields);
+        }
+        else
+        {
+            var password = Uri.EscapeDataString(credential);
+            var plain = endpoint.OriginalString;
+            var at = plain.IndexOf('@');
+            if (at < 0)
+            {
+                return null;
+            }
+
+            updated = $"{endpoint.Scheme}://{password}{plain[at..]}";
+        }
+
+        return TryRead(updated, out var verified) && Credential(verified) == credential ? updated : null;
+    }
+
     public static bool TryReplaceAddress(
         string raw,
         string host,

@@ -284,6 +284,10 @@ public sealed partial class SubscriptionRefreshTests
 
         private void CheckIdentity(HttpRequestMessage request)
         {
+            var client = Header(request, "X-AmneziaGeo-Client");
+            var connecting = request.Headers.Contains("X-AmneziaGeo-Connect");
+            Assert.Equal("1", client);
+            Assert.False(connecting);
             var authorization = Header(request, "Authorization");
             var expected = $"Bearer {Token}";
             Assert.Equal(expected, authorization);
@@ -392,8 +396,13 @@ public sealed partial class SubscriptionRefreshTests
 
         public string ExportLegacy()
         {
-            var fingerprint = XrayHelloVerifier.Fingerprint(Vless);
             var profile = Guid.Parse(LegacyXray[5..]);
+            return ExportTicket(profile);
+        }
+
+        public string ExportTicket(Guid profile)
+        {
+            var fingerprint = XrayHelloVerifier.Fingerprint(Vless);
             var subscription = new string('a', 64);
             var credential = new string('b', 64);
             var ticket = new

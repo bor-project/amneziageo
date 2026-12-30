@@ -2033,6 +2033,11 @@ internal sealed partial class LinuxAgent : IDisposable
 
             _connectFailed = true;
             _connectFailReason = refusal.Reason.ToString();
+            if (AdmissionFailure.IsDenied(refusal.Reason))
+            {
+                _desiredConnected = false;
+            }
+
             _connectFailDetail = refusal.Detail;
             _boundStatus = ConnectionStatus.Failed;
             _nextRetryUtc = DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
@@ -2074,9 +2079,27 @@ internal sealed partial class LinuxAgent : IDisposable
         return new IpcAck(true, IpcMessage.Key("Agent_ConnectWaiting"));
     }
 
-    private async Task<TunnelFailure?> StartOriginalAsync(string configName, string config, TunnelRouting routing,
-        TunnelOptions options, IReadOnlyList<ProxyReference>? candidates, TransportProxyCatalog catalog, CancellationToken ct)
+    private async Task<TunnelFailure?> StartOriginalAsync(
+        string configName,
+        string config,
+        TunnelRouting routing,
+        TunnelOptions options,
+        IReadOnlyList<ProxyReference>? candidates,
+        TransportProxyCatalog catalog,
+        CancellationToken ct)
     {
+        var offer = options.Offer ?? ServerOffer.None;
+        try
+        {
+            config = await _offers.AuthorizeConnectionAsync(configName, config, offer, ct).ConfigureAwait(false);
+        }
+        catch (AdmissionException ex)
+        {
+            _log.Error("agent", "connection admission denied", ex);
+            var message = IpcMessage.Key(ex.Message);
+            return new TunnelFailure(ex.Reason, message);
+        }
+
         if (XrayClientProfile.IsConfig(config))
         {
             return await _tunnel.UpAsync(config, routing, options, ct).ConfigureAwait(false);

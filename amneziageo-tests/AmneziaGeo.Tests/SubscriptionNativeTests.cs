@@ -253,6 +253,7 @@ public sealed partial class SubscriptionRefreshTests
         private string? _device;
         public ProfilePolicy? NorthPolicy { get; set; }
         public bool RequestedSettings { get; private set; }
+        public bool ClientOnly { get; private set; }
         public string NorthName { get; set; } = "North";
         public string NorthLinks { get; set; } = Vless + "\n" + Alternate;
         public string SouthLinks { get; set; } = Other;
@@ -283,6 +284,8 @@ public sealed partial class SubscriptionRefreshTests
             var uri = request.RequestUri!;
             if (uri.AbsoluteUri == NativeUrl)
             {
+                ClientOnly = request.Headers.TryGetValues("X-AmneziaGeo-Client", out var clients)
+                    && clients.Single() == "1" && !request.Headers.Contains("X-AmneziaGeo-Connect");
                 RequestedSettings = request.Headers.TryGetValues(ProfilePolicy.Header, out var values)
                     && values.Single() == "v1";
             }

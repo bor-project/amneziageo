@@ -1098,10 +1098,31 @@ public sealed partial class GeoVpnService : VpnService
     {
         _dialNode = null;
         var activePlan = plan.WithServer(request.ServerPlan);
-        if (XrayClientProfile.Read(request.Config) is { } xray)
+        if (Application is not IVpnAdmission admission)
         {
-            return await BringUpXrayAsync(activePlan, request, xray, ct).ConfigureAwait(false);
+            return DialOutcome.Failed(ConnectFailureReason.AdmissionUnavailable, nameof(ConnectFailureReason.AdmissionUnavailable));
         }
+
+        if (XrayClientProfile.IsConfig(request.Config))
+        {
+            try
+            {
+                var authorized = await admission.AuthorizeAsync(request, OpenAsync, ct).ConfigureAwait(false);
+                var xray = XrayClientProfile.Read(authorized);
+                if (xray is null)
+                {
+                    return DialOutcome.Failed(ConnectFailureReason.ConfigInvalid);
+                }
+
+                return await BringUpXrayAsync(activePlan, request, xray, ct).ConfigureAwait(false);
+            }
+            catch (AdmissionException ex)
+            {
+                return Refused(ex);
+            }
+        }
+
+        var original = request.Config;
 
         if (VpnBridge.ReadRequest() is { } current && current.SessionId == request.SessionId && current.Config == request.Config)
         {
@@ -1182,21 +1203,37 @@ public sealed partial class GeoVpnService : VpnService
             throw new IOException("VPN service unreachable");
         }
 
-        Task<DialOutcome> OriginalAsync(CancellationToken token)
+        static DialOutcome Refused(AdmissionException ex)
+        {
+            global::Android.Util.Log.Warn("GeoVpnService", "connection admission denied", ex);
+            var reason = ex.Reason.ToString();
+            return DialOutcome.Failed(ex.Reason, reason);
+        }
+
+        async Task<DialOutcome> OriginalAsync(CancellationToken token)
         {
             if (request.TransportProxyFault is { Length: > 0 } fault)
             {
-                return Task.FromResult(DialOutcome.Failed(ConnectFailureReason.TransportRejected, fault));
+                return DialOutcome.Failed(ConnectFailureReason.TransportRejected, fault);
+            }
+
+            try
+            {
+                original = await admission.AuthorizeAsync(request, OpenAsync, token).ConfigureAwait(false);
+            }
+            catch (AdmissionException ex)
+            {
+                return Refused(ex);
             }
 
             return request.ProxyCandidates is { } candidates
-                ? ProxyFailover.RunAsync(candidates, RotateAsync, (candidate, outcome) => Tell(
-                    $"{request.Name}: proxy {candidate.Record.Reference.Source}/{candidate.Record.Reference.Id} failed with {outcome.Reason}"), token)
-                : BringUpSelectedAsync(request.TransportProxy, token);
+                ? await ProxyFailover.RunAsync(candidates, RotateAsync, (candidate, outcome) => Tell(
+                    $"{request.Name}: proxy {candidate.Record.Reference.Source}/{candidate.Record.Reference.Id} failed with {outcome.Reason}"), token).ConfigureAwait(false)
+                : await BringUpSelectedAsync(request.TransportProxy, token).ConfigureAwait(false);
         }
 
         Task<DialOutcome> BringUpSelectedAsync(ResolvedTransportProxy? candidate, CancellationToken token) =>
-            BringUpAsync(activePlan, request.Config, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
+            BringUpAsync(activePlan, original, request.Name, request.AppMode, request.AppList, request.Mtu, request.MtuMode,
                 request.Ipv6, request.WsHost, request.WsPort, request.WsOffered, request.EngineLog, request.DirectTcp,
                 request.ExcludeRoutes, request.BypassApps, request.LocalInTunnel, signal, repair && nodes.Length < 2, token,
                 request.VpnDns, request.VpnDnsNetwork, candidate, request.SessionId);

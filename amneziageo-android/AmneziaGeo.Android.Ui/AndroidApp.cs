@@ -2,6 +2,10 @@ using Android.App;
 using Android.Runtime;
 using Avalonia;
 using Avalonia.Android;
+using AmneziaGeo.Android.Engine;
+using AmneziaGeo.Dal;
+using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using AmneziaGeo.Ui.Services;
 
 namespace AmneziaGeo.Android.Ui;
@@ -10,7 +14,7 @@ namespace AmneziaGeo.Android.Ui;
 /// Приложение Android: поднимает Avalonia в процессе окна, окно строит первая активность.
 /// </summary>
 [Application]
-public sealed class AndroidApp : AvaloniaAndroidApplication<App>
+public sealed class AndroidApp : AvaloniaAndroidApplication<App>, IVpnAdmission
 {
     /// <summary>
     /// ctor
@@ -35,6 +39,26 @@ public sealed class AndroidApp : AvaloniaAndroidApplication<App>
         }
 
         base.OnCreate();
+    }
+
+    async Task<string> IVpnAdmission.AuthorizeAsync(
+        VpnRequest request,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect,
+        CancellationToken ct)
+    {
+        var folder = FilesDir?.AbsolutePath ?? ".";
+        var path = Path.Combine(folder, "state.db");
+        var store = new SqliteStateStore(path);
+        var offers = new ServerOffers(store, ask: (point, token) => ServerHello.AskAsync(point, connect, token));
+        var cached = await offers.OfferAsync(request.Name, request.Config, ct).ConfigureAwait(false);
+        return await offers.AuthorizeConnectionAsync(request.Name, request.Config, cached, ct, Read, connect)
+            .ConfigureAwait(false);
+
+        string? Read(string name)
+        {
+            var current = VpnBridge.ReadRequest();
+            return current?.SessionId == request.SessionId && current.Name == name ? current.Config : null;
+        }
     }
 
     /// <summary>

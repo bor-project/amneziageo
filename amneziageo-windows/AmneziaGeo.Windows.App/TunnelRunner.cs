@@ -266,6 +266,19 @@ internal sealed partial class TunnelRunner(
         var transport = await store.GetConfigTransportAsync(name).ConfigureAwait(false);
         var authority = await ServerOfferStore.ReadAsync(store, name, authorityText, CancellationToken.None).ConfigureAwait(false);
         var offer = linked ? ServerOffer.None : authority;
+        if (!linked)
+        {
+            var offers = new ServerOffers(store);
+            try
+            {
+                config = await offers.AuthorizeConnectionAsync(name, original, offer, ct).ConfigureAwait(false);
+            }
+            catch (AdmissionException ex)
+            {
+                throw new ConnectFailureException(ex.Reason, ex.Message, ex);
+            }
+        }
+
         var dnsChoice = await store.GetConfigDnsAsync(name).ConfigureAwait(false);
         var effectiveProfile = ClientProfileSettings.Resolve(name, authorityText, transport, dnsChoice, authority);
         transport = effectiveProfile.Transport;

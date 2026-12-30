@@ -1827,6 +1827,10 @@ internal partial class ConnectionViewModel : ViewModelBase
         {
             "ConfigMissing" => "MainVm_NoticeConnectFailed_ConfigMissing",
             "ServerRoutesUnavailable" => "ServerRoutes_Unavailable",
+            "DeviceIdRequired" => "Admission_DeviceIdRequired",
+            "DeviceMismatch" => "Admission_DeviceMismatch",
+            "AmneziaGeoRequired" => "Admission_AmneziaGeoRequired",
+            "AdmissionUnavailable" => "Admission_AdmissionUnavailable",
             "ServiceStartFailed" => "MainVm_NoticeConnectFailed_ServiceStartFailed",
             "ServiceLaunchFailed" => "MainVm_NoticeConnectFailed_ServiceLaunchFailed",
             "UnderlayUnreachable" => "MainVm_NoticeConnectFailed_UnderlayUnreachable",

@@ -23,6 +23,8 @@ public sealed record ServiceTarget(string Host, int Port, string PrivateKey, str
     public string TlsName { get; init; } = string.Empty;
     public string TlsPin { get; init; } = string.Empty;
     public bool InsideTunnel { get; init; }
+    public bool Connecting { get; init; }
+    public string? AdmissionDevice { get; init; }
 
     /// <summary>
     /// Where the services answer plain inside the tunnel; empty for the address of the Endpoint.

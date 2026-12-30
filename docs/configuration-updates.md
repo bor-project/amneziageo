@@ -6,6 +6,38 @@ Windows and Linux agents run scheduled checks at startup and while the agent is 
 
 See [Settings for a VPN profile](profile-settings.md) for recommendations, required values and update handling.
 
+## Device binding and client restrictions
+
+The server administrator can turn on device binding, restrict a configuration to AmneziaGeo,
+or use both controls. Both are off by default. Importing a profile, refreshing a subscription
+and checking routes do not claim a device binding. The first authorized connection attempt
+claims it, even if the network later prevents the tunnel from starting. A personal subscription
+can still have its own enrollment and approval process.
+
+Windows, Linux and Android use a random identifier stored in the installation's private state.
+This identifier can change when you reinstall the app or clear its data. Android and Android TV
+need no additional permission for it. If the server reports a different device, ask the
+administrator to unlink the old installation, then connect from the intended device first.
+Unlinking leaves device binding enabled. Anyone with the configuration could attempt to
+claim it while it is unbound.
+
+The agent requests access from the profile's hello service before starting a protected
+tunnel. For AmneziaWG, the agent sends the installation identifier inside the encrypted
+request only after the server has confirmed the device requirement. Signed Xray links
+use their verified HTTPS endpoint. Xray tickets delivered in a subscription must match
+the profile and publisher host. A personal subscription also verifies the issuer and
+signing key against its manifest. Keep the complete link when importing a signed profile.
+
+The access check supplies the running tunnel's AmneziaWG preshared key or Xray credential.
+The saved profile, update history and Android restart request keep the original configuration.
+Android checks again when restoring a session. A refusal stops the attempt and shows a
+message. If the agent cannot confirm access for a known restricted profile, check that the
+server's hello endpoint is reachable and try again. An ordinary configuration without a
+restriction continues to use its original keys.
+
+The installation identifier and client metadata describe the requesting app. They do
+not attest the physical device or prove that a modified client is genuine.
+
 ## Server routes
 
 Open a configuration and choose **Show** in the **Routing** row. The switch chooses the routing

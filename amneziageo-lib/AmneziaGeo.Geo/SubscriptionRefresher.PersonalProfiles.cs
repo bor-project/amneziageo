@@ -215,7 +215,8 @@ public sealed partial class SubscriptionRefresher
         }
 
         var file = await ReadPersonalFileAsync(run, item, access, ct).ConfigureAwait(false);
-        var text = DecodePersonalFile(item, file, current);
+        var invitation = PersonalInvitation.Parse(source.Personal!.Invitation);
+        var text = DecodePersonalFile(item, file, current, manifest, invitation.Endpoint);
         if (OfferedRoutes.Required(text) && item.Routes is not { State: "ready" })
         {
             throw InvalidSnapshot();
@@ -384,7 +385,12 @@ public sealed partial class SubscriptionRefresher
         return StrictUtf8.GetString(bytes);
     }
 
-    private static string DecodePersonalFile(PersonalItem item, string file, string? current)
+    private static string DecodePersonalFile(
+        PersonalItem item,
+        string file,
+        string? current,
+        PersonalManifest manifest,
+        Uri publisher)
     {
         var xray = item.Protocol == "xray";
         if (!xray && (!file.StartsWith("vpn://", StringComparison.Ordinal) || file.Any(char.IsWhiteSpace)))
@@ -392,7 +398,8 @@ public sealed partial class SubscriptionRefresher
             throw InvalidSnapshot();
         }
 
-        var selected = xray ? SelectVariant(file, current, string.Empty) : file;
+        var member = $"xray-{item.Id:D}";
+        var selected = xray ? SelectVariant(file, current, string.Empty, member, publisher, manifest) : file;
         var decoded = VpnLinkCodec.TryDecode(selected) ?? throw InvalidSnapshot();
         if (XrayClientProfile.IsConfig(decoded.ConfText) != xray)
         {

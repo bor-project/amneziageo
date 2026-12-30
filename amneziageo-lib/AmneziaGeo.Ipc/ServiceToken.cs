@@ -132,6 +132,16 @@ public static class ServiceToken
             writer.WriteStartObject();
             writer.WriteBoolean("disconnect", point.TakesSignal);
             writer.WriteBoolean("takesRoutingSignal", point.TakesRoutingSignal);
+            if (point.Connecting)
+            {
+                writer.WriteBoolean("connect", true);
+                writer.WriteString("client", "AmneziaGeo");
+                if (point.AdmissionDevice is { } hwid)
+                {
+                    writer.WriteString("hwid", hwid);
+                }
+            }
+
             if (transport is { } claim)
             {
                 writer.WritePropertyName("vpnTransport");

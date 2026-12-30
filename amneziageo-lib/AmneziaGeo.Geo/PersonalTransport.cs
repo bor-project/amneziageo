@@ -204,6 +204,7 @@ internal sealed class PersonalTransport
     {
         var hwid = await XrayOrigin.HwidAsync(_store, ct).ConfigureAwait(false);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _invitation.Token);
+        request.Headers.Add("X-AmneziaGeo-Client", "1");
         request.Headers.Add("X-Hwid", hwid);
         request.Headers.Add("X-AmneziaGeo-Installation", _installation);
 

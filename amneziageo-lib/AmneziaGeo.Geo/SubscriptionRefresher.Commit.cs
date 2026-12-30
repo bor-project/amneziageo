@@ -149,6 +149,7 @@ public sealed partial class SubscriptionRefresher
         var changes = new List<CatalogEdit>();
         var missing = new List<string>();
         var complete = true;
+        var publisher = new Uri(subscription.Url);
         var entries = snapshot.Profiles;
         for (var index = 0; index < entries.Count; index++)
         {
@@ -204,7 +205,7 @@ public sealed partial class SubscriptionRefresher
             }
 
             var text = profile.Variants.Length > 0
-                ? SelectVariant(profile.Variants, current, profile.Allowed)
+                ? SelectVariant(profile.Variants, current, profile.Allowed, profile.Id, publisher)
                 : item.ConfText;
             ProfileImport.Validate(text);
             var fingerprint = ConfigurationRevision.Of(text);

@@ -142,6 +142,15 @@ internal sealed partial class TunnelRunner
         StandingRanges? Standing,
         NameTransfer Names);
 
+    internal static async Task<string> ConfirmServerRulesAsync(
+        IStateStore store,
+        string tunnelName,
+        CancellationToken ct)
+    {
+        var listId = await store.GetActiveRoutingListIdAsync(tunnelName, ct).ConfigureAwait(false);
+        return listId is null ? "ok" : "-";
+    }
+
     private async Task<bool> ChangeRulesAsync(
         RoutingCache routing,
         string tunnelName,
@@ -214,7 +223,8 @@ internal sealed partial class TunnelRunner
         CancellationToken ct)
     {
         var subnets = routes.LocalSubnets();
-        var local = PrivateNetworks.AroundLocal(current.Routes, subnets);
+        var assigned = AssignedRanges(current.Routes, _duties.CarriesDefault);
+        var local = PrivateNetworks.AroundLocal(assigned, subnets);
         var carried = local.Carried;
         var direct = current.DirectRoutes.Concat(local.Kept).ToArray();
         var edited = await store.GetRoutingListAsync(current.ListId, ct).ConfigureAwait(false);

@@ -9,20 +9,6 @@
              x:DataType="vm:ConfigItemViewModel"
              Design.DataContext="{x:Static vm:DesignData.ConfigCard}"
              Design.Width="340">
-  <UserControl.Styles>
-    <Style Selector="Border.cardtag.amneziawg">
-      <Setter Property="Background" Value="{DynamicResource AgProfileWgTint}" />
-    </Style>
-    <Style Selector="Border.cardtag.amneziawg TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource AgProfileWgText}" />
-    </Style>
-    <Style Selector="Border.cardtag.xray">
-      <Setter Property="Background" Value="{DynamicResource AgProfileXrayTint}" />
-    </Style>
-    <Style Selector="Border.cardtag.xray TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
-    </Style>
-  </UserControl.Styles>
   <!-- Действия карточки стоят на кнопках. На телевизоре тело служит входом, дальше пульт ходит
        по этим же контролам. -->
   <Button x:Name="FacePart" Classes="serverrow noclick" VerticalAlignment="Stretch" VerticalContentAlignment="Stretch">
@@ -130,7 +116,7 @@
                 <ContentControl x:Name="ExtrasPart" Margin="0,0,8,0" VerticalAlignment="Center"
                                 Content="{Binding $parent[controls:CatalogCard].Extras}"
                                 IsVisible="{Binding $parent[controls:CatalogCard].Extras, Converter={x:Static ObjectConverters.IsNotNull}}" />
-                <controls:CardTags x:Name="TagsPart" Tags="{Binding Tags}" VerticalAlignment="Center" />
+                <controls:CardTags Classes="protocols" x:Name="TagsPart" Tags="{Binding Tags}" VerticalAlignment="Center" />
               </WrapPanel>
               <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
                 <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"

@@ -10,6 +10,26 @@
     <Style Selector="Button.cardtagbtn.plain:disabled">
       <Setter Property="Opacity" Value="1" />
     </Style>
+    <Style Selector="controls|CardTags.protocols Border.cardtag.amneziawg">
+      <Setter Property="Background" Value="{DynamicResource AgProfileWgTint}" />
+    </Style>
+    <Style Selector="controls|CardTags.protocols Border.cardtag.amneziawg TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileWgText}" />
+    </Style>
+    <Style Selector="controls|CardTags.protocols Border.cardtag.xray">
+      <Setter Property="Background" Value="{DynamicResource AgProfileXrayTint}" />
+    </Style>
+    <Style Selector="controls|CardTags.protocols Border.cardtag.xray TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource AgProfileXrayText}" />
+    </Style>
+    <Style Selector="controls|CardTags.aligned Border.cardtag">
+      <Setter Property="Width" Value="88" />
+      <Setter Property="Height" Value="20" />
+    </Style>
+    <Style Selector="controls|CardTags.aligned Border.cardtag TextBlock">
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
   </UserControl.Styles>
   <!-- Плашки режимов карточки: включённый режим носит цвет действия, выключенный уходит в серое. Ряд
        выкладывается по порядку, что не влезло, переносится на следующую строку. -->

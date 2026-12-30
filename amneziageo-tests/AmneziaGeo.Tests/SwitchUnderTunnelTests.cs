@@ -74,6 +74,65 @@ public sealed class SwitchUnderTunnelTests
         Assert.DoesNotContain(Disconnect, link.Sent);
     }
 
+    [Fact]
+    public void ServerChoicesFollowProfileTypeWithoutChangingSelection()
+    {
+        var link = new Recorder();
+        var host = Window(link);
+        var options = host.Config.HomeConfigOptions;
+        var placeholder = options[0];
+        var home = options[1];
+        var office = options[2];
+        Assert.Null(placeholder.Config);
+        Assert.True(placeholder.IsNone);
+        Assert.Same(home, host.Home.ActiveConfigChoice);
+        Assert.Same(home.Config, host.Home.ActiveConfig);
+        var original = Assert.Single(home.Config!.ProfileTags);
+        Assert.Equal(ProfileTag.AmneziaWg, original.Profile);
+
+        var snapshot = Snapshot(active: true);
+        var changed = snapshot.Configs[0] with { IsXray = true };
+        var updated = snapshot with { Configs = [snapshot.Configs[1], changed] };
+        host.Config.Apply(updated);
+        host.Home.Apply(updated);
+
+        Assert.Same(placeholder, options[0]);
+        Assert.Same(office, options[1]);
+        Assert.Same(home, options[2]);
+        Assert.Same(home, host.Home.ActiveConfigChoice);
+        var first = Assert.Single(office.Config!.ProfileTags);
+        var second = Assert.Single(home.Config.ProfileTags);
+        Assert.Equal(ProfileTag.AmneziaWg, first.Profile);
+        Assert.Equal(ProfileTag.Xray, second.Profile);
+        Assert.Equal("home", home.Name);
+        Assert.DoesNotContain(link.Sent, command => command.StartsWith(IpcContract.OpSelectConfig, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RebuildingServerRowsRefreshesBothPickers()
+    {
+        var link = new Recorder();
+        var host = Window(link);
+        var config = host.Config;
+        var previous = config.HomeConfigOptions[1];
+        var snapshot = Snapshot(active: true);
+        var changed = snapshot.Configs[0] with { IsXray = true };
+        var updated = snapshot with { Configs = [changed, snapshot.Configs[1]] };
+
+        config.Configs.Clear();
+        config.Apply(updated);
+        host.Home.Apply(updated);
+
+        var current = config.HomeConfigOptions[1];
+        Assert.NotSame(previous, current);
+        Assert.Same(current, host.Home.ActiveConfigChoice);
+        Assert.Same(config.Configs[0], current.Config);
+        Assert.Same(current.Config, config.ProbeConfigOptions[0].Config);
+        var tag = Assert.Single(current.Config!.ProfileTags);
+        Assert.Equal(ProfileTag.Xray, tag.Profile);
+        Assert.DoesNotContain(link.Sent, command => command.StartsWith(IpcContract.OpSelectConfig, StringComparison.Ordinal));
+    }
+
     // The window of an agent whose tunnel stands on the configuration "home".
     private static MainWindowViewModel Window(Recorder link)
     {

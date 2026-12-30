@@ -78,6 +78,7 @@ internal sealed class AgentControl
     }
 
     private volatile bool _connected;
+    private volatile bool _retryingWintun;
     private volatile bool _trafficHeld;
     private volatile ActiveVpnPeer? _activeVpnPeer;
     private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
@@ -170,6 +171,7 @@ internal sealed class AgentControl
         _activeVpnPeer = value && config is not null && activeVpnNode is not null
             ? new ActiveVpnPeer(config, activeVpnNode) : null;
         _connected = value;
+        _retryingWintun = false;
         _trafficHeld = false;
         if (value)
         {
@@ -351,12 +353,25 @@ internal sealed class AgentControl
         ct.ThrowIfCancellationRequested();
     }
 
-    public async Task WaitForConnectOutcomeAsync(TimeSpan timeout, CancellationToken ct)
+    internal void BeginWintunRetry() => _retryingWintun = true;
+
+    internal void EndWintunRetry()
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(timeout);
-        var token = deadline.Token;
-        while (!token.IsCancellationRequested)
+        if (_retryingWintun)
+        {
+            _retryingWintun = false;
+            SignalStatus();
+        }
+    }
+
+    public async Task WaitForConnectOutcomeAsync(
+        TimeSpan timeout,
+        TimeSpan wintunLimit,
+        TimeProvider clock,
+        CancellationToken ct)
+    {
+        var started = clock.GetTimestamp();
+        while (!ct.IsCancellationRequested)
         {
             var update = StatusToken;
             if (Connected || ConnectFailed || RetryAttempt > 0)
@@ -364,10 +379,18 @@ internal sealed class AgentControl
                 return;
             }
 
-            using var wake = CancellationTokenSource.CreateLinkedTokenSource(token, update);
+            var elapsed = clock.GetElapsedTime(started);
+            var limit = elapsed >= timeout && _retryingWintun ? wintunLimit : timeout;
+            var remaining = limit - elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(ct, update);
             try
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, wake.Token).ConfigureAwait(false);
+                await Task.Delay(remaining, clock, wake.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (wake.IsCancellationRequested)
             {

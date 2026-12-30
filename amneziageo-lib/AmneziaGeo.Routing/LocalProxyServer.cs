@@ -643,13 +643,10 @@ public sealed class LocalProxyServer : IDisposable
             return;
         }
 
-        using (link)
+        using (new ActiveDestination(this, link))
         {
-            _open.TryAdd(link.Socket, 0);
-            Interlocked.Increment(ref _served);
             await SendAsync(client, Reply(ReplyOk), ct).ConfigureAwait(false);
             await ExchangeAsync(client, link, ct).ConfigureAwait(false);
-            _open.TryRemove(link.Socket, out _);
         }
     }
 
@@ -915,10 +912,8 @@ public sealed class LocalProxyServer : IDisposable
                 return;
             }
 
-            using (link)
+            using (new ActiveDestination(this, link))
             {
-                _open.TryAdd(link.Socket, 0);
-                Interlocked.Increment(ref _served);
                 if (request.Connect)
                 {
                     await SendTextAsync(client, "HTTP/1.1 200 Connection established\r\n\r\n", ct).ConfigureAwait(false);
@@ -937,12 +932,35 @@ public sealed class LocalProxyServer : IDisposable
                 }
 
                 await ExchangeAsync(client, link, ct).ConfigureAwait(false);
-                _open.TryRemove(link.Socket, out _);
             }
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    // Tracks the destination for the lifetime of its link.
+    private readonly struct ActiveDestination : IDisposable
+    {
+        private readonly LocalProxyServer _server;
+        private readonly IProxyLink _link;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public ActiveDestination(LocalProxyServer server, IProxyLink link)
+        {
+            _server = server;
+            _link = link;
+            _server._open.TryAdd(link.Socket, 0);
+            Interlocked.Increment(ref _server._served);
+        }
+
+        public void Dispose()
+        {
+            _server._open.TryRemove(_link.Socket, out _);
+            _link.Dispose();
         }
     }
 

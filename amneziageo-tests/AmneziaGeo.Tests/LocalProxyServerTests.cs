@@ -147,6 +147,47 @@ public sealed class LocalProxyServerTests : IDisposable
         Assert.Equal("ping", Encoding.ASCII.GetString(await ReadAsync(client, 4)));
     }
 
+#pragma warning disable xUnit1030
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClientDisconnectBeforeReply_ReleasesTheDestinationBeforeStopping(bool socks)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var upstream = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await upstream.ConnectAsync(_destination.EndPoint, ct).ConfigureAwait(false);
+        var outbound = new InterruptedSession(upstream);
+        var options = Options();
+        var server = new LocalProxyServer(outbound, _ => { }, outbound.AcceptAsync);
+        _servers.Add(server);
+        var started = server.Apply(options);
+        Assert.True(started);
+
+        var port = socks ? options.SocksPort : options.HttpPort;
+        var client = await DialAsync(port).ConfigureAwait(false);
+        if (socks)
+        {
+            var greeting = new byte[] { 5, 1, 0 };
+            await client.SendAsync(greeting, SocketFlags.None, ct).ConfigureAwait(false);
+            var answer = await ReadAsync(client, 2).ConfigureAwait(false);
+            Assert.Equal([5, 0], answer);
+            var request = Request("example.test", 443);
+            await client.SendAsync(request, SocketFlags.None, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            const string request = "CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n";
+            await SendTextAsync(client, request).ConfigureAwait(false);
+        }
+
+        var timeout = TimeSpan.FromSeconds(5);
+        await outbound.Returned.WaitAsync(timeout, ct).ConfigureAwait(false);
+        Assert.True(server.Running);
+        server.Stop();
+        Assert.False(upstream.SafeHandle.IsClosed);
+    }
+#pragma warning restore xUnit1030
+
     [Fact]
     public async Task HttpRequest_ReachesTheDestinationInOriginForm()
     {
@@ -1184,6 +1225,51 @@ public sealed class LocalProxyServerTests : IDisposable
             _cts.Cancel();
             _listener.Dispose();
             _cts.Dispose();
+        }
+    }
+
+    // Returns a borrowed socket after the client disconnects.
+    private sealed class InterruptedSession : IProxyOutbound, IProxyLink
+    {
+        private readonly TaskCompletionSource _returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Socket? _client;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public InterruptedSession(Socket upstream)
+        {
+            Socket = upstream;
+        }
+
+        public Socket Socket { get; }
+
+        public Task Returned => _returned.Task;
+
+        public async ValueTask<Socket> AcceptAsync(Socket listener, CancellationToken ct)
+        {
+            var client = await listener.AcceptAsync(ct).ConfigureAwait(false);
+            _client = client;
+            return client;
+        }
+
+        public Task<(IProxyLink? Link, ProxyOutcome Outcome)> ConnectAsync(
+            string host,
+            int port,
+            CancellationToken ct)
+        {
+            _client!.Dispose();
+            var destination = ((IProxyLink?)this, ProxyOutcome.Ok);
+            return Task.FromResult(destination);
+        }
+
+        public void Count(int bytes)
+        {
+        }
+
+        public void Dispose()
+        {
+            _returned.TrySetResult();
         }
     }
 

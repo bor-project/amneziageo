@@ -1751,17 +1751,20 @@ internal partial class ConfigViewModel : ViewModelBase
 
     private void ReconcileConfigOptions()
     {
-        ReconcileOptions(HomeConfigOptions, 1);
-        ReconcileOptions(ProbeConfigOptions, 0);
+        var rows = Configs.ToDictionary(row => row.Name, StringComparer.Ordinal);
+        ReconcileOptions(HomeConfigOptions, 1, rows);
+        ReconcileOptions(ProbeConfigOptions, 0, rows);
     }
 
-    // Mirrors the config names onto an option list, leaving the synthetic rows before head untouched.
-    private void ReconcileOptions(ObservableCollection<ConfigChoice> options, int head)
+    private void ReconcileOptions(
+        ObservableCollection<ConfigChoice> options,
+        int head,
+        IReadOnlyDictionary<string, ConfigItemViewModel> rows)
     {
-        var present = _configNames.ToHashSet(StringComparer.Ordinal);
         for (var i = options.Count - 1; i >= head; i--)
         {
-            if (!present.Contains(options[i].Name))
+            var option = options[i];
+            if (!rows.TryGetValue(option.Name, out var row) || !ReferenceEquals(row, option.Config))
             {
                 options.RemoveAt(i);
             }
@@ -1769,12 +1772,12 @@ internal partial class ConfigViewModel : ViewModelBase
 
         for (var i = 0; i < _configNames.Count; i++)
         {
-            var name = _configNames[i];
+            var config = rows[_configNames[i]];
             var slot = head + i;
-            var existing = options.Skip(head).FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.Ordinal));
+            var existing = options.Skip(head).FirstOrDefault(option => ReferenceEquals(option.Config, config));
             if (existing is null)
             {
-                var choice = new ConfigChoice(name);
+                var choice = new ConfigChoice(config);
                 var insertAt = Math.Min(slot, options.Count);
                 options.Insert(insertAt, choice);
                 continue;

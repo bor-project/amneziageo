@@ -3,38 +3,25 @@ using AmneziaGeo.Localization;
 namespace AmneziaGeo.Ui.ViewModels;
 
 /// <summary>
-/// The kind of a ConfigChoice exposed to the home config combo.
+/// A server option backed by its live configuration row.
 /// </summary>
-internal enum ConfigChoiceKind
+internal sealed record ConfigChoice
 {
     /// <summary>
-    /// A real, persisted config selected by its name.
+    /// ctor
     /// </summary>
-    Real,
+    public ConfigChoice(ConfigItemViewModel? config)
+    {
+        Config = config;
+    }
 
-    /// <summary>
-    /// The synthetic "no config" choice (nothing selected yet).
-    /// </summary>
-    None,
-}
+    public static ConfigChoice None { get; } = new(config: null);
 
-/// <summary>
-/// A config pick for the home config combo box. A config's identity is its name; the synthetic "none" choice is distinguished by Kind.
-/// </summary>
-internal sealed record ConfigChoice(string Name, ConfigChoiceKind Kind = ConfigChoiceKind.Real)
-{
-    /// <summary>
-    /// The synthetic "no config" choice.
-    /// </summary>
-    public static ConfigChoice None { get; } = new(Loc.Instance.Get("ConfigChoice_NoneLabel"), ConfigChoiceKind.None);
+    public ConfigItemViewModel? Config { get; }
 
-    /// <summary>
-    /// True for the synthetic "no config" choice.
-    /// </summary>
-    public bool IsNone => Kind == ConfigChoiceKind.None;
+    public string Name => Config?.Name ?? Loc.Instance.Get("ConfigChoice_NoneLabel");
 
-    /// <summary>
-    /// True for a real, persisted config.
-    /// </summary>
-    public bool IsReal => Kind == ConfigChoiceKind.Real;
+    public bool IsNone => Config is null;
+
+    public bool IsReal => Config is not null;
 }

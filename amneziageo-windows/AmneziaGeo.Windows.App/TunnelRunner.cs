@@ -307,7 +307,8 @@ internal sealed partial class TunnelRunner(
         // The ranges of this tunnel's share, cut around the networks this machine stands in.
         var requested = serverRoutes ? serverPlan!.Addresses : geo?.Routes ?? [];
         var subnets = routes.LocalSubnets();
-        var aroundLocal = PrivateNetworks.AroundLocal(requested, subnets);
+        var assigned = AssignedRanges(requested, duties.CarriesDefault);
+        var aroundLocal = PrivateNetworks.AroundLocal(assigned, subnets);
         var carriedRoutes = aroundLocal.Carried;
         if (aroundLocal.Left.Count > 0)
         {
@@ -509,33 +510,13 @@ internal sealed partial class TunnelRunner(
         // contact. Materializing a geo database up front is what put thousands of routes on the adapter.
         var startupRoutes = geoSplit ? resolverRoutes.Union(standing.All).ToList() : geoRoutes;
         var declaredRoutes = serverRoutes ? carriedRoutes : _xray?.DefaultRoutes ?? WgConfigEditor.GetAllowedIps(config);
-        var allowedIps = AllowedIpsResolver.Build(geoSplit, declaredRoutes, startupRoutes);
-        if (stripV6)
+        var allowedIps = StartupAllowedIps(geoSplit, declaredRoutes, startupRoutes, services.Routes, stripV6, duties.CarriesDefault);
+        if (stripV6 && !isXray)
         {
-            // v4-only tunnel: strip IPv6 routes and the IPv6 interface Address so the adapter is purely v4
-            // (a dangling v6 adapter address with no v6 routes is exactly the blackhole this mode avoids).
-            allowedIps = [.. allowedIps.Where(a => !a.Contains(':'))];
-            if (!isXray)
-            {
-                config = Ipv6Plan.ForTunnel(config, false);
-            }
-        }
-
-        // Split /0 into /1 halves so the engine's blanket kill-switch isn't armed.
-        allowedIps = SplitDefaultRoutes(allowedIps, duties.CarriesDefault);
-        if (!geoSplit && !duties.CarriesDefault)
-        {
-            // Everything rides the tunnel, but the default belongs to the tunnel carrying the machine: this one
-            // takes the ranges its own rules name, and they win over the default by being the longer match.
-            allowedIps = [.. allowedIps.Union(geoRoutes, StringComparer.Ordinal)];
+            config = Ipv6Plan.ForTunnel(config, false);
         }
 
         IReadOnlyList<string> fixedRoutes = geoSplit ? inboundRoutes : declaredRoutes;
-        if (!geoSplit)
-        {
-            allowedIps = [.. allowedIps.Union(services.Routes)];
-        }
-
         if (allowedIps.Count == 0 && !isXray)
         {
             // Taking the default off a tunnel whose configuration names nothing else leaves it with no ranges at
@@ -869,7 +850,7 @@ internal sealed partial class TunnelRunner(
                 {
                     if (serverRoutes)
                     {
-                        return "-";
+                        return await ConfirmServerRulesAsync(store, name, ct).ConfigureAwait(false);
                     }
 
                     var prepareOnly = op == RuntimeSnapshotPipe.OpPrepareRules;
@@ -1930,56 +1911,70 @@ internal sealed partial class TunnelRunner(
         TunnelEndpoint.Read(dial, host)
         ?? TunnelEndpoint.Ordered(await TunnelEndpoint.ResolveAsync(host, CancellationToken.None).ConfigureAwait(false)).FirstOrDefault(routes.ReachesBeside);
 
-    /// <summary>
-    /// Splits /0 into /1 halves so the engine's blanket kill-switch isn't armed. A tunnel that does not carry
-    /// the default keeps neither the halves nor /0, so what no rule names stays off it.
-    /// </summary>
-    internal static IReadOnlyList<string> SplitDefaultRoutes(IReadOnlyList<string> allowedIps, bool carriesDefault)
+    internal static IReadOnlyList<string> StartupAllowedIps(
+        bool split,
+        IReadOnlyList<string> declared,
+        IReadOnlyList<string> startup,
+        IReadOnlyList<string> services,
+        bool stripV6,
+        bool carriesDefault)
     {
-        var result = new List<string>();
-
-        static void AddUnique(List<string> list, string value)
+        var allowed = AllowedIpsResolver.Build(split, declared, startup);
+        if (!split)
         {
-            if (!list.Contains(value))
-            {
-                list.Add(value);
-            }
+            var extra = carriesDefault ? services : startup;
+            allowed = [.. allowed.Union(extra, StringComparer.Ordinal)];
         }
 
-        foreach (var cidr in allowedIps)
+        if (stripV6)
+        {
+            allowed = [.. allowed.Where(route => !route.Contains(':'))];
+        }
+
+        return SplitDefaultRoutes(allowed, carriesDefault);
+    }
+
+    internal static IReadOnlyList<string> AssignedRanges(
+        IReadOnlyList<string> ranges,
+        bool carriesDefault)
+    {
+        if (carriesDefault)
+        {
+            return ranges;
+        }
+
+        return [.. ranges.Where(range => range.Trim() is not (
+            "0.0.0.0/0" or "::/0" or "0.0.0.0/1" or "128.0.0.0/1" or "::/1" or "8000::/1"))];
+    }
+
+    /// <summary>
+    /// Splits the carrier's default routes and excludes them from standby tunnels.
+    /// </summary>
+    internal static IReadOnlyList<string> SplitDefaultRoutes(
+        IReadOnlyList<string> allowedIps,
+        bool carriesDefault)
+    {
+        var assigned = AssignedRanges(allowedIps, carriesDefault);
+        var result = new List<string>();
+        foreach (var cidr in assigned)
         {
             switch (cidr.Trim())
             {
                 case "0.0.0.0/0":
-                    if (carriesDefault)
-                    {
-                        AddUnique(result, "0.0.0.0/1");
-                        AddUnique(result, "128.0.0.0/1");
-                    }
-
+                    result.Add("0.0.0.0/1");
+                    result.Add("128.0.0.0/1");
                     break;
                 case "::/0":
-                    if (carriesDefault)
-                    {
-                        AddUnique(result, "::/1");
-                        AddUnique(result, "8000::/1");
-                    }
-
-                    break;
-                case "0.0.0.0/1" or "128.0.0.0/1" or "::/1" or "8000::/1":
-                    if (carriesDefault)
-                    {
-                        AddUnique(result, cidr);
-                    }
-
+                    result.Add("::/1");
+                    result.Add("8000::/1");
                     break;
                 default:
-                    AddUnique(result, cidr);
+                    result.Add(cidr);
                     break;
             }
         }
 
-        return result;
+        return [.. result.Distinct(StringComparer.Ordinal)];
     }
 
     /// <summary>

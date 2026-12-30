@@ -380,6 +380,7 @@ internal sealed class FleetHostedService(
     // How long one server is given to come up before the next one behind it is asked for.
     private static readonly TimeSpan RaiseLimit = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan PromotionLimit = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WintunPromotionLimit = TimeSpan.FromSeconds(60);
 
     // Brings the running tunnels in line with the set.
     private async Task SyncAsync(CancellationToken ct, CancellationToken change)
@@ -616,13 +617,16 @@ internal sealed class FleetHostedService(
         FleetMember member,
         FleetLive live,
         bool changingDuties,
-        CancellationToken change)
+        CancellationToken change,
+        TimeProvider? clock = null)
     {
         var budget = StartBudget(member.Duties, changingDuties);
         var control = member.Control;
         if (budget > TimeSpan.Zero)
         {
-            await control.WaitForConnectOutcomeAsync(budget, change).ConfigureAwait(false);
+            var wintunLimit = changingDuties ? WintunPromotionLimit : budget;
+            var time = clock ?? TimeProvider.System;
+            await control.WaitForConnectOutcomeAsync(budget, wintunLimit, time, change).ConfigureAwait(false);
         }
 
         if (member.Duties.CarriesDefault && !control.CanCarry && !change.IsCancellationRequested)

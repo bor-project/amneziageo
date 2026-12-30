@@ -21,6 +21,10 @@
       <Setter Property="Background" Value="{DynamicResource AgAccentBrush}" />
       <Setter Property="Foreground" Value="White" />
     </Style>
+    <Style Selector="Button.mobile-select-option.selected :is(UserControl).protocols">
+      <Setter Property="Background" Value="{DynamicResource AgPanel2Brush}" />
+      <Setter Property="CornerRadius" Value="7" />
+    </Style>
     <Style Selector="Button.mobile-select-option:pressed">
       <Setter Property="Opacity" Value="0.72" />
     </Style>

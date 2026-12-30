@@ -1076,28 +1076,48 @@ internal sealed partial class ConfigRunner(
         return new ConnectOutcome(outcome.Up, outcome.Reason, outcome.Detail);
     }
 
-    private async Task<ConnectOutcome> TryConnectAsync(string member, string dialEndpoint, CancellationToken ct, bool rotate)
+    private async Task<ConnectOutcome> TryConnectAsync(
+        string member,
+        string dialEndpoint,
+        CancellationToken ct,
+        bool rotate)
     {
-        for (var retries = 0; ; retries++)
+        var outcome = await TryConnectOnceAsync(member, dialEndpoint, ct, rotate).ConfigureAwait(false);
+        if (!outcome.WintunCreationFailed)
         {
-            var outcome = await TryConnectOnceAsync(member, dialEndpoint, ct, rotate).ConfigureAwait(false);
-            var retry = retries + 1;
-            var delay = WintunRetryDelay(retry, outcome.WintunCreationFailed);
-            if (delay is null || ct.IsCancellationRequested)
-            {
-                return outcome;
-            }
+            return outcome;
+        }
 
-            await Task.Delay(delay.Value, ct).ConfigureAwait(false);
-            var service = serviceManager.QueryState(member);
-            var turnPath = TunnelPaths.TurnFile(member);
-            if (service != "STOPPED" || TunnelTurn.WaitFree(turnPath, TimeSpan.Zero) is null)
+        try
+        {
+            for (var retry = 1; ; retry++)
             {
-                return outcome;
-            }
+                var delay = WintunRetryDelay(retry, outcome.WintunCreationFailed);
+                if (delay is null || ct.IsCancellationRequested)
+                {
+                    return outcome;
+                }
 
-            logger.LogWarning("{Member}: restarting after Wintun creation failure, retry {Retry}/{Limit} after {DelayMs} ms",
-                member, retry, WintunQuickRetryLimit, delay.Value.TotalMilliseconds);
+                await Task.Delay(delay.Value, ct).ConfigureAwait(false);
+                var service = serviceManager.QueryState(member);
+                var turnPath = TunnelPaths.TurnFile(member);
+                if (service != "STOPPED" || TunnelTurn.WaitFree(turnPath, TimeSpan.Zero) is null)
+                {
+                    return outcome;
+                }
+
+                control.BeginWintunRetry();
+                logger.LogWarning("{Member}: restarting after Wintun creation failure, retry {Retry}/{Limit} after {DelayMs} ms",
+                    member, retry, WintunQuickRetryLimit, delay.Value.TotalMilliseconds);
+                outcome = await TryConnectOnceAsync(member, dialEndpoint, ct, rotate).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (!outcome.Ok)
+            {
+                control.EndWintunRetry();
+            }
         }
     }
 

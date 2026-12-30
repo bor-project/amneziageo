@@ -145,8 +145,9 @@ public sealed class FleetCarrierTests
         fleet.RefreshCarrier(fallen);
         var ordered = FleetHostedService.Ordered(fleet, order);
         var plan = FleetHostedService.PlanChange(ordered, Running, fleet.For);
-        Assert.Equal(["main", "backup"], plan.Stop);
-        Assert.Equal(["backup", "main"], plan.Start);
+        var swap = new[] { "backup", "main" };
+        Assert.Equal(swap, plan.Stop);
+        Assert.Equal(swap, plan.Start);
         Check("backup", true, false);
         live.Publish("backup", backup, TunnelDuties.Sole);
         live.SetHandoff(true);
@@ -170,6 +171,201 @@ public sealed class FleetCarrierTests
             var allowed = FleetHostedService.CanReleaseHandoff(fleet, live, name, guarded);
             Assert.Equal(expected, allowed);
         }
+    }
+
+    [Fact]
+    public async Task ReplacingAStalledCarrierFinishesBeforeTheOldPeerCanRetry()
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { "main", "awg", "xray" };
+        fleet.SetOrder(order);
+        var controls = new Dictionary<string, AgentControl>();
+        var duties = new Dictionary<string, TunnelDuties>();
+        foreach (var name in order)
+        {
+            fleet.Add(name);
+            Publish(name, true);
+        }
+
+        controls["main"].HoldTraffic();
+        var fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        var ordered = FleetHostedService.Ordered(fleet, order);
+        var plan = FleetHostedService.PlanChange(ordered, Running, fleet.For);
+        var swap = new[] { "awg", "main" };
+        Assert.Equal(swap, plan.Stop);
+        Assert.Equal(swap, plan.Start);
+        foreach (var name in plan.Stop)
+        {
+            live.Drop(name);
+        }
+
+        live.SetHandoff(true);
+        var token = TestContext.Current.CancellationToken;
+        Publish("awg", false);
+        var replacement = controls["awg"];
+        var promotion = FleetHostedService.StartBudget(duties["awg"], true);
+        var observedRetry = TimeSpan.FromSeconds(25);
+        Assert.True(promotion > observedRetry);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var member = new FleetMember("awg", duties["awg"], 0, replacement, stop, Task.CompletedTask);
+        var waiting = FleetHostedService.SettleAsync(member, live, true, token);
+        replacement.SignalStatus();
+        Assert.False(waiting.IsCompleted);
+        replacement.SetConnected(true);
+        replacement.SignalStatus();
+#pragma warning disable xUnit1030
+        await waiting.ConfigureAwait(false);
+#pragma warning restore xUnit1030
+        Publish("main", false);
+        var demoted = new FleetMember("main", duties["main"], 0, controls["main"], stop, Task.CompletedTask);
+        var background = FleetHostedService.SettleAsync(demoted, live, true, token);
+        Assert.True(background.IsCompletedSuccessfully);
+        fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("awg", fleet.Carrier);
+        var released = FleetHostedService.CanReleaseHandoff(fleet, live, "awg", true);
+        Assert.True(released);
+        live.SetHandoff(false);
+        var actual = live.Carrier("awg");
+        Assert.Same(replacement, actual);
+        var unchanged = FleetHostedService.PlanChange(ordered, Running, fleet.For);
+        Assert.Empty(unchanged.Stop);
+        Assert.Empty(unchanged.Start);
+
+        replacement.HoldTraffic();
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("xray", fleet.Carrier);
+        controls["main"].SetConnected(true);
+        fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("main", fleet.Carrier);
+
+        TunnelDuties? Running(string name) => duties[name];
+
+        void Publish(string name, bool connected)
+        {
+            var control = new AgentControl();
+            control.SetTarget(name);
+            control.SetRunning(true);
+            control.SetConnected(connected);
+            var duty = fleet.For(name);
+            duties[name] = duty;
+            controls[name] = control;
+            live.Publish(name, control, duty);
+        }
+    }
+
+    [Fact]
+    public async Task FirstFailedAttemptLetsTheNextTunnelTakeOver()
+    {
+        var control = new AgentControl();
+        control.SetRunning(true);
+        var live = new FleetLive();
+        var changed = live.ChangeToken;
+        var token = TestContext.Current.CancellationToken;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var member = new FleetMember("awg", TunnelDuties.Sole, 0, control, stop, Task.CompletedTask);
+        var waiting = FleetHostedService.SettleAsync(member, live, true, token);
+        Assert.False(waiting.IsCompleted);
+        control.NextRetry();
+        control.SignalStatus();
+        var limit = TimeSpan.FromSeconds(2);
+#pragma warning disable xUnit1030
+        await waiting.WaitAsync(limit, token).ConfigureAwait(false);
+#pragma warning restore xUnit1030
+        Assert.False(control.CanCarry);
+        Assert.True(changed.IsCancellationRequested);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopOrPriorityChangeInterruptsPromotion(bool stopAll)
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var names = new[] { "main", "awg", "xray" };
+        fleet.SetOrder(names);
+        foreach (var name in names)
+        {
+            fleet.Add(name);
+        }
+
+        live.SetHandoff(true);
+        var control = new AgentControl();
+        control.SetRunning(true);
+        live.Publish("main", control, TunnelDuties.Sole);
+        var token = TestContext.Current.CancellationToken;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var starting = new FleetMember("main", TunnelDuties.Sole, 0, control, stop, Task.CompletedTask);
+        var changed = live.ChangeToken;
+        var requested = fleet.ChangeToken;
+        var waiting = FleetHostedService.SettleAsync(starting, live, true, requested);
+        Assert.False(waiting.IsCompleted);
+        if (stopAll)
+        {
+            fleet.TakeAllDown();
+        }
+        else
+        {
+            fleet.Place("xray", 1);
+        }
+
+        var limit = TimeSpan.FromSeconds(2);
+#pragma warning disable xUnit1030
+        await waiting.WaitAsync(limit, token).ConfigureAwait(false);
+#pragma warning restore xUnit1030
+        Assert.True(requested.IsCancellationRequested);
+        Assert.False(changed.IsCancellationRequested);
+        control.SetConnected(true);
+        var stale = FleetHostedService.CanReleaseHandoff(fleet, live, "main", true);
+        Assert.False(stale);
+        var expected = stopAll ? null : "xray";
+        Assert.Equal(expected, fleet.Carrier);
+        var released = FleetHostedService.CanReleaseHandoff(fleet, live, expected, false);
+        Assert.Equal(stopAll, released);
+    }
+
+    [Fact]
+    public void AllThreeUnavailableKeepTheGuardUntilRecovery()
+    {
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { "main", "awg", "xray" };
+        fleet.SetOrder(order);
+        var peers = new Dictionary<string, AgentControl>();
+        foreach (var name in order)
+        {
+            fleet.Add(name);
+            var duty = fleet.For(name);
+            var control = new AgentControl();
+            control.SetRunning(true);
+            control.SetConnected(true);
+            control.HoldTraffic();
+            live.Publish(name, control, duty);
+            peers.Add(name, control);
+        }
+
+        live.SetHandoff(true);
+        var fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        var plan = fleet.Describe(order);
+        var status = FleetStatusBroker.DescribeCarrier(plan, live);
+        Assert.Empty(status.Carrier);
+        var withoutPeer = FleetHostedService.CanReleaseHandoff(fleet, live, "main", true);
+        Assert.False(withoutPeer);
+        peers["xray"].SetConnected(true);
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("xray", fleet.Carrier);
+        var staleDuty = FleetHostedService.CanReleaseHandoff(fleet, live, "xray", true);
+        Assert.False(staleDuty);
+        live.Publish("xray", peers["xray"], TunnelDuties.Sole);
+        var unguarded = FleetHostedService.CanReleaseHandoff(fleet, live, "xray", false);
+        Assert.False(unguarded);
+        var ready = FleetHostedService.CanReleaseHandoff(fleet, live, "xray", true);
+        Assert.True(ready);
     }
 
     [Fact]

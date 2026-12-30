@@ -379,6 +379,7 @@ internal sealed class FleetHostedService(
 
     // How long one server is given to come up before the next one behind it is asked for.
     private static readonly TimeSpan RaiseLimit = TimeSpan.FromSeconds(12);
+    private static readonly TimeSpan PromotionLimit = TimeSpan.FromSeconds(30);
 
     // Brings the running tunnels in line with the set.
     private async Task SyncAsync(CancellationToken ct, CancellationToken change)
@@ -461,7 +462,9 @@ internal sealed class FleetHostedService(
 
             await StartAsync(name, ct).ConfigureAwait(false);
             moved = true;
-            await SettleAsync(name, change).ConfigureAwait(false);
+            var member = _members[name];
+            var changingDuties = stopping.Contains(name);
+            await SettleAsync(member, live, changingDuties, change).ConfigureAwait(false);
         }
 
         if (moved)
@@ -581,7 +584,6 @@ internal sealed class FleetHostedService(
             }
         }
 
-        stopping.Reverse();
         return (stopping, starting);
     }
 
@@ -610,9 +612,33 @@ internal sealed class FleetHostedService(
             .ThenBy(name => place.TryGetValue(name, out var at) ? at : int.MaxValue)];
     }
 
-    private Task SettleAsync(string name, CancellationToken change)
+    internal static async Task SettleAsync(
+        FleetMember member,
+        FleetLive live,
+        bool changingDuties,
+        CancellationToken change)
     {
-        return _members[name].Control.WaitForConnectOutcomeAsync(RaiseLimit, change);
+        var budget = StartBudget(member.Duties, changingDuties);
+        var control = member.Control;
+        if (budget > TimeSpan.Zero)
+        {
+            await control.WaitForConnectOutcomeAsync(budget, change).ConfigureAwait(false);
+        }
+
+        if (member.Duties.CarriesDefault && !control.CanCarry && !change.IsCancellationRequested)
+        {
+            live.Stirred();
+        }
+    }
+
+    internal static TimeSpan StartBudget(TunnelDuties duties, bool changingDuties)
+    {
+        if (!changingDuties)
+        {
+            return RaiseLimit;
+        }
+
+        return duties.CarriesDefault ? PromotionLimit : TimeSpan.Zero;
     }
 
     // Hands every tunnel of the set the ones standing alongside it and has them square their leak protection with
@@ -704,7 +730,8 @@ internal sealed class FleetHostedService(
                 {
                     await StopAsync(name).ConfigureAwait(false);
                     await StartAsync(name, ct).ConfigureAwait(false);
-                    await SettleAsync(name, change).ConfigureAwait(false);
+                    var replacement = _members[name];
+                    await SettleAsync(replacement, live, false, change).ConfigureAwait(false);
                     continue;
                 }
 

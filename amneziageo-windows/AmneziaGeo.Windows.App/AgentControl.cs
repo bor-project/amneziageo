@@ -359,7 +359,7 @@ internal sealed class AgentControl
         while (!token.IsCancellationRequested)
         {
             var update = StatusToken;
-            if (Connected || ConnectFailed)
+            if (Connected || ConnectFailed || RetryAttempt > 0)
             {
                 return;
             }

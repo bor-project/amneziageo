@@ -123,7 +123,7 @@ public sealed class RoutingCache
     private readonly IRouteApplier _applier;
     private readonly ILiveDestinations _live;
     private readonly bool _split;
-    private readonly bool _carriesDefault;
+    private volatile bool _carriesDefault;
     // The direct ranges of a full tunnel stand in the routes of the machine.
     private readonly bool _directStanding;
     private long _idleTtlMs;
@@ -230,6 +230,42 @@ public sealed class RoutingCache
 
     // Everything already rides this tunnel: a full tunnel whose default is its own.
     private bool CarriesEverything => !_split && _carriesDefault;
+
+    /// <summary>
+    /// Releases tunnel routes now covered by the default.
+    /// </summary>
+    public void Promote()
+    {
+        if (_split || _carriesDefault)
+        {
+            return;
+        }
+
+        _carriesDefault = true;
+        var withdrawn = new List<IPAddress>();
+        var filters = new List<(ulong Out, ulong In)>();
+        var generation = _applier.Generation;
+        foreach (var pair in _entries)
+        {
+            var entry = pair.Value;
+            lock (entry)
+            {
+                if (entry.Plan != RoutePlan.Tunnel || entry.ByApp)
+                {
+                    continue;
+                }
+
+                var rules = Volatile.Read(ref _rules);
+                if (Decide(rules, entry.Verdict, entry.Numeric) == RoutePlan.None)
+                {
+                    Release(entry, generation, filters, withdrawn);
+                    entry.Plan = RoutePlan.None;
+                }
+            }
+        }
+
+        _applier.RemoveTunnel(withdrawn);
+    }
 
     /// <summary>
     /// Ranges held outside the cache for the connection itself: resolver, tunnel network, inbound access.
@@ -612,7 +648,8 @@ public sealed class RoutingCache
             entry.ByApp = forced.ByApp && !localClaim;
             entry.DirectApplication = forced.DirectApplication && !localClaim;
             var rules = Volatile.Read(ref _rules);
-            var plan = localClaim ? Decide(rules, forced.Verdict, forced.Address) : forced.Plan;
+            var covered = CarriesEverything && forced.Plan == RoutePlan.Tunnel && !forced.ByApp;
+            var plan = localClaim || covered ? Decide(rules, forced.Verdict, forced.Address) : forced.Plan;
             if (entry.Verdict == forced.Verdict && entry.Plan == plan)
             {
                 return;

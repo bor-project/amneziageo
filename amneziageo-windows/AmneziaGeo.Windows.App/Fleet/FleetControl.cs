@@ -14,6 +14,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     private readonly List<string> _order = [];
     private readonly List<string> _wanted = [];
     private readonly HashSet<string> _unavailableCarriers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (AgentControl Control, long Until)> _unresponsiveStandbys = new(StringComparer.Ordinal);
 
     // What stood when the set was taken down as a whole; what it comes back up on.
     private readonly List<string> _resume = [];
@@ -191,11 +192,11 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         }
     }
 
-    internal AgentControl? ConnectedStandby(string name)
+    internal AgentControl? ConnectedMember(string name)
     {
         lock (_gate)
         {
-            if (!_wanted.Contains(name) || CarrierLocked() == name)
+            if (!_wanted.Contains(name))
             {
                 return null;
             }
@@ -879,7 +880,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     {
         lock (_gate)
         {
-            return CarrierLocked() == name && (live.Pending(name) || live.Serving(name, _wanted) != name);
+            return CarrierLocked() == name && live.ShouldStage(name, _wanted);
         }
     }
 
@@ -1068,13 +1069,67 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         }
     }
 
-    internal void RefreshCarrier(IReadOnlySet<string> fallen)
+    internal bool StageStandby(
+        FleetMember candidate,
+        uint pid,
+        uint? current,
+        RuntimeSnapshotPipe.VpnPeer? peer,
+        CancellationToken change)
     {
+        lock (_gate)
+        {
+            return !change.IsCancellationRequested && !HoldingWithdrawal && CarrierLocked() == candidate.Name
+                && current == pid && peer is { CanPromote: true, Guarded: false, RoutesReady: true, Stalled: false }
+                && live.StageStandby(candidate, pid);
+        }
+    }
+
+    internal void DeferStandby(
+        string name,
+        AgentControl control,
+        long now)
+    {
+        lock (_gate)
+        {
+            if (CarrierLocked() != name || live.Of(name) != control
+                || !CarrierCandidatesLocked().Any(other => other != name && live.Of(other)?.CanCarry == true))
+            {
+                return;
+            }
+
+            _unresponsiveStandbys[name] = (control, now + 25_000);
+            _unavailableCarriers.Add(name);
+        }
+    }
+
+    internal void RefreshCarrier(
+        IReadOnlySet<string> fallen,
+        long? tick = null)
+    {
+        var now = tick ?? Environment.TickCount64;
         var members = live.All();
         var ready = members.Where(pair => pair.Value.CanCarry).Select(pair => pair.Key)
             .ToHashSet(StringComparer.Ordinal);
         lock (_gate)
         {
+            var preparing = CarrierLocked();
+            if (preparing is not null && live.Pending(preparing) && ready.Contains(preparing))
+            {
+                return;
+            }
+
+            foreach (var (name, check) in _unresponsiveStandbys.ToArray())
+            {
+                if (now >= check.Until || !_wanted.Contains(name) || live.Of(name) != check.Control)
+                {
+                    _unresponsiveStandbys.Remove(name);
+                }
+                else
+                {
+                    ready.Remove(name);
+                }
+            }
+
             _unavailableCarriers.ExceptWith(ready);
             var current = CarrierLocked();
             var held = members.Any(pair => pair.Key == current && pair.Value.TrafficHeld);

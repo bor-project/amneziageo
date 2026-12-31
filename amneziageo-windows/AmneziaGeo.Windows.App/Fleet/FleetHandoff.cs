@@ -30,7 +30,7 @@ internal static class FleetHandoff
     {
         ct.ThrowIfCancellationRequested();
         var peers = fleet.Wanted.Except(changing, StringComparer.Ordinal)
-            .Select(name => (Name: name, Member: fleet.ConnectedStandby(name)))
+            .Select(name => (Name: name, Member: fleet.ConnectedMember(name)))
             .Where(item => item.Member is not null)
             .ToArray();
         var requests = peers.Select(item => read(item.Name, ct));
@@ -42,7 +42,7 @@ internal static class FleetHandoff
         {
             var (name, member) = peers[index];
             if (replies[index] is { Guarded: false, Split: true, StandbyAdapterLuid: > 0 } peer
-                && fleet.ConnectedStandby(name) == member)
+                && fleet.ConnectedMember(name) == member)
             {
                 adapters.Add(peer.StandbyAdapterLuid);
             }

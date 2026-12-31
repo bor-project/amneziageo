@@ -32,11 +32,16 @@ internal static class RunningTransportState
     /// <summary>
     /// Reads the transport of the current tunnel service process.
     /// </summary>
-    public static async Task<RunningTransportProxy?> ReadAsync(IStateStore store, string name, ServiceManager services,
-        ILogger logger, CancellationToken ct)
+    public static async Task<RunningTransportProxy?> ReadAsync(
+        IStateStore store,
+        string name,
+        ServiceManager services,
+        ILogger logger,
+        CancellationToken ct,
+        uint? expectedPid = null)
     {
         var processId = (int)services.QueryPid(name);
-        if (processId == 0)
+        if (processId == 0 || expectedPid is { } pid && processId != pid)
         {
             return null;
         }

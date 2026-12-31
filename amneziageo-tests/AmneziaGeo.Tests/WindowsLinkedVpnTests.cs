@@ -87,6 +87,79 @@ public sealed class WindowsLinkedVpnTests
         Assert.Equal(primary, control.ActiveVpnNodeFor("second"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateOfferCannotConfirmAReplacementSessionWithTheSameName(bool switched)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var control = new AgentControl();
+        control.SetConnected(true, "first");
+        var old = new TaskCompletionSource<VpnPriorityEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = control.ConfirmOriginalAsync("first", _ => old.Task, ct);
+        Assert.False(waiting.IsCompleted);
+        control.SetConnected(false);
+        var current = switched ? new VpnPriorityEntry(Reserve.Id, Reserve.Host, Reserve.Port) : null;
+        control.SetConnected(true, "first", current);
+        var status = control.StatusToken;
+        var previous = new VpnPriorityEntry(LinkedVpn.Original, "home.example", 51820);
+        old.SetResult(previous);
+        await waiting.ConfigureAwait(false);
+        Assert.False(status.IsCancellationRequested);
+        var actual = control.ActiveVpnNodeFor("first");
+        Assert.Equal(current, actual);
+    }
+
+    [Fact]
+    public async Task CancelledOfferDoesNotPublishToAStillConnectedProfile()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var control = new AgentControl();
+        control.SetConnected(true, "first");
+        var status = control.StatusToken;
+        var response = new TaskCompletionSource<VpnPriorityEntry?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = control.ConfirmOriginalAsync("first", _ => response.Task, stop.Token);
+        await stop.CancelAsync().ConfigureAwait(false);
+        var node = new VpnPriorityEntry(LinkedVpn.Original, "home.example", 51820);
+        response.SetResult(node);
+        await pending.ConfigureAwait(false);
+
+        var active = control.ActiveVpnNodeFor("first");
+        Assert.Null(active);
+        Assert.False(status.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task ConfirmationUpdatesOnlyTheStatusOfTheRunningPeerOnce()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var control = new AgentControl();
+        control.SetTarget("first");
+        control.SetRunning(true);
+        control.SetConnected(true, "first");
+        var status = control.StatusToken;
+        var change = control.ChangeToken;
+        var original = new VpnPriorityEntry(LinkedVpn.Original, "home.example", 51820);
+        var accepted = Task.FromResult<VpnPriorityEntry?>(original);
+        var missing = Task.FromResult<VpnPriorityEntry?>(null);
+        await control.ConfirmOriginalAsync("second", _ => accepted, ct).ConfigureAwait(false);
+        await control.ConfirmOriginalAsync("first", _ => missing, ct).ConfigureAwait(false);
+        Assert.False(status.IsCancellationRequested);
+        await control.ConfirmOriginalAsync("first", _ => accepted, ct).ConfigureAwait(false);
+        Assert.True(status.IsCancellationRequested);
+        var shown = control.ActiveVpnNodeFor("first");
+        Assert.Equal(original, shown);
+        var next = control.StatusToken;
+        await control.ConfirmOriginalAsync("first", _ => throw new InvalidOperationException(), ct).ConfigureAwait(false);
+        Assert.False(next.IsCancellationRequested);
+        Assert.False(change.IsCancellationRequested);
+        Assert.False(control.VpnNodeSwitch.IsCompleted);
+        control.HoldTraffic();
+        control.SetConnected(true, "first");
+        var resumed = control.ActiveVpnNodeFor("first");
+        Assert.Equal(original, resumed);
+    }
+
     [Fact]
     public void StaleServiceOrWrongPeerCannotConfirmADial()
     {

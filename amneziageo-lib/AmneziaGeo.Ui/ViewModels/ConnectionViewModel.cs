@@ -1827,6 +1827,7 @@ internal partial class ConnectionViewModel : ViewModelBase
         {
             "ConfigMissing" => "MainVm_NoticeConnectFailed_ConfigMissing",
             "ServerRoutesUnavailable" => "ServerRoutes_Unavailable",
+            "TrafficProtectionUnavailable" => "TrafficProtection_Unavailable",
             "DeviceIdRequired" => "Admission_DeviceIdRequired",
             "DeviceMismatch" => "Admission_DeviceMismatch",
             "AmneziaGeoRequired" => "Admission_AmneziaGeoRequired",

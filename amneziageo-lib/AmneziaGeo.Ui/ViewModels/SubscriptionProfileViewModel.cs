@@ -110,6 +110,8 @@ internal static class SubscriptionWords
         {
             SubscriptionEntry.AdoptionConflict => "Personal_AdoptionConflict",
             SubscriptionEntry.ConnectionInterrupted => "Personal_Interrupted",
+            SubscriptionEntry.PersonalUnavailable => "Personal_Unavailable",
+            SubscriptionEntry.PersonalRetryLater => "Personal_RetryLater",
             XrayLinkCodec.ImportUnavailableMessageKey => XrayLinkCodec.ImportUnavailableMessageKey,
             "configuration-update-stale" => "Personal_Stale",
             "configuration-update-write-failed" => "Personal_WriteFailed",

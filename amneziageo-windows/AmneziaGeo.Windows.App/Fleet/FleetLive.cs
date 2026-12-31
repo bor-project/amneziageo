@@ -22,6 +22,7 @@ internal sealed class FleetLive
     private bool _handoff;
     private AgentControl? _retained;
     private AgentControl? _pending;
+    private AgentControl? _unconfirmedOwner;
     private (string Name, string Replacement, AgentControl Owner, long Started)? _departure;
     private long? _preparingSince;
     private TaskCompletionSource _settlement = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -172,6 +173,11 @@ internal sealed class FleetLive
                     _retained = null;
                 }
 
+                if (member.Control == _unconfirmedOwner)
+                {
+                    _unconfirmedOwner = null;
+                }
+
                 if (member.Control == _pending)
                 {
                     _pending = null;
@@ -216,6 +222,7 @@ internal sealed class FleetLive
         lock (_gate)
         {
             _up.Clear();
+            _unconfirmedOwner = null;
             _departure = null;
             _retained = null;
             _pending = null;
@@ -245,7 +252,7 @@ internal sealed class FleetLive
             var fallen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in _up)
             {
-                if (pair.Value.Control.ConnectFailed)
+                if (pair.Value.Control.ConnectFailed || pair.Value.Control.ServiceLost)
                 {
                     _fell.Remove(pair.Key);
                     fallen.Add(pair.Key);
@@ -370,11 +377,19 @@ internal sealed class FleetLive
     {
         lock (_gate)
         {
+            if (next is not null && _pending is null && _unconfirmedOwner is not null
+                && Of(next) == _unconfirmedOwner)
+            {
+                _pending = _unconfirmedOwner;
+                _unconfirmedOwner = null;
+                _preparingSince = null;
+            }
+
             if (!_handoff && next is not null && wanted.Contains(next))
             {
                 foreach (var name in wanted)
                 {
-                    if (name != next && Carrier(name) is { } current
+                    if (name != next && RouteOwnerLocked(name) is { } current
                         && (_retained is null || _retained == current))
                     {
                         _retained = current;
@@ -385,6 +400,33 @@ internal sealed class FleetLive
 
             _retained = null;
             return null;
+        }
+    }
+
+    private AgentControl? RouteOwnerLocked(string name)
+    {
+        if (_up.TryGetValue(name, out var member) && member.Duties == TunnelDuties.Sole
+            && member.Control != _pending && member.Control is { Running: true, Connected: true })
+        {
+            return member.Control;
+        }
+
+        return null;
+    }
+
+    internal bool ShouldStage(
+        string next,
+        IEnumerable<string> wanted)
+    {
+        lock (_gate)
+        {
+            if (Pending(next) || Departing(next) is not null)
+            {
+                return true;
+            }
+
+            return !_handoff && _retained is not null
+                && wanted.Any(name => name != next && RouteOwnerLocked(name) == _retained);
         }
     }
 
@@ -468,6 +510,68 @@ internal sealed class FleetLive
         }
     }
 
+    internal bool HasRemainingOwner(IReadOnlyCollection<string> changing)
+    {
+        lock (_gate)
+        {
+            return _up.Keys.Any(name => !changing.Contains(name) && RouteOwnerLocked(name) is not null);
+        }
+    }
+
+    internal string? SupersededCandidate(
+        string? selected,
+        bool keepLastRoute)
+    {
+        lock (_gate)
+        {
+            if (_pending is null)
+            {
+                return null;
+            }
+
+            foreach (var pair in _up)
+            {
+                if (pair.Value.Control == _pending && pair.Key != selected)
+                {
+                    if (keepLastRoute && selected is not null && _pending is { Running: true, Connected: true }
+                        && _unconfirmedOwner is null && !HasRemainingOwner([pair.Key]))
+                    {
+                        _unconfirmedOwner = _pending;
+                        _pending = null;
+                        _preparingSince = null;
+                        return null;
+                    }
+
+                    return pair.Key;
+                }
+            }
+
+            return null;
+        }
+    }
+
+    internal bool StageStandby(
+        FleetMember candidate,
+        uint pid)
+    {
+        lock (_gate)
+        {
+            if (pid == 0 || _pending is not null || _departure is not null
+                || !_up.TryGetValue(candidate.Name, out var member) || member.Control != candidate.Control
+                || member.Duties != TunnelDuties.None || candidate.Duties != TunnelDuties.None
+                || !member.Control.CanCarry || candidate.Stop.IsCancellationRequested || candidate.Run.IsCompleted)
+            {
+                return false;
+            }
+
+            candidate.PreparePromotion(pid);
+            _pending = member.Control;
+            _preparingSince = Environment.TickCount64;
+            _up[candidate.Name] = (member.Control, candidate.Duties);
+            return true;
+        }
+    }
+
     internal bool Pending(string name)
     {
         lock (_gate)
@@ -518,7 +622,8 @@ internal sealed class FleetLive
             }
 
             if (_up.TryGetValue(name, out var member) && member.Duties == TunnelDuties.Sole
-                && (!requireReleased || member.Control != _pending) && member.Control.CanCarry)
+                && (!requireReleased || member.Control != _pending && member.Control != _unconfirmedOwner)
+                && member.Control.CanCarry)
             {
                 return member.Control;
             }

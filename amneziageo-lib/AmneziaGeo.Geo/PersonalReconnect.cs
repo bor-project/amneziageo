@@ -84,6 +84,75 @@ public sealed class PersonalReconnect
         return _source == source ? candidate.ConfigName : null;
     }
 
+    public sealed record Backup(string Name, int Priority, (Guid Issuer, Guid Subscription) Source);
+
+    public async Task<IReadOnlyList<Backup>> BackupsAsync(
+        string? failed,
+        bool allowXray,
+        CancellationToken ct)
+    {
+        if (failed is null)
+        {
+            return [];
+        }
+
+        var member = await PersonalRouteSource.FindAsync(_store, failed, ct).ConfigureAwait(false);
+        if (member is not { Present: true, Profile.Personal.Priority: { } priority }
+            || !await MatchesAsync(member, ct).ConfigureAwait(false))
+        {
+            return [];
+        }
+
+        var subscriptions = await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        var owner = subscriptions.FirstOrDefault(one => one.Name == member.Subscription);
+        if (owner?.Personal is not { State: "allowed" } state)
+        {
+            return [];
+        }
+
+        var invitation = PersonalInvitation.Parse(state.Invitation);
+        var issuer = invitation.Issuer.ToString("D");
+        var subscription = invitation.Subscription.ToString("D");
+        if (member.Issuer != issuer || member.SourceId != subscription)
+        {
+            return [];
+        }
+
+        var snapshot = PersonalStatus.Restore(invitation, owner, state);
+        var members = await _store.ListSubscriptionMembersAsync(owner.Name, ct).ConfigureAwait(false);
+        var profiles = PersonalStatus.Profiles(owner.Name, state, snapshot.Manifest, members);
+        var current = profiles.FirstOrDefault(profile => profile.Id.ToString("D") == member.MemberId);
+        if (current is not { State: "applied" } || current.Priority != priority)
+        {
+            return [];
+        }
+
+        var backups = new List<Backup>();
+        foreach (var profile in profiles.OrderBy(profile => profile.Priority))
+        {
+            if (profile.State != "applied" || profile.Priority is not { } next || next <= priority
+                || profile.Protocol == "xray" && !allowXray)
+            {
+                continue;
+            }
+
+            var id = profile.Id.ToString("D");
+            var candidate = members.FirstOrDefault(one => one.MemberId == id);
+            if (candidate is not { Present: true, Profile.Personal: { Error.Length: 0, PendingRevision.Length: 0 } access }
+                || access.Priority != next || candidate.Issuer != issuer || candidate.SourceId != subscription
+                || candidate.ConfigName == failed || !await MatchesAsync(candidate, ct).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            var source = (invitation.Issuer, invitation.Subscription);
+            var backup = new Backup(candidate.ConfigName, next, source);
+            backups.Add(backup);
+        }
+
+        return backups;
+    }
+
     private async Task<bool> MatchesAsync(SubscriptionMember member, CancellationToken ct)
     {
         if (member.Profile?.Personal is not { CredentialHash.Length: > 0, InstallingHash.Length: 0 } access)

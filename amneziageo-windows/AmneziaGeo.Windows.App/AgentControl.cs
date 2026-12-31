@@ -86,7 +86,8 @@ internal sealed class AgentControl
     private volatile bool _connected;
     private volatile bool _retryingWintun;
     private volatile bool _trafficHeld;
-    private volatile ActiveVpnPeer? _activeVpnPeer;
+    private volatile bool _serviceLost;
+    private ActiveVpnPeer? _activeVpnPeer;
     private TaskCompletionSource _vpnNodeSwitch = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal Task VpnNodeSwitch => Volatile.Read(ref _vpnNodeSwitch).Task;
@@ -114,7 +115,7 @@ internal sealed class AgentControl
         Interlocked.Exchange(ref _vpnNodeSwitch, next);
     }
 
-    private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry Node);
+    private sealed record ActiveVpnPeer(string Config, VpnPriorityEntry? Node);
     private volatile bool _restartRequired;
     private volatile string? _target;
     private volatile string? _runningTarget;
@@ -177,6 +178,16 @@ internal sealed class AgentControl
     public bool Connected => _connected;
 
     internal bool TrafficHeld => _trafficHeld;
+    internal bool ServiceLost => _serviceLost;
+
+    internal Fleet.CarrierPromotion Promotion { get; } = new();
+
+    internal void LostService()
+    {
+        SetConnected(false);
+        _serviceLost = true;
+        SignalStatus();
+    }
 
     internal bool CanCarry => _running && _connected && !_trafficHeld;
 
@@ -187,8 +198,33 @@ internal sealed class AgentControl
 
     internal VpnPriorityEntry? ActiveVpnNodeFor(string? config)
     {
-        var peer = _activeVpnPeer;
+        var peer = Volatile.Read(ref _activeVpnPeer);
         return _connected && peer?.Config == config ? peer?.Node : null;
+    }
+
+    internal async Task ConfirmOriginalAsync(
+        string config,
+        Func<CancellationToken, Task<VpnPriorityEntry?>> read,
+        CancellationToken ct)
+    {
+        var pending = Volatile.Read(ref _activeVpnPeer);
+        if (ct.IsCancellationRequested || !_connected || pending is null || pending.Config != config || pending.Node is not null)
+        {
+            return;
+        }
+
+        var node = await read(ct).ConfigureAwait(false);
+        if (node is null || ct.IsCancellationRequested || !_connected)
+        {
+            return;
+        }
+
+        var confirmed = pending with { Node = node };
+        var current = Interlocked.CompareExchange(ref _activeVpnPeer, confirmed, pending);
+        if (ReferenceEquals(pending, current))
+        {
+            SignalStatus();
+        }
     }
 
     /// <summary>
@@ -201,13 +237,21 @@ internal sealed class AgentControl
             return;
         }
 
-        _activeVpnPeer = value && config is not null && activeVpnNode is not null
-            ? new ActiveVpnPeer(config, activeVpnNode) : null;
+        var resuming = value && _connected && _trafficHeld && activeVpnNode is null
+            && Volatile.Read(ref _activeVpnPeer)?.Config == config;
+        if (!resuming)
+        {
+            var peer = value && config is not null ? new ActiveVpnPeer(config, activeVpnNode) : null;
+            Volatile.Write(ref _activeVpnPeer, peer);
+        }
+
         _connected = value;
         _retryingWintun = false;
         _trafficHeld = false;
         if (value)
         {
+            _serviceLost = false;
+            _connectFailed = false;
             _stood = true;
             _withdrawnTarget = null;
         }
@@ -466,6 +510,7 @@ internal sealed class AgentControl
         Interlocked.Exchange(ref _awaitingBackup, null);
         _withdrawnTarget = null;
         _stood = false;
+        _serviceLost = false;
         _running = value;
         ResetVpnNodeSwitch();
         Volatile.Write(ref _protection, null);
@@ -492,7 +537,7 @@ internal sealed class AgentControl
     /// </summary>
     public bool KeepRunning()
     {
-        if (!_running || _restartRequired || string.IsNullOrEmpty(_runningTarget)
+        if (!_running || _restartRequired || _connectFailed || string.IsNullOrEmpty(_runningTarget)
             || !string.Equals(_runningTarget, _target, StringComparison.Ordinal))
         {
             return false;
@@ -570,6 +615,20 @@ internal sealed class AgentControl
     public void Invalidate()
     {
         Signal();
+        SignalStatus();
+    }
+
+    internal void FailHeld(ConnectFailureReason reason, string? detail)
+    {
+        if (!_running)
+        {
+            return;
+        }
+
+        _connectFailReason = reason;
+        _connectFailDetail = detail;
+        _connectFailed = true;
+        _retryAttempt = 0;
         SignalStatus();
     }
 

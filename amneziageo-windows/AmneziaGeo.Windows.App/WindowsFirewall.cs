@@ -591,6 +591,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         lock (_gate)
         {
             DisableApplicationBlocksLocked();
+            _standbyLease?.Dispose();
+            _standbyLease = null;
             DisableLocked();
         }
     }
@@ -615,6 +617,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         _inboundLuid = 0;
         _tunnelLuid = 0;
         _standbyAdapterLuid = 0;
+        _carrierConfirmed = false;
         logger.LogInformation("Removed this session's traffic filters");
     }
 
@@ -642,7 +645,8 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         ILogger<WindowsFirewall> log,
         IReadOnlyCollection<IPAddress> addresses,
         IPNetwork probeNetwork,
-        Func<IPAddress, ushort?> probePort)
+        Func<IPAddress, ushort?> probePort,
+        IReadOnlyCollection<ulong>? standbyAdapters = null)
     {
         var guard = new WindowsFirewall(log);
         var key = guard.SublayerKey;
@@ -662,6 +666,11 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
             }
 
             guard.CreateSublayer(engine);
+            foreach (var luid in standbyAdapters ?? [])
+            {
+                guard.PermitTunInterface(engine, luid, outboundOnly: true);
+            }
+
             foreach (var address in addresses)
             {
                 var port = probePort(address);
@@ -817,7 +826,11 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
         }
     }
 
-    private bool CreateSublayer(IntPtr engine, Guid key, string name)
+    private bool CreateSublayer(
+        IntPtr engine,
+        Guid key,
+        string name,
+        bool shared = false)
     {
         var namePtr = Marshal.StringToHGlobalUni(name);
         try
@@ -829,6 +842,11 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
                 weight = 0xFFFF,
             };
             var rc = FwpmSubLayerAdd0(engine, ref sublayer, IntPtr.Zero);
+            if (shared && rc == FwpAlreadyExists)
+            {
+                return true;
+            }
+
             if (rc == FwpAlreadyExists)
             {
                 // Leftover sublayer from a prior or overlapping session (reconnect churn, in-place upgrade). Drop it
@@ -1664,7 +1682,7 @@ internal sealed partial class WindowsFirewall(ILogger<WindowsFirewall> logger) :
 
     // ---- interop ------------------------------------------------------------------------------
 
-    private Guid SublayerKey { get; } = Guid.NewGuid();
+    private Guid SublayerKey { get; init; } = Guid.NewGuid();
 
     // Base of the per-adapter group holding the inbound block.
     private static readonly Guid InboundSublayerBase = new("5f2d7c14-9a3e-4b6d-8f21-0c4e9a7b35d0");

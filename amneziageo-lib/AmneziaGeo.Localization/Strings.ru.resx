@@ -3410,6 +3410,12 @@
   <data name="Agent_SubscriptionConnectionInterrupted" xml:space="preserve">
     <value>Соединение прервалось. Подписка не обновлена. Проверьте подключение к интернету и повторите попытку.</value>
   </data>
+  <data name="Personal_Unavailable" xml:space="preserve">
+    <value>Подписка недоступна. Попросите администратора проверить ссылку на подписку.</value>
+  </data>
+  <data name="Personal_RetryLater" xml:space="preserve">
+    <value>Сервер временно не может выдать подписку. Повторите попытку позже.</value>
+  </data>
   <data name="Agent_SubscriptionOriginalRequired" xml:space="preserve">
     <value>Сначала получите полную конфигурацию со своего сервера. Публичная копия не восстанавливает локальные ключи.</value>
   </data>
@@ -3659,6 +3665,12 @@
   </data>
   <data name="ServerRoutes_Loading" xml:space="preserve">
     <value>Загрузка маршрутов…</value>
+  </data>
+  <data name="Agent_ConnectionCancelled" xml:space="preserve">
+    <value>Подключение отменено.</value>
+  </data>
+  <data name="TrafficProtection_Unavailable" xml:space="preserve">
+    <value>Не удалось включить удержание трафика. Подключение не запущено. Обратитесь к администратору, чтобы проверить настройки сетевого экрана.</value>
   </data>
   <data name="ServerRoutes_Unavailable" xml:space="preserve">
     <value>Не удалось получить маршруты. Проверьте подключение к интернету и повторите попытку.</value>

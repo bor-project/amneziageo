@@ -91,6 +91,44 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task AutomaticFailoverUsesOnlyVerifiedReservesInPriorityOrder()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new PersonalPanel();
+        panel.Awg.Priority = 0;
+        panel.Xray.Priority = 2;
+        var north = Config("North", "north.example:51822", "10.0.2.2/32");
+        var link = Link(north);
+        var backup = new PersonalNode
+        {
+            Name = "North",
+            Protocol = "awg",
+            Server = panel.Awg.Server,
+            Priority = 1,
+            File = link,
+        };
+        panel.Additional.Add(backup);
+
+        using var http = SubscriptionHttp.For(panel);
+        var service = PersonalService(http);
+        var start = await EnrollAsync(service, panel, ct).ConfigureAwait(false);
+        Assert.True(start.Ack.Ok, start.Ack.Message);
+        var reconnect = new PersonalReconnect(_store, _library);
+
+        var both = await reconnect.BackupsAsync(panel.Awg.Name, true, ct).ConfigureAwait(false);
+        Assert.Equal([backup.Name, panel.Xray.Name], both.Select(profile => profile.Name));
+        var awg = await reconnect.BackupsAsync(panel.Awg.Name, false, ct).ConfigureAwait(false);
+        Assert.Equal(backup.Name, Assert.Single(awg).Name);
+
+        var replaced = Config("Independent");
+        await _library.EditAsync(backup.Name, replaced, ct).ConfigureAwait(false);
+        var remaining = await reconnect.BackupsAsync(panel.Awg.Name, true, ct).ConfigureAwait(false);
+        Assert.Equal(panel.Xray.Name, Assert.Single(remaining).Name);
+        var highest = await reconnect.BackupsAsync(panel.Xray.Name, true, ct).ConfigureAwait(false);
+        Assert.Empty(highest);
+    }
+
+    [Fact]
     public async Task AutomaticReconnectRejectsForeignSourcesPendingProfilesAndReusedNames()
     {
         var ct = TestContext.Current.CancellationToken;

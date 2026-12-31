@@ -30,14 +30,21 @@ internal sealed partial class ConfigRunner
 
     private async Task<WindowsFirewall?> HoldOutboundAsync(string name, CancellationToken ct)
     {
+        var adapters = await StandbyAdaptersAsync(name, ct).ConfigureAwait(false);
+        return WindowsFirewall.HoldAcrossDial(guardLogger, adapters);
+    }
+
+    private Task<IReadOnlyCollection<ulong>> StandbyAdaptersAsync(
+        string name,
+        CancellationToken ct)
+    {
         if (roster is not FleetControl fleet)
         {
-            return WindowsFirewall.HoldAcrossDial(guardLogger);
+            return Task.FromResult<IReadOnlyCollection<ulong>>([]);
         }
 
         var changing = new[] { name };
-        var adapters = await FleetHandoff.ReadAdaptersAsync(fleet, changing, logger, ct).ConfigureAwait(false);
-        return WindowsFirewall.HoldAcrossDial(guardLogger, adapters);
+        return FleetHandoff.ReadAdaptersAsync(fleet, changing, logger, ct);
     }
 
     private async Task<WindowsFirewall?> HoldProxySwitchAsync(string name, CancellationToken ct)
@@ -76,7 +83,8 @@ internal sealed partial class ConfigRunner
 
             await FleetHandoff.CollectKnownAsync(store, name, addresses, logger, ct).ConfigureAwait(false);
             var network = XrayTunConfiguration.AdapterNetwork;
-            return WindowsFirewall.HoldDestinations(guardLogger, addresses, network, XrayTunnelEngine.ProbePort);
+            var adapters = await StandbyAdaptersAsync(name, ct).ConfigureAwait(false);
+            return WindowsFirewall.HoldDestinations(guardLogger, addresses, network, XrayTunnelEngine.ProbePort, adapters);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

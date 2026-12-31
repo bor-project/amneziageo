@@ -13,6 +13,31 @@ namespace AmneziaGeo.Tests;
 public sealed class RoutingCacheTests
 {
     [Fact]
+    public void PromotedTunnelReleasesHostRoutesAndKeepsDirectDestinations()
+    {
+        var applier = new FakeApplier();
+        var live = new IdleLive();
+        var cache = new RoutingCache(applier, live, false, [], [], [], 300, NullLogger<RoutingCache>.Instance, carriesDefault: false);
+        var through = Numeric(YandexAddress);
+        var direct = Numeric("8.8.8.8");
+        cache.Note(through, RouteVerdict.Proxy);
+        cache.Note(direct, RouteVerdict.Direct);
+        Assert.Equal(2, cache.Active);
+
+        cache.Promote();
+        cache.Promote();
+        cache.Note(through, RouteVerdict.Proxy);
+        var next = Numeric("1.1.1.1");
+        cache.Note(next, RouteVerdict.Proxy);
+
+        Assert.Single(applier.Tunneled);
+        var withdrawn = Assert.Single(applier.Untunneled);
+        Assert.Equal(YandexAddress, withdrawn);
+        Assert.Empty(applier.Removed);
+        Assert.Equal(1, cache.Active);
+    }
+
+    [Fact]
     public void PeerHostRouteWinsOverRangeUntilPeerReleasesIt()
     {
         var applier = new FakeApplier { Generation = 1 };

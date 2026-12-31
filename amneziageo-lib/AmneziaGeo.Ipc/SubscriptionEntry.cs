@@ -77,12 +77,18 @@ public sealed record SubscriptionEntry(
 
     public const string ConnectionInterrupted = "subscription-connection-interrupted";
 
+    public const string PersonalUnavailable = "personal-unavailable";
+
+    public const string PersonalRetryLater = "personal-retry-later";
+
     public static string ErrorMessage(string error) => error switch
     {
         XrayLinkCodec.ImportUnavailableMessageKey => IpcMessage.Key(XrayLinkCodec.ImportUnavailableMessageKey),
         AdoptionConflict => IpcMessage.Key("Personal_AdoptionConflict"),
         NeedsOriginal => IpcMessage.Key("Agent_SubscriptionOriginalRequired"),
         ConnectionInterrupted => IpcMessage.Key("Agent_SubscriptionConnectionInterrupted"),
+        PersonalUnavailable => IpcMessage.Key("Personal_Unavailable"),
+        PersonalRetryLater => IpcMessage.Key("Personal_RetryLater"),
         _ => error,
     };
 }

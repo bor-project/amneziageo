@@ -6,6 +6,7 @@ using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
@@ -56,9 +57,9 @@ internal sealed partial class ConfigRunner(
     // How long the agent waits for the tunnel process to take down what its session changed.
     private static readonly TimeSpan _cleanupWait = TimeSpan.FromSeconds(10);
 
+    private TunnelDuties _duties = TunnelDuties.Sole;
     private string _config = string.Empty;
     private bool _isXray;
-    private uint _xrayPid;
     private AppSettings _settings = new();
 
     // Liveness tracking. -1 forces the first poll after (re)connect to seed the baseline rather than count as
@@ -118,16 +119,27 @@ internal sealed partial class ConfigRunner(
     /// <summary>
     /// Runs sessions per target change.
     /// </summary>
-    public async Task RunAsync(string initial, CancellationToken ct)
+    public async Task RunAsync(
+        string initial,
+        CancellationToken ct,
+        TunnelDuties? assigned = null)
     {
+        _duties = assigned ?? TunnelDuties.Sole;
         try
         {
             await SuperviseAsync(initial, ct).ConfigureAwait(false);
         }
         finally
         {
-            EndHandoff();
-            await LeaveAsync().ConfigureAwait(false);
+            try
+            {
+                await LeaveAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                EndHandoff();
+                ReleaseServiceHold();
+            }
         }
     }
 
@@ -179,7 +191,8 @@ internal sealed partial class ConfigRunner(
                 if (!control.Running)
                 {
                     EndHandoff();
-                    await TeardownForDisconnectAsync(config);
+                    await TeardownForDisconnectAsync(config).ConfigureAwait(false);
+                    ReleaseServiceHold();
                     await IdleAsync(linked.Token);
                     continue;
                 }
@@ -361,14 +374,35 @@ internal sealed partial class ConfigRunner(
             while (!ct.IsCancellationRequested)
             {
                 var changingNode = control.VpnNodeSwitch;
-                var poll = DelayAsync(_livenessPoll, ct);
-                await Task.WhenAny(changingNode, poll).ConfigureAwait(false);
+                var lost = await WaitForServiceAsync(config, changingNode, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                 {
                     break;
                 }
 
-                await GuardAsync(config, ct).ConfigureAwait(false);
+                var promoting = !lost && control.Promotion.Receive(_sessionPid)
+                    && !changingNode.IsCompleted && control.CanCarry && roster.For(config).CarriesDefault;
+                if (promoting)
+                {
+                    _duties = TunnelDuties.Sole;
+                    _staging = false;
+                }
+
+                if (!lost && !await ProtectSessionAsync(config, promoting, ct).ConfigureAwait(false))
+                {
+                    logger.LogError("{Config}: the service could not confirm traffic protection", config);
+                    lost = true;
+                }
+
+                if (lost)
+                {
+                    control.LostService();
+                }
+                else if (promoting)
+                {
+                    control.Promotion.Confirm(_sessionPid);
+                }
+
                 if (changingNode.IsCompleted)
                 {
                     if (_hold.Active && _handoff is null)
@@ -376,7 +410,7 @@ internal sealed partial class ConfigRunner(
                         _handoff = await HoldNodeSwitchAsync(config, ct).ConfigureAwait(false);
                         if (_handoff is null && serviceManager.QueryState(config) == "RUNNING")
                         {
-                            await poll.ConfigureAwait(false);
+                            await DelayAsync(_livenessPoll, ct).ConfigureAwait(false);
                             continue;
                         }
                     }
@@ -386,14 +420,28 @@ internal sealed partial class ConfigRunner(
                     return;
                 }
 
-                var asked = Sample(config);
+                var asked = lost ? RecoveryStep.Restart : Sample(config);
+                if (lost)
+                {
+                    _serviceLost = true;
+                }
+                else if (_serviceLost)
+                {
+                    control.LostService();
+                }
+
+                if (_serviceLost && _serviceHold is not null)
+                {
+                    await PermitStandbyTransportsAsync(config, _serviceHold, ct).ConfigureAwait(false);
+                }
+
                 if (_isXray && !_serviceLost)
                 {
                     await UpdateXrayHealthAsync(config, ct).ConfigureAwait(false);
                     continue;
                 }
 
-                if (!_recovery.Repairing && _hold.Carries())
+                if (!_serviceLost && !_recovery.Repairing && _hold.Carries())
                 {
                     logger.LogInformation("{Config}: the tunnel carries again", config);
                     sessions.Of(config).Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), config);
@@ -416,7 +464,7 @@ internal sealed partial class ConfigRunner(
                     _ = TellCauseAsync(config, ct);
                 }
 
-                if (_recovery.Stuck && _hold.Stalled())
+                if (!_serviceLost && _recovery.Stuck && _hold.Stalled())
                 {
                     logger.LogWarning("{Config}: {Reason}, and the repairs did not bring it back; the leak guard keeps the tunnel up, so what the rules send through it does not leave directly, and the repairs go on",
                         config, _recovery.Reason);
@@ -434,12 +482,12 @@ internal sealed partial class ConfigRunner(
                     continue;
                 }
 
-                if ((switchNode || switchProxy) && _hold.Active)
+                if (!_serviceLost && (switchNode || switchProxy) && _hold.Active)
                 {
                     _handoff = switchProxy
                         ? await HoldProxySwitchAsync(config, ct).ConfigureAwait(false)
                         : await HoldNodeSwitchAsync(config, ct).ConfigureAwait(false);
-                    if (_handoff is null && !_serviceLost)
+                    if (_handoff is null)
                     {
                         await RepairAsync(config, repair, ct).ConfigureAwait(false);
                         continue;
@@ -462,7 +510,7 @@ internal sealed partial class ConfigRunner(
                 }
                 else if (_serviceLost)
                 {
-                    logger.LogWarning("{Config}: the tunnel service stopped while connected and took its routes and firewall with it; reconnecting now",
+                    logger.LogWarning("{Config}: the tunnel service was lost, reconnecting",
                         config);
                 }
                 else
@@ -520,7 +568,8 @@ internal sealed partial class ConfigRunner(
             {
                 _hold.Released();
                 await SetStateAsync("disconnecting");
-                await TeardownForDisconnectAsync(config);
+                await TeardownForDisconnectAsync(config).ConfigureAwait(false);
+                ReleaseServiceHold();
             }
             else
             {
@@ -621,9 +670,8 @@ internal sealed partial class ConfigRunner(
             catch (Exception ex) when (ex is TransportProxyFault or InvalidDataException or JsonException)
             {
                 logger.LogWarning(ex, "{Config}: the selected transport proxy was rejected before the tunnel started", config);
-                Stop(config);
-                await SetStateAsync("disconnected").ConfigureAwait(false);
-                control.FailConnect(ConnectFailureReason.TransportRejected, ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid");
+                var detail = ex is TransportProxyFault fault ? fault.Code : "proxy-catalog-invalid";
+                await StopRetryAsync(config, ConnectFailureReason.TransportRejected, detail, ct).ConfigureAwait(false);
                 return (false, config);
             }
 
@@ -643,6 +691,18 @@ internal sealed partial class ConfigRunner(
                 : candidates is null
                     ? await TryAddressesAsync(config, network, cacheStore, generation, ct).ConfigureAwait(false)
                     : await TryProxyCandidatesAsync(config, candidates, ct).ConfigureAwait(false);
+            if (outcome.Ok && !await ProtectSessionAsync(config, true, ct).ConfigureAwait(false))
+            {
+                logger.LogError("{Config}: unable to confirm tunnel protection for process {Pid}", config, _sessionPid);
+                Halt(config);
+                if (!_hold.Active)
+                {
+                    ReleaseServiceHold();
+                }
+
+                outcome = new ConnectOutcome(false, ConnectFailureReason.TrafficProtectionUnavailable, string.Empty);
+            }
+
             if (outcome.Ok)
             {
                 EndHandoff();
@@ -660,9 +720,7 @@ internal sealed partial class ConfigRunner(
             if (_handoff is null && (!ConnectRetry.IsTransient(outcome.Reason) || _launchStreak > LaunchStreakLimit))
             {
                 logger.LogWarning("could not connect through {Config}: {Reason} {Detail}; a retry does not get past this, so dialling stops here", config, outcome.Reason, outcome.Detail);
-                Stop(config);
-                await SetStateAsync("disconnected");
-                control.FailConnect(outcome.Reason, outcome.Detail);
+                await StopRetryAsync(config, outcome.Reason, outcome.Detail, ct).ConfigureAwait(false);
                 return (false, config);
             }
 
@@ -1191,10 +1249,15 @@ internal sealed partial class ConfigRunner(
 
         // Hand the tunnel what it is on the hook for; it reads this at bring-up. The only tunnel on a machine
         // holds every duty, which is what it has always done.
-        var duties = roster.For(member);
+        var duties = _duties;
+        if (duties.CarriesDefault && !roster.For(member).CarriesDefault)
+        {
+            return new ConnectOutcome(false, ConnectFailureReason.UnderlayUnreachable, string.Empty);
+        }
+
         var dutiesKey = TunnelPaths.DutiesKey(member);
-        var staging = duties.CarriesDefault && roster.Staging(member);
-        var launch = Fleet.CarrierLaunch.Format(duties, staging);
+        _staging = duties.CarriesDefault && roster.Staging(member);
+        var launch = Fleet.CarrierLaunch.Format(duties, _staging);
         await store.SetSettingAsync(dutiesKey, launch, ct).ConfigureAwait(false);
 
         // The tunnels standing alongside it. The one carrying the machine permits their adapters in its leak
@@ -1247,6 +1310,7 @@ internal sealed partial class ConfigRunner(
         var startAccepted = created == 0 && (started is 0 or ScStartTimeout);
         var lastHeartbeat = window.Started;
         var startupPid = 0u;
+        var permittedPid = 0u;
         while (!window.Over(DateTimeOffset.UtcNow))
         {
             if (ct.IsCancellationRequested)
@@ -1295,6 +1359,11 @@ internal sealed partial class ConfigRunner(
             var pipeWait = remaining < _statusPoll ? remaining : _statusPoll;
             if (_isXray)
             {
+                if (permittedPid != startupPid && await AllowXrayRetryAsync(member, ct).ConfigureAwait(false))
+                {
+                    permittedPid = startupPid;
+                }
+
                 var timeoutMs = Math.Max(1, (int)pipeWait.TotalMilliseconds);
                 var state = await RuntimeSnapshotPipe.ReadXrayStateAsync(member, startupPid, timeoutMs, logger, ct).ConfigureAwait(false);
                 if (state is not null)
@@ -1304,7 +1373,7 @@ internal sealed partial class ConfigRunner(
                     if (state == "ready")
                     {
                         ct.ThrowIfCancellationRequested();
-                        _xrayPid = startupPid;
+                        _sessionPid = startupPid;
                         control.SetProtection(member, null, ct);
                         return ConnectOutcome.Success;
                     }
@@ -1345,6 +1414,7 @@ internal sealed partial class ConfigRunner(
                         }
 
                         ct.ThrowIfCancellationRequested();
+                        _sessionPid = startupPid;
                         logger.LogInformation("{Member}: the server answered after {Ms} ms, the tunnel is up", member, elapsed);
                         control.SetProtection(member, null, ct);
                         return ConnectOutcome.Success;
@@ -1609,7 +1679,7 @@ internal sealed partial class ConfigRunner(
 
     private async Task UpdateXrayHealthAsync(string config, CancellationToken ct)
     {
-        var state = await RuntimeSnapshotPipe.ReadXrayStateAsync(config, _xrayPid, 1500, logger, ct).ConfigureAwait(false);
+        var state = await RuntimeSnapshotPipe.ReadXrayStateAsync(config, _sessionPid, 1500, logger, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         if (state == "stalled" && !control.TrafficHeld)
         {
@@ -2008,6 +2078,11 @@ internal sealed partial class ConfigRunner(
                         StartSignal(config, wanted, ct);
                     }
                 }
+
+                if (offers == broker.ConnectedOffers)
+                {
+                    await control.ConfirmOriginalAsync(config, ReadOriginalAsync, ct).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -2020,6 +2095,22 @@ internal sealed partial class ConfigRunner(
         catch (Exception ex)
         {
             logger.LogWarning(ex, "{Config}: could not refresh live service addresses", config);
+        }
+
+        async Task<VpnPriorityEntry?> ReadOriginalAsync(CancellationToken token)
+        {
+            var scoped = store;
+            var pid = _sessionPid;
+            var transport = await RunningTransportState.ReadAsync(scoped, config, serviceManager, logger, token, pid).ConfigureAwait(false);
+            if (transport is not { Reference: null })
+            {
+                return null;
+            }
+
+            var node = await LinkedVpn.ConfirmOriginalAsync(scoped, config, transport, token).ConfigureAwait(false);
+            return node is not null && !token.IsCancellationRequested && offers == broker.ConnectedOffers
+                && ReferenceEquals(scoped, store) && pid == _sessionPid && serviceManager.QueryPid(config) == pid
+                ? node : null;
         }
     }
 

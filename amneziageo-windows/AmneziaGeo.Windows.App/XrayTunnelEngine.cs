@@ -144,6 +144,38 @@ internal sealed class XrayTunnelEngine : IDisposable
                 token);
     }
 
+    internal async Task<bool> CheckStandbyAsync(
+        string name,
+        RouteManager routes,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        if (!Ready || routes.FindTunnelIndex(name) is not { } adapter)
+        {
+            return false;
+        }
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var budget = TimeSpan.FromSeconds(6);
+        limit.CancelAfter(budget);
+        var token = limit.Token;
+        var source = Addresses[0].Split('/')[0];
+        var local = IPAddress.Parse(source);
+        try
+        {
+            var result = await TryRoutesAsync(
+                address => routes.AcquireProbeRoute(address, adapter),
+                target => ProbeAsync(local, adapter, target, logger, token),
+                token).ConfigureAwait(false);
+            return result == true;
+        }
+        catch (OperationCanceledException ex) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "{Name}: the standby Xray path did not answer", name);
+            return false;
+        }
+    }
+
     internal static async Task ConfirmRoutesAsync(
         Func<IPAddress, (bool Available, Action? Release)> acquire,
         Func<XrayTlsProbe, Task<bool>> probe,

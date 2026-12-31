@@ -15,7 +15,20 @@ internal sealed class FleetMember(string name, TunnelDuties duties, long stamp, 
     /// <summary>
     /// What it was raised on the hook for.
     /// </summary>
-    public TunnelDuties Duties => duties;
+    public TunnelDuties Duties { get; private set; } = duties;
+
+    internal uint PromotionPid { get; private set; }
+
+    internal void PreparePromotion(uint pid)
+    {
+        Duties = TunnelDuties.Sole;
+        PromotionPid = pid;
+    }
+
+    internal void ConfirmPromotion()
+    {
+        PromotionPid = 0;
+    }
 
     /// <summary>
     /// The rule addresses it carries.

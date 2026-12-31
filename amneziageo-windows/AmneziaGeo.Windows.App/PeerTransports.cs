@@ -16,20 +16,31 @@ internal sealed record PeerTransport(PeerEngine Engine, IPEndPoint Endpoint);
 /// </summary>
 internal sealed record PeerTransports(PeerEngine Engine, string[] Servers)
 {
-    internal static string DescribeXray(IReadOnlyDictionary<Uri, string> pinned)
+    internal static IReadOnlyCollection<PeerTransport> Xray(IReadOnlyDictionary<Uri, string> pinned)
     {
-        var endpoints = new HashSet<string>();
+        var endpoints = new HashSet<PeerTransport>();
         foreach (var (server, address) in pinned)
         {
             if (server.Port > 0 && IPAddress.TryParse(address, out var ip))
             {
                 var endpoint = new IPEndPoint(ip, server.Port);
-                var value = endpoint.ToString();
-                endpoints.Add(value);
+                var transport = new PeerTransport(PeerEngine.Xray, endpoint);
+                endpoints.Add(transport);
             }
         }
 
-        var values = endpoints.ToArray();
+        return endpoints;
+    }
+
+    internal static string DescribeXray(IReadOnlyDictionary<Uri, string> pinned)
+    {
+        var endpoints = Xray(pinned);
+        return DescribeXray(endpoints);
+    }
+
+    internal static string DescribeXray(IReadOnlyCollection<PeerTransport> endpoints)
+    {
+        var values = endpoints.Select(point => point.Endpoint.ToString()).ToArray();
         var report = new PeerTransports(PeerEngine.Xray, values);
         return JsonSerializer.Serialize(report);
     }

@@ -121,6 +121,119 @@ public sealed class FleetHandoffTests
         }
     }
 
+    [Theory]
+    [InlineData("awg", "xray")]
+    [InlineData("xray", "awg")]
+    public void RecoveryStagesThePrimaryWhileTheLastRouteOwnerIsHeld(
+        string primary,
+        string firstReserve)
+    {
+        var last = "last";
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { primary, firstReserve, last };
+        fleet.SetOrder(order);
+        foreach (var name in order)
+        {
+            fleet.Add(name);
+        }
+
+        var incoming = Publish(live, primary, TunnelDuties.None);
+        var reserve = Publish(live, firstReserve, TunnelDuties.None);
+        var owner = Publish(live, last, TunnelDuties.Sole);
+        reserve.HoldTraffic();
+        incoming.HoldTraffic();
+        Refresh();
+        Assert.Equal(last, fleet.Carrier);
+        owner.HoldTraffic();
+        Refresh();
+        CheckOwner(string.Empty);
+
+        incoming.SetConnected(true);
+        Refresh();
+        Assert.Equal(primary, fleet.Carrier);
+        var retained = live.RetainCarrier(fleet.Carrier, fleet.Wanted);
+        Assert.Equal(last, retained);
+        var staging = fleet.Staging(primary);
+        Assert.True(staging);
+        live.Publish(primary, incoming, TunnelDuties.Sole, staging);
+        CheckOwner(string.Empty);
+
+        owner.SetConnected(true);
+        Refresh();
+        CheckOwner(last);
+        var early = FleetHostedService.CanTransfer(fleet, live, primary, false);
+        Assert.False(early);
+        var ready = FleetHostedService.CanTransfer(fleet, live, primary, true);
+        Assert.True(ready);
+        live.ReleaseCarrier();
+        CheckOwner(primary);
+
+        void Refresh()
+        {
+            var fallen = live.Fallen();
+            fleet.RefreshCarrier(fallen);
+        }
+
+        void CheckOwner(string expected)
+        {
+            var requested = fleet.Describe(order);
+            var view = FleetStatusBroker.DescribeCarrier(requested, live);
+            Assert.Equal(expected, view.Carrier);
+            foreach (var server in view.Servers)
+            {
+                var active = server.Name == expected;
+                Assert.Equal(active, server.CarriesDefault);
+                Assert.Equal(active, server.HoldsResolver);
+            }
+        }
+    }
+
+    [Fact]
+    public void CancellingRecoveryKeepsThePendingCandidateFromTakingOwnership()
+    {
+        var live = new FleetLive();
+        var order = new[] { "main", "backup" };
+        var owner = Publish(live, "backup", TunnelDuties.Sole);
+        owner.HoldTraffic();
+        var retained = live.RetainCarrier("main", order);
+        Assert.Equal("backup", retained);
+        var candidate = Publish(live, "main", TunnelDuties.None);
+        live.Publish("main", candidate, TunnelDuties.Sole, staging: true);
+        candidate.HoldTraffic();
+        owner.SetConnected(true);
+        var cancelled = live.RetainCarrier("backup", order);
+        Assert.Null(cancelled);
+        var staging = live.ShouldStage("backup", order);
+        Assert.False(staging);
+        candidate.SetConnected(true);
+        var stale = live.RetainCarrier("backup", order);
+        Assert.Null(stale);
+        var current = live.Carrier("backup");
+        Assert.Same(owner, current);
+        var hidden = live.Carrier("main");
+        Assert.Null(hidden);
+    }
+
+    [Fact]
+    public void ProtectedHandoffClearsTheHeldRouteOwner()
+    {
+        var live = new FleetLive();
+        var order = new[] { "main", "backup" };
+        var owner = Publish(live, "backup", TunnelDuties.Sole);
+        owner.HoldTraffic();
+        var retained = live.RetainCarrier("main", order);
+        Assert.Equal("backup", retained);
+        live.SetHandoff(true);
+        var retry = live.RetainCarrier("main", order);
+        Assert.Null(retry);
+        var staging = live.ShouldStage("main", order);
+        Assert.False(staging);
+        live.SetHandoff(false);
+        var stale = live.ShouldStage("main", order);
+        Assert.False(stale);
+    }
+
     [Fact]
     public void PendingCarrierOutlivesTheIncumbentWithoutClaimingItsDuties()
     {
@@ -162,15 +275,25 @@ public sealed class FleetHandoffTests
         var backup = Publish(live, "backup", TunnelDuties.Sole);
         var retained = live.RetainCarrier("main", order);
         Assert.Equal("backup", retained);
-        var removed = live.Serving("main", ["main"]);
+        var remaining = new[] { "main" };
+        var removed = live.Serving("main", remaining);
         Assert.Equal("main", removed);
+        var removedStage = live.ShouldStage("main", remaining);
+        Assert.False(removedStage);
         backup.HoldTraffic();
         var held = live.Serving("main", order);
         Assert.Equal("main", held);
+        var heldStage = live.ShouldStage("main", order);
+        Assert.True(heldStage);
+        backup.SetConnected(false);
+        var disconnectedStage = live.ShouldStage("main", order);
+        Assert.False(disconnectedStage);
         live.Drop("backup");
         Publish(live, "backup", TunnelDuties.Sole);
         var replaced = live.Serving("main", order);
         Assert.Equal("main", replaced);
+        var replacedStage = live.ShouldStage("main", order);
+        Assert.False(replacedStage);
     }
 
     [Fact]

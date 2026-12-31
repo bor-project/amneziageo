@@ -65,14 +65,46 @@ public static partial class LinkedVpn
             return connected;
         }
 
-        if (plan is null || ConfigServices.Host(text) != connected.Host
-            || ConfigServices.EndpointPort(text) != connected.Port || ConfigServices.Target(text)?.ServerKey != transport.ServerKey)
+        if (plan is null || !MatchesOriginal(text, transport))
         {
             return null;
         }
 
         var verified = Read(plan, text);
         return verified is null ? null : connected;
+    }
+
+    private static bool MatchesOriginal(string text, RunningTransportProxy transport) =>
+        transport.Reference is null && ConfigServices.Host(text) == transport.TargetHost
+        && ConfigServices.EndpointPort(text) == transport.TargetPort
+        && ConfigServices.Target(text)?.ServerKey == transport.ServerKey;
+
+    /// <summary>
+    /// Подтверждает исходный узел работающего туннеля по подписанному каталогу.
+    /// </summary>
+    public static async Task<VpnPriorityEntry?> ConfirmOriginalAsync(
+        IStateStore store,
+        string name,
+        RunningTransportProxy transport,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var generation = ServerOfferStore.CacheGeneration(store, name);
+        using var lease = await ServerOfferStore.EnterCacheWriteAsync(store, name, generation, ct).ConfigureAwait(false);
+        if (lease is null)
+        {
+            return null;
+        }
+
+        var text = await store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(text) || !MatchesOriginal(text, transport))
+        {
+            return null;
+        }
+
+        var verified = await ReadForDialAsync(store, name, text, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        return verified is null ? null : new VpnPriorityEntry(Original, transport.TargetHost, transport.TargetPort);
     }
 
     public static async Task<LinkedVpnPlan?> ExportAsync(IStateStore store, string name, string text, CancellationToken ct)

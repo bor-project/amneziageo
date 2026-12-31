@@ -390,6 +390,8 @@ public sealed partial class SubscriptionRefresher
         InvalidOperationException { Message: XrayLinkCodec.ImportUnavailableMessageKey } => XrayLinkCodec.ImportUnavailableMessageKey,
         InvalidOperationException { Message: SubscriptionEntry.AdoptionConflict } => SubscriptionEntry.AdoptionConflict,
         InvalidOperationException { Message: "configuration-update-stale" } => "configuration-update-stale",
+        InvalidOperationException { Message: SubscriptionEntry.PersonalUnavailable } => SubscriptionEntry.PersonalUnavailable,
+        InvalidOperationException { Message: SubscriptionEntry.PersonalRetryLater } => SubscriptionEntry.PersonalRetryLater,
         InvalidOperationException { Message: SubscriptionEntry.ConnectionInterrupted or "personal-http-429"
             or "personal-http-503" or "personal-http-404" or "personal-http-409" } => SubscriptionEntry.ConnectionInterrupted,
         IOException or UnauthorizedAccessException => "configuration-update-write-failed",

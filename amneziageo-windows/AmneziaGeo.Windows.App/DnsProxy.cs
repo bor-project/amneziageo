@@ -82,7 +82,9 @@ internal sealed class DnsProxy
     private static readonly string[] BuiltinLocalSuffixes =
         ["local", "lan", "home", "home.arpa", "internal", "intranet", "corp", "localdomain", "localhost"];
 
+    private readonly Lock _listenerGate = new();
     private readonly List<UdpClient> _servers = [];
+    private bool _serving;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.Ordinal);
     // Longest an answer is kept, here or by the client: the lifetime of the routes it puts in place.
     private volatile int _routeTtlSeconds = int.MaxValue;
@@ -234,6 +236,22 @@ internal sealed class DnsProxy
             return;
         }
 
+        BindLocal();
+    }
+
+    internal void BindLocal()
+    {
+        lock (_listenerGate)
+        {
+            if (_servers.Count == 0 && !_ending)
+            {
+                BindLoopback();
+            }
+        }
+    }
+
+    private void BindLoopback()
+    {
         var occupied = new List<DnsPortOwner?>();
         foreach (var candidate in V4Candidates)
         {
@@ -288,7 +306,7 @@ internal sealed class DnsProxy
     /// <summary>
     /// The IPv4 loopback address the proxy bound, or null.
     /// </summary>
-    public IPAddress? BoundV4 { get; }
+    public IPAddress? BoundV4 { get; private set; }
 
     /// <summary>
     /// The IPv6 loopback address the proxy bound, or null.
@@ -313,6 +331,16 @@ internal sealed class DnsProxy
     /// </summary>
     public void Serve()
     {
+        lock (_listenerGate)
+        {
+            if (_serving || _servers.Count == 0 || _ending)
+            {
+                return;
+            }
+
+            _serving = true;
+        }
+
         // DNS forwarding (Forward) is synchronous and blocks a pool thread for up to UpstreamTimeoutMs on a
         // lossy/dead resolver. Each query is dispatched via ThreadPool (see ServeOne), so a burst of
         // cache-missing lookups (e.g. flipping YouTube Shorts, which use fresh per-video CDN hostnames)

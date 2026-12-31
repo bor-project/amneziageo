@@ -46,7 +46,8 @@ internal static class PersonalStatus
         }
 
         var profiles = usage.Profiles.ToDictionary(row => row.Id, row => new PersonalTraffic(row.Download, row.Upload));
-        var stale = state.UsageStale || source.LastError == SubscriptionEntry.ConnectionInterrupted;
+        var stale = state.UsageStale || source.LastError is SubscriptionEntry.ConnectionInterrupted
+            or SubscriptionEntry.PersonalUnavailable or SubscriptionEntry.PersonalRetryLater;
         return new PersonalUsageEntry(usage.AsOfUtc, usage.Complete, stale, usage.Total, usage.Current, profiles);
     }
 

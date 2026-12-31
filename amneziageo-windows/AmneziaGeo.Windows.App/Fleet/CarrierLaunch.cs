@@ -25,8 +25,26 @@ internal static class CarrierLaunch
         uint? current,
         bool requireResolver)
     {
-        return expected != 0 && current == expected && peer is { Guarded: true, RoutesReady: true }
+        return expected != 0 && current == expected && peer is { Guarded: true, RoutesReady: true, Stalled: false }
             && (!requireResolver || peer.ResolverReady);
+    }
+
+    internal static IReadOnlyList<string> StandbyRoutes(
+        TunnelDuties duties,
+        bool split,
+        bool usesList,
+        bool changesEngine,
+        IReadOnlyList<string> declared,
+        bool stripV6)
+    {
+        if (duties != TunnelDuties.None || split || usesList || changesEngine)
+        {
+            return [];
+        }
+
+        var planned = TunnelRunner.StartupAllowedIps(false, declared, [], [], stripV6, true);
+        Prepare(planned, true, out var deferred);
+        return deferred.Contains("0.0.0.0/1") && deferred.Contains("128.0.0.0/1") ? deferred : [];
     }
 
     internal static IReadOnlyList<string> Prepare(

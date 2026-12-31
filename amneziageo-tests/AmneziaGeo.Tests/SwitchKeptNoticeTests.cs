@@ -50,6 +50,19 @@ public sealed class SwitchKeptNoticeTests
     }
 
     [Fact]
+    public void TrafficProtectionFailureShowsTheFirewallNotice()
+    {
+        var host = Window();
+        var reason = nameof(ConnectFailureReason.TrafficProtectionUnavailable);
+        var failed = Snapshot(false, reason, string.Empty);
+        host.Home.Apply(failed);
+
+        var notice = Loc.Instance.Get("TrafficProtection_Unavailable");
+        Assert.NotEqual("TrafficProtection_Unavailable", notice);
+        Assert.Equal(notice, host.Home.NoticeText);
+    }
+
+    [Fact]
     public void ADialThatFailed_OffersTheReconnect()
     {
         var host = Window();

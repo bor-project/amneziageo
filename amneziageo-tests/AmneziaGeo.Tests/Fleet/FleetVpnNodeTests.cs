@@ -62,6 +62,38 @@ public sealed class FleetVpnNodeTests
     }
 
     [Fact]
+    public async Task LateCatalogUpdatesOnlyItsFleetMemberWithoutChangingTheCarrier()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { "home", "work" };
+        fleet.SetOrder(order);
+        fleet.Add("home");
+        fleet.Add("work");
+        var main = Connected("home");
+        var backup = Connected("work");
+        backup.SetConnected(true, "work");
+        live.Publish("home", main, TunnelDuties.Sole);
+        live.Publish("work", backup, TunnelDuties.None);
+        var carrier = fleet.Carrier;
+        var mainStatus = main.StatusToken;
+        var backupStatus = backup.StatusToken;
+        var node = new VpnPriorityEntry("original", "work.example", 443);
+        var accepted = Task.FromResult<VpnPriorityEntry?>(node);
+        await backup.ConfirmOriginalAsync("work", _ => accepted, ct).ConfigureAwait(false);
+
+        var reported = backup.ActiveVpnNodeFor("work");
+        Assert.Equal(node, reported);
+        Assert.True(backupStatus.IsCancellationRequested);
+        Assert.False(mainStatus.IsCancellationRequested);
+        Assert.Equal(carrier, fleet.Carrier);
+        Assert.Equal(order, fleet.Order);
+        Assert.True(main.CanCarry);
+        Assert.True(backup.CanCarry);
+    }
+
+    [Fact]
     public void SelectingANodeDoesNotPreventCarrierFailoverByPriority()
     {
         var live = new FleetLive();

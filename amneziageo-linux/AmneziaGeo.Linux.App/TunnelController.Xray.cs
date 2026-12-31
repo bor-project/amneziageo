@@ -118,6 +118,17 @@ internal sealed partial class TunnelController
         }
     }
 
+    internal async Task<bool?> CheckRunningXrayAsync(CancellationToken ct)
+    {
+        if (_xray is not { Running: true } core)
+        {
+            return null;
+        }
+
+        var answered = await WaitForXrayAsync(core, ct).ConfigureAwait(false);
+        return ReferenceEquals(_xray, core) ? answered : null;
+    }
+
     private async Task<bool> WaitForXrayAsync(LinuxXrayProcess core, CancellationToken ct)
     {
         var local = IPAddress.Parse(XrayProbeAddress);

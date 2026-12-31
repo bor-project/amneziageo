@@ -106,6 +106,7 @@ public enum ConnectFailureReason
     DeviceMismatch,
     AmneziaGeoRequired,
     AdmissionUnavailable,
+    TrafficProtectionUnavailable,
 }
 
 public static class AdmissionFailure

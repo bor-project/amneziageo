@@ -16,11 +16,13 @@ internal sealed partial class ConfigRunner
     private VpnPriorityEntry? _activeVpnNode;
     private string? _failedNode;
     private WindowsFirewall? _handoff;
+    private readonly Dictionary<string, IReadOnlyList<IPAddress>> _nodeAddresses = new(StringComparer.OrdinalIgnoreCase);
 
     private void EndHandoff()
     {
         _handoff?.Dispose();
         _handoff = null;
+        _nodeAddresses.Clear();
     }
 
     private async Task<LinkedVpnNode[]> VpnNodesAsync(string name, CancellationToken ct)
@@ -38,12 +40,13 @@ internal sealed partial class ConfigRunner
 
     private async Task<WindowsFirewall?> HoldNodeSwitchAsync(string name, CancellationToken ct)
     {
+        await ResolveNodesBeforeHandoffAsync(name, ct).ConfigureAwait(false);
         if (roster is not Fleet.FleetControl)
         {
             return WindowsFirewall.HoldAcrossDial(guardLogger);
         }
 
-        var duties = roster.For(name);
+        var duties = _duties;
         if (!duties.CarriesDefault)
         {
             return await HoldProxySwitchAsync(name, ct).ConfigureAwait(false);
@@ -67,6 +70,37 @@ internal sealed partial class ConfigRunner
 
         Task<PeerTransports?> ReadAsync(string peer, CancellationToken token) =>
             RuntimeSnapshotPipe.ReadPeerTransportsAsync(peer, logger, token);
+    }
+
+    private async Task ResolveNodesBeforeHandoffAsync(
+        string name,
+        CancellationToken ct)
+    {
+        _nodeAddresses.Clear();
+        var nodes = await VpnNodesAsync(name, ct).ConfigureAwait(false);
+        var hosts = nodes.Select(node => node.Host).Distinct(StringComparer.OrdinalIgnoreCase);
+        var lookups = hosts.Select(ResolveAsync);
+        var resolved = await Task.WhenAll(lookups).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        foreach (var (host, addresses) in resolved)
+        {
+            if (addresses.Count > 0)
+            {
+                _nodeAddresses.Add(host, addresses);
+            }
+        }
+
+        async Task<(string Host, IReadOnlyList<IPAddress> Addresses)> ResolveAsync(string host)
+        {
+            var addresses = await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);
+            if (addresses.Count == 0)
+            {
+                var physical = await AdapterDns.ResolveAsync(host, dns, logger, ct).ConfigureAwait(false);
+                return (host, physical);
+            }
+
+            return (host, addresses);
+        }
     }
 
     private async Task<ConnectOutcome> TryVpnNodesAsync(
@@ -128,6 +162,7 @@ internal sealed partial class ConfigRunner
             }
         }, ct, _failedNode, selection, FallBack).ConfigureAwait(false);
 
+        _nodeAddresses.Clear();
         return new ConnectOutcome(attempt.Up, attempt.Reason, attempt.Detail);
     }
 
@@ -165,7 +200,7 @@ internal sealed partial class ConfigRunner
     {
         var requireGuard = _handoff is not null;
         var peer = await RuntimeSnapshotPipe.ReadVpnPeerAsync(name, pid, requireGuard, logger, ct).ConfigureAwait(false);
-        var duties = roster.For(name);
+        var duties = _duties;
         if (peer is null || !Matches(peer, _dialNode) || requireGuard && !ProtectionReady(peer, duties.CarriesDefault) ||
             process.HasExited || service.Read()?.RunningPid != pid)
         {
@@ -195,7 +230,12 @@ internal sealed partial class ConfigRunner
 
     private async Task<IReadOnlyList<IPAddress>> ResolveDialAsync(string host, CancellationToken ct)
     {
-        var localHandoff = _handoff is not null;
+        if (_handoff is not null && _nodeAddresses.TryGetValue(host, out var prepared))
+        {
+            return prepared;
+        }
+
+        var localHandoff = _handoff is not null || _serviceHold is not null;
         if (!UseAdapterDns(host, roster, localHandoff))
         {
             return await TunnelEndpoint.ResolveAsync(host, ct).ConfigureAwait(false);

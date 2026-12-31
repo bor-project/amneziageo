@@ -27,6 +27,6 @@ internal sealed class FleetRunnerFactory(IServiceProvider services, ActiveTunnel
         var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         // Started off the cancellation token: a cancelled member still has to tear its tunnel down.
-        return new FleetMember(name, duties, stamp, control, stop, Task.Run(() => runner.RunAsync(name, stop.Token), CancellationToken.None));
+        return new FleetMember(name, duties, stamp, control, stop, Task.Run(() => runner.RunAsync(name, stop.Token, duties), CancellationToken.None));
     }
 }

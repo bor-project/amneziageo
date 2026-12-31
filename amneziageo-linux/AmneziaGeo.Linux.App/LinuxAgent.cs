@@ -988,6 +988,11 @@ internal sealed partial class LinuxAgent : IDisposable
             return;
         }
 
+        if (_tunnel.XrayReady && await CheckPersonalXrayAsync(ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
         var probe = _loss;
         var counters = _tunnel.Running ? await _tunnel.PeerCountersAsync(ct).ConfigureAwait(false) : null;
         if (!_connectWork.IsCompleted || !ReferenceEquals(probe, _loss))
@@ -1081,6 +1086,11 @@ internal sealed partial class LinuxAgent : IDisposable
         _handshakeDueUtc = DateTime.MaxValue;
         _boundStatus = ConnectionStatus.Failed;
         _nextRetryUtc = _hold.Active ? DateTime.UtcNow : DateTime.UtcNow.AddSeconds(_reconnectIntervalSeconds);
+        if (_boundTarget is { } failed && await QueuePersonalBackupAsync(failed, ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
         await PushAsync(ct).ConfigureAwait(false);
     }
 
@@ -1179,6 +1189,7 @@ internal sealed partial class LinuxAgent : IDisposable
         {
             ClearRetryPath();
             _boundStatus = ConnectionStatus.Connected;
+            CheckPendingVpnNode();
             _log.Info("agent", $"{_boundTarget} carries again");
             _session.Raised(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _boundTarget ?? string.Empty);
             await PushAsync(ct).ConfigureAwait(false);
@@ -1215,7 +1226,7 @@ internal sealed partial class LinuxAgent : IDisposable
             await PushAsync(ct).ConfigureAwait(false);
         }
 
-        if (_recovery.Stuck && await GatedAsync(() => SwitchHeldVpnAsync(probe, ct), ct).ConfigureAwait(false))
+        if (_recovery.Stuck && await GatedAsync(() => SwitchAfterLossAsync(probe, ct), ct).ConfigureAwait(false))
         {
             return true;
         }
@@ -1666,7 +1677,8 @@ internal sealed partial class LinuxAgent : IDisposable
         CancellationToken ct,
         string? target = null,
         bool retry = false,
-        bool keepSelection = false)
+        bool keepSelection = false,
+        string? failedProfile = null)
     {
         _awaitingBackup = null;
         if (desired != "connect")
@@ -1680,12 +1692,38 @@ internal sealed partial class LinuxAgent : IDisposable
         }
 
         var next = target ?? (retry ? _boundTarget : null) ?? _selectedTarget;
-        if (next is not null && !await ProtectPreparationAsync(next, ct).ConfigureAwait(false))
+        var attempt = _connectionPreparation.Begin(ct);
+        var alreadyProtected = _handoff.Active;
+        var ready = false;
+        try
         {
-            return await RoutesUnavailableAsync().ConfigureAwait(false);
+            if (next is not null && !alreadyProtected
+                && !await LinuxStartGuard.EnsureAsync(_store, _offers, next, _handoff.BeginPreparationAsync, ct).ConfigureAwait(false))
+            {
+                return await ProtectionUnavailableAsync().ConfigureAwait(false);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (attempt.IsCancellationRequested)
+            {
+                var message = IpcMessage.Key("Agent_ConnectionCancelled");
+                return new IpcAck(false, message);
+            }
+
+            ready = true;
+        }
+        finally
+        {
+            if (!ready)
+            {
+                _connectionPreparation.End(attempt);
+                if (!alreadyProtected)
+                {
+                    await _handoff.EndPreparationAsync().ConfigureAwait(false);
+                }
+            }
         }
 
-        var attempt = _connectionPreparation.Begin(ct);
         if (!retry || !string.Equals(next, _boundTarget, StringComparison.Ordinal))
         {
             ClearRetryPath();
@@ -1706,7 +1744,7 @@ internal sealed partial class LinuxAgent : IDisposable
         _boundStatus = ConnectionStatus.Connecting;
         _connectFailed = false;
         _queuedDial = attempt;
-        var work = ConnectInBackgroundAsync(_connectWork, attempt, next);
+        var work = ConnectInBackgroundAsync(_connectWork, attempt, next, failedProfile);
         _connectWork = work;
         _ = work.ContinueWith(_ => _supervisorWake.Wake(), CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -1714,21 +1752,21 @@ internal sealed partial class LinuxAgent : IDisposable
         return new IpcAck(true, "connecting");
     }
 
-    private async Task<bool> ProtectPreparationAsync(string name, CancellationToken ct)
+    private async Task<IpcAck> ProtectionUnavailableAsync()
     {
-        if (_handoff.Active || _offers.Importing(name))
+        if (!_tunnel.Running)
         {
-            return await _handoff.BeginPreparationAsync().ConfigureAwait(false);
+            ClearRetryPath();
+            _desiredConnected = false;
+            _connectFailed = true;
+            _connectFailReason = nameof(ConnectFailureReason.TrafficProtectionUnavailable);
+            _connectFailDetail = string.Empty;
+            _boundStatus = ConnectionStatus.Failed;
+            await PushAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
-        var text = await _store.GetConfigTextAsync(name, ct).ConfigureAwait(false);
-        if (text is null)
-        {
-            return true;
-        }
-
-        var required = await _offers.NeedsRouteHoldAsync(name, text, ct).ConfigureAwait(false);
-        return !required || await _handoff.BeginPreparationAsync().ConfigureAwait(false);
+        var message = IpcMessage.Key("TrafficProtection_Unavailable");
+        return new IpcAck(false, message);
     }
 
     private async Task AllowProfileAsync(string text, CancellationToken ct)
@@ -1784,7 +1822,8 @@ internal sealed partial class LinuxAgent : IDisposable
     private async Task ConnectInBackgroundAsync(
         Task previous,
         CancellationTokenSource attempt,
-        string? target)
+        string? target,
+        string? failedProfile)
     {
         await Task.Yield();
         try
@@ -1801,7 +1840,7 @@ internal sealed partial class LinuxAgent : IDisposable
 
                     _queuedDial = null;
                     attempt.Token.ThrowIfCancellationRequested();
-                    await ChangeConnectionAsync("connect", attempt.Token, target).ConfigureAwait(false);
+                    await ConnectPersonalProfilesAsync(target, failedProfile, attempt.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (attempt.IsCancellationRequested)
                 {
@@ -1850,7 +1889,8 @@ internal sealed partial class LinuxAgent : IDisposable
         CancellationToken ct,
         string? target = null,
         bool keepGuard = false,
-        bool keepSelection = false)
+        bool keepSelection = false,
+        bool hasBackup = false)
     {
         if (desired == "disconnect")
         {
@@ -2064,8 +2104,39 @@ internal sealed partial class LinuxAgent : IDisposable
         }
 
         ct.ThrowIfCancellationRequested();
+        if (failure is null && !isXray)
+        {
+            StartLossProbe(activeText);
+        }
+
+        var answered = failure is null && (_tunnel.XrayReady || handshaken || await FirstHandshakeAsync(ct).ConfigureAwait(false));
+        if (failure is null && !answered && hasBackup)
+        {
+            for (var pass = 0; pass < 3 && !answered; pass++)
+            {
+                answered = await FirstHandshakeAsync(ct).ConfigureAwait(false);
+            }
+
+            if (!answered)
+            {
+                failure = new TunnelFailure(ConnectFailureReason.NoHandshake, "no handshake");
+            }
+        }
+
         if (failure is { } refusal)
         {
+            if (hasBackup && DialPathProbe.IsNetworkFailure(refusal.Reason))
+            {
+                _connectFailReason = refusal.Reason.ToString();
+                StopLossProbe();
+                if (_tunnel.Running)
+                {
+                    await _tunnel.DownAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+
+                return new IpcAck(false, refusal.Detail);
+            }
+
             await _handoff.EndPreparationAsync().ConfigureAwait(false);
             if (DialPathProbe.IsNetworkFailure(refusal.Reason))
             {
@@ -2090,11 +2161,7 @@ internal sealed partial class LinuxAgent : IDisposable
             return new IpcAck(false, refusal.Detail);
         }
 
-        if (!isXray)
-        {
-            StartLossProbe(activeText);
-        }
-        if (_tunnel.XrayReady || handshaken || await FirstHandshakeAsync(ct).ConfigureAwait(false))
+        if (answered)
         {
             _boundStatus = ConnectionStatus.Connected;
             await _handoff.EndAsync().ConfigureAwait(false);
@@ -2298,6 +2365,7 @@ internal sealed partial class LinuxAgent : IDisposable
         _hold.Raised();
         _recovery.Held = _hold.Active;
         _heldUnanswered = false;
+        CheckPendingVpnNode();
         _ = KeepBasesAsync();
     }
 

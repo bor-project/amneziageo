@@ -143,6 +143,76 @@ public sealed partial class SubscriptionRefreshTests
     }
 
     [Fact]
+    public async Task DesktopLateCatalogConfirmsOnlyTheRunningOriginalTransport()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await _store.SaveConfigAsync("one", VpnText, ct).ConfigureAwait(false);
+        var transport = RunningTransportProxy.From(null, VpnText);
+        var before = await LinkedVpn.ConfirmOriginalAsync(_store, "one", transport, ct).ConfigureAwait(false);
+        Assert.Null(before);
+
+        using var owner = new Publisher();
+        using var b = new Publisher();
+        using var c = new Publisher();
+        using var d = new Publisher();
+        var second = Reserve(b);
+        var third = Reserve(c, "third.example");
+        var fourth = Reserve(d, "fourth.example");
+        var nodes = owner.Catalog(2, "one") with { Nodes = [second.Node, third.Node, fourth.Node] };
+        await KeepVpnAsync(nodes, second.Entry, third.Entry, fourth.Entry).ConfigureAwait(false);
+        var catalog = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.Equal(4, catalog.Length);
+        var backup = catalog[2];
+        var prioritized = await LinkedVpn.PrioritizeAsync(_store, "one", VpnText, backup.Id, 0, ct).ConfigureAwait(false);
+        Assert.True(prioritized);
+        var accepted = await LinkedVpn.ConfirmOriginalAsync(_store, "one", transport, ct).ConfigureAwait(false);
+        Assert.NotNull(accepted);
+        Assert.Equal(LinkedVpn.Original, accepted.Id);
+        Assert.Equal(transport.TargetHost, accepted.Host);
+        Assert.Equal(transport.TargetPort, accepted.Port);
+
+        var proxy = new ProxyReference("local", "one");
+        var mismatches = new[]
+        {
+            transport with { TargetHost = backup.Host },
+            transport with { TargetPort = backup.Port },
+            transport with { ServerKey = third.Entry.Profile.ServerPublicKey },
+            transport with { Reference = proxy },
+        };
+        foreach (var other in mismatches)
+        {
+            var rejected = await LinkedVpn.ConfirmOriginalAsync(_store, "one", other, ct).ConfigureAwait(false);
+            Assert.Null(rejected);
+        }
+
+        var replacement = Publisher.Text("replacement");
+        await _store.SaveConfigAsync("one", replacement, ct).ConfigureAwait(false);
+        var changed = await LinkedVpn.ConfirmOriginalAsync(_store, "one", transport, ct).ConfigureAwait(false);
+        Assert.Null(changed);
+    }
+
+    [Fact]
+    public async Task DesktopIgnoresUnverifiedAndEmptyLateCatalogs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var (node, entry) = Reserve(remote);
+        var nodes = owner.Catalog(2, "one") with { Nodes = [node] };
+        var altered = entry.Profile with { Host = "wrong.example" };
+        var invalid = entry with { Profile = altered };
+        await KeepVpnAsync(nodes, invalid).ConfigureAwait(false);
+        var transport = RunningTransportProxy.From(null, VpnText);
+        var rejected = await LinkedVpn.ConfirmOriginalAsync(_store, "one", transport, ct).ConfigureAwait(false);
+        Assert.Null(rejected);
+
+        var empty = nodes with { Nodes = [], Revision = nodes.Revision + 1 };
+        await KeepVpnAsync(empty).ConfigureAwait(false);
+        var absent = await LinkedVpn.ConfirmOriginalAsync(_store, "one", transport, ct).ConfigureAwait(false);
+        Assert.Null(absent);
+    }
+
+    [Fact]
     public async Task LinkedVpnPriorityFollowsNodeIdentityAcrossRestartAndCatalogChanges()
     {
         var ct = TestContext.Current.CancellationToken;

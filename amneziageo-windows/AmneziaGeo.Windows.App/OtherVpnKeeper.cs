@@ -23,6 +23,7 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
     private static readonly TimeSpan ResolveBudget = TimeSpan.FromSeconds(3);
 
     private readonly object _gate = new();
+    private volatile bool _carriesDefault = carriesDefault;
     private IReadOnlyList<OtherVpns.Adapter> _adapters = [];
     private IReadOnlyList<IPAddress> _servers = [];
     // The host routes to the servers this keeper put, by address and adapter.
@@ -90,6 +91,14 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
     public void Probe(IPAddress? probe)
     {
         _probe = probe;
+    }
+
+    /// <summary>
+    /// Enables class routes for VPNs covered by the new default.
+    /// </summary>
+    public void Promote()
+    {
+        _carriesDefault = true;
     }
 
     /// <summary>
@@ -200,7 +209,7 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
     // unless it leads the network itself; returns how many networks were sent.
     private int LayClassRoutes(IReadOnlyList<OtherVpns.Adapter> adapters)
     {
-        if (!carriesDefault)
+        if (!_carriesDefault)
         {
             return 0;
         }

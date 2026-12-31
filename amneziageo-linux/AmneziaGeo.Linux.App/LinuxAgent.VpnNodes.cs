@@ -1,3 +1,4 @@
+using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 
@@ -5,29 +6,56 @@ namespace AmneziaGeo.Linux.App;
 
 internal sealed partial class LinuxAgent
 {
-    private void OnVpnOfferReceived(string config)
+    private void CheckPendingVpnNode()
     {
-        if (!_disposed && _desiredConnected && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
-            && _activeVpnNode is { Id: not LinkedVpn.Original } node)
+        if (_activeVpnNode is null && _boundTarget is { } config)
         {
-            _ = CheckVpnNodeAsync(config, node);
+            OnVpnOfferReceived(config);
         }
     }
 
-    private async Task CheckVpnNodeAsync(string config, VpnPriorityEntry node)
+    private void OnVpnOfferReceived(string config)
     {
+        var node = _activeVpnNode;
+        if (!_disposed && _desiredConnected && _boundTarget == config && _boundStatus == ConnectionStatus.Connected
+            && node?.Id != LinkedVpn.Original && _tunnel.RunningTransport is { } transport)
+        {
+            _ = CheckVpnNodeAsync(config, node, transport);
+        }
+    }
+
+    private async Task CheckVpnNodeAsync(
+        string config,
+        VpnPriorityEntry? node,
+        RunningTransportProxy transport)
+    {
+        bool Current() => !_disposed && _desiredConnected && _boundTarget == config
+            && _boundStatus == ConnectionStatus.Connected && _tunnel.Running
+            && ReferenceEquals(node, _activeVpnNode) && ReferenceEquals(transport, _tunnel.RunningTransport);
+
         try
         {
             await GatedAsync(async () =>
             {
-                if (_disposed || !_desiredConnected || _boundTarget != config || _boundStatus != ConnectionStatus.Connected
-                    || !_tunnel.Running || !ReferenceEquals(node, _activeVpnNode))
+                if (!Current())
                 {
                     return;
                 }
 
+                if (node is null)
+                {
+                    var confirmed = await LinkedVpn.ConfirmOriginalAsync(_store, config, transport, CancellationToken.None).ConfigureAwait(false);
+                    if (confirmed is not null && Current())
+                    {
+                        _activeVpnNode = confirmed;
+                        await PushAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+
                 var removed = await LinkedVpn.IsRemovedAsync(_store, config, node.Id, CancellationToken.None).ConfigureAwait(false);
-                if (!removed || _disposed || !await BeginVpnSwitchAsync().ConfigureAwait(false))
+                if (!removed || !Current() || !await BeginVpnSwitchAsync().ConfigureAwait(false))
                 {
                     return;
                 }
@@ -74,7 +102,7 @@ internal sealed partial class LinuxAgent
             if (!await BeginVpnSwitchAsync().ConfigureAwait(false))
             {
                 choices.Set(name, previous);
-                var reason = IpcMessage.Key("MainVm_NoticeConnectFailed_NoHandshake");
+                var reason = IpcMessage.Key("TrafficProtection_Unavailable");
                 return new IpcAck(false, reason);
             }
 

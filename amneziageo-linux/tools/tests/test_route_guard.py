@@ -130,7 +130,39 @@ def start_resolver():
     return asked
 
 
-def isolated(named=False):
+def check_first_dial(check, reject):
+    cli("select", "waiting")
+    cli("config", "hold", "waiting", "on")
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(4)
+        client.connect("/tmp/CoreFxPipe_AmneziaGeo.Agent")
+        reader = client.makefile("r", encoding="utf-8-sig")
+        command = {"type": "command", "command": {"op": "set-connection", "args": ["connect"]}}
+        client.sendall((json.dumps(command) + "\n").encode())
+        observed = False
+        while True:
+            data = json.loads(reader.readline())
+            if data["type"] == "ack":
+                check.assertEqual(data["ack"]["ok"], not reject)
+                break
+            if data.get("snapshot", {}).get("boundStatus") == "connecting":
+                check.assertFalse(reject)
+                with check.assertRaises(PermissionError):
+                    send_probe()
+                observed = True
+        check.assertEqual(observed, not reject)
+        if reject:
+            check.assertIn("TrafficProtection_Unavailable", data["ack"]["message"])
+        else:
+            with check.assertRaises(PermissionError):
+                send_probe()
+            cli("down")
+        check.assertEqual(send_probe(), 5)
+
+
+def isolated(mode):
+    named = mode == "--named"
+    first = mode in ("--first", "--reject")
     if os.getpid() != 1:
         raise RuntimeError("Run inside a fresh PID namespace")
     for path in ("/tmp", "/run"):
@@ -147,9 +179,12 @@ def isolated(named=False):
     run("ip", "link", "set", "underlay", "up")
     watch_tcp()
     agent = Path(os.environ["AG_LINUX_APP"]) / "AmneziaGeo.Linux.App"
-    with socket.socket() as stalled, subprocess.Popen(
-        [agent, "--data", "/tmp/state"], stdout=subprocess.DEVNULL
-    ) as process:
+    args = [agent, "--data", "/tmp/state"]
+    if first:
+        run("ip", "route", "add", "default", "via", "192.0.2.1")
+        if mode == "--reject":
+            args.extend(["--iface", "invalid-device-name"])
+    with socket.socket() as stalled, subprocess.Popen(args, stdout=subprocess.DEVNULL) as process:
         try:
             stalled.bind(("127.0.0.1", 0))
             stalled.listen()
@@ -157,11 +192,15 @@ def isolated(named=False):
             private = base64.b64encode(os.urandom(32)).decode()
             public = base64.b64encode(os.urandom(32)).decode()
             host = "recovery.guard.test" if named else "127.0.0.1"
+            routes = "# ag-routes: hello\n"
+            if first:
+                host = "192.0.2.20"
+                routes = "AllowedIPs = 203.0.113.150/32\n"
             path = Path("/tmp/fixture.conf")
             path.write_text(
                 f"[Interface]\nPrivateKey = {private}\nAddress = 10.77.0.2/24\n"
                 f"[Peer]\nPublicKey = {public}\nEndpoint = {host}:{port}\n"
-                "# ag-routes: hello\n"
+                f"{routes}"
             )
             for _ in range(100):
                 if Path("/tmp/CoreFxPipe_AmneziaGeo.Agent").is_socket():
@@ -171,6 +210,9 @@ def isolated(named=False):
             cli("config", "routing", "waiting", "off")
             check = unittest.TestCase()
             check.assertEqual(send_probe(), 5)
+            if first:
+                check_first_dial(check, mode == "--reject")
+                return
             check_dns(False)
             if named:
                 asked.clear()
@@ -210,6 +252,12 @@ def isolated(named=False):
 
 @unittest.skipUnless(os.environ.get("AG_LINUX_APP"), "AG_LINUX_APP is not set")
 class RouteGuardTests(unittest.TestCase):
+    def test_first_dial_blocks_udp_before_connecting_and_ack(self):
+        self.inside("--first")
+
+    def test_failed_guard_never_publishes_connecting_or_accepts_the_dial(self):
+        self.inside("--reject")
+
     def test_waiting_for_server_routes_holds_traffic_until_cancelled(self):
         self.inside("--isolated")
 
@@ -228,7 +276,7 @@ class RouteGuardTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--isolated"], ["--named"]):
-        isolated(named=sys.argv[1] == "--named")
+    if sys.argv[1:] in (["--isolated"], ["--named"], ["--first"], ["--reject"]):
+        isolated(sys.argv[1])
     else:
         unittest.main()

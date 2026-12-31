@@ -339,7 +339,17 @@ internal sealed class PersonalFeedClient
                 _http.ReportPersonalFailure(ex);
                 failure = ex.Message;
             }
-            catch (InvalidOperationException ex) when (readIndex && ex.Message is "personal-http-404" or "personal-usage-denied")
+            catch (InvalidOperationException ex) when (kind == RequestKind.Index
+                && ex.Message is SubscriptionEntry.PersonalUnavailable or SubscriptionEntry.PersonalRetryLater)
+            {
+                _http.ReportPersonalFailure(ex);
+                if (failure is SubscriptionEntry.ConnectionInterrupted or SubscriptionEntry.PersonalUnavailable)
+                {
+                    failure = ex.Message;
+                }
+            }
+            catch (InvalidOperationException ex) when (kind == RequestKind.Usage
+                && ex.Message is "personal-http-404" or "personal-usage-denied")
             {
                 denied++;
                 _http.ReportPersonalFailure(ex);

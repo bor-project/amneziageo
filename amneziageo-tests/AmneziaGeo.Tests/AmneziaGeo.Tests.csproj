@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\amneziageo-linux\AmneziaGeo.Linux.App\LinuxStartGuard.cs" Link="Linux\LinuxStartGuard.cs" />
     <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\GeoRoutingPlan.cs" Link="Android\GeoRoutingPlan.cs" />
     <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\ProxyRelay.cs" Link="Android\ProxyRelay.cs" />
     <Compile Include="..\..\amneziageo-android\AmneziaGeo.Android.Engine\StreamName.cs" Link="Android\StreamName.cs" />

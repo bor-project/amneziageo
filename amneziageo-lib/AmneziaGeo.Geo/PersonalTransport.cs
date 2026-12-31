@@ -225,7 +225,8 @@ internal sealed class PersonalTransport
 
             if (request.Method == HttpMethod.Post || response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.NotModified))
             {
-                throw StatusError(response.StatusCode);
+                var index = revision is null && !usage && request.Method != HttpMethod.Post;
+                throw StatusError(response.StatusCode, index);
             }
 
             var size = revision is null ? 32 : 64;
@@ -278,8 +279,12 @@ internal sealed class PersonalTransport
         return SubscriptionCodec.IsRevision(revision, size) ? revision : throw InvalidResponse();
     }
 
-    private static InvalidOperationException StatusError(HttpStatusCode status) => status switch
+    private static InvalidOperationException StatusError(HttpStatusCode status, bool index) => status switch
     {
+        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound
+            or HttpStatusCode.Conflict or HttpStatusCode.Gone when index => new(SubscriptionEntry.PersonalUnavailable),
+        HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout when index => new(SubscriptionEntry.PersonalRetryLater),
+        _ when index && (int)status is >= 500 and < 600 => new(SubscriptionEntry.PersonalRetryLater),
         HttpStatusCode.PreconditionFailed => new("configuration-update-stale"),
         HttpStatusCode.NotFound => new("personal-http-404"),
         HttpStatusCode.Conflict => new("personal-http-409"),

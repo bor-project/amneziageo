@@ -20,20 +20,29 @@ internal sealed class RouteApplier(
 
     private sealed record Hop(IPAddress? Gateway, uint InterfaceIndex, long Stamp);
 
+    private volatile bool _killSwitch = killSwitch;
     private Hop? _hop;
     private uint? _tunnelIndex;
 
     /// <summary>
+    /// Enables host permits for the default tunnel.
+    /// </summary>
+    public void Promote()
+    {
+        _killSwitch = true;
+    }
+
+    /// <summary>
     /// Filter-set generation; 0 without a kill-switch, so entries never look stale.
     /// </summary>
-    public int Generation => killSwitch ? firewall.Generation : 0;
+    public int Generation => _killSwitch ? firewall.Generation : 0;
 
     /// <summary>
     /// Permits one host address through the physical path; a no-op without a kill-switch.
     /// </summary>
     public bool TryPermit(uint address, out ulong outId, out ulong inId, out int generation)
     {
-        if (!killSwitch)
+        if (!_killSwitch)
         {
             outId = 0;
             inId = 0;
@@ -49,7 +58,7 @@ internal sealed class RouteApplier(
     /// </summary>
     public bool TryPermitStreams(uint address, out ulong outId, out ulong inId, out int generation)
     {
-        if (!killSwitch)
+        if (!_killSwitch)
         {
             outId = 0;
             inId = 0;
@@ -217,7 +226,7 @@ internal sealed class RouteApplier(
     /// </summary>
     public void DeleteFilters(IReadOnlyList<(ulong Out, ulong In)> filters, int generation)
     {
-        if (!killSwitch || filters.Count == 0)
+        if (!_killSwitch || filters.Count == 0)
         {
             return;
         }

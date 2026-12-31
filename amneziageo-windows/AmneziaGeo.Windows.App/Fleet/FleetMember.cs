@@ -18,6 +18,7 @@ internal sealed class FleetMember(string name, TunnelDuties duties, long stamp, 
     public TunnelDuties Duties { get; private set; } = duties;
 
     internal uint PromotionPid { get; private set; }
+    internal uint PromotedPid { get; private set; }
 
     internal void PreparePromotion(uint pid)
     {
@@ -27,7 +28,18 @@ internal sealed class FleetMember(string name, TunnelDuties duties, long stamp, 
 
     internal void ConfirmPromotion()
     {
-        PromotionPid = 0;
+        if (PromotionPid != 0)
+        {
+            PromotedPid = PromotionPid;
+            PromotionPid = 0;
+        }
+    }
+
+    internal void Demote(uint pid)
+    {
+        Duties = TunnelDuties.None;
+        PromotedPid = 0;
+        Control.Promotion.Demote(pid);
     }
 
     /// <summary>

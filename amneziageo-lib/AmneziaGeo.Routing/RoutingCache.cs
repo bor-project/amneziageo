@@ -267,6 +267,11 @@ public sealed class RoutingCache
         _applier.RemoveTunnel(withdrawn);
     }
 
+    public void Demote()
+    {
+        _carriesDefault = false;
+    }
+
     /// <summary>
     /// Ranges held outside the cache for the connection itself: resolver, tunnel network, inbound access.
     /// </summary>

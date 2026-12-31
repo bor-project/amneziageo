@@ -380,6 +380,12 @@ internal sealed partial class ConfigRunner(
                     break;
                 }
 
+                if (control.Promotion.ReceiveDemotion(_sessionPid))
+                {
+                    _duties = TunnelDuties.None;
+                    _staging = false;
+                }
+
                 var promoting = !lost && control.Promotion.Receive(_sessionPid)
                     && !changingNode.IsCompleted && control.CanCarry && roster.For(config).CarriesDefault;
                 if (promoting)

@@ -1073,9 +1073,9 @@ internal sealed partial class LinuxAgent : IDisposable
         if (_boundStatus == ConnectionStatus.Connected)
         {
             _failedVpn = ActiveVpnId;
-            if (_boundTarget is { } name && _failedVpn is { } failed)
+            if (_boundTarget is { } name && _failedVpn is { } failedProfile)
             {
-                ForgetFailedVpnSelection(name, failed);
+                ForgetFailedVpnSelection(name, failedProfile);
             }
         }
 

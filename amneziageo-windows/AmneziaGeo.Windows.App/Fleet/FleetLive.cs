@@ -572,6 +572,23 @@ internal sealed class FleetLive
         }
     }
 
+    internal bool DemoteCarrier(FleetMember outgoing, uint pid)
+    {
+        lock (_gate)
+        {
+            if (pid == 0 || outgoing.PromotedPid != pid || !_up.TryGetValue(outgoing.Name, out var member)
+                || member.Control != outgoing.Control || member.Duties != TunnelDuties.Sole
+                || member.Control == _pending)
+            {
+                return false;
+            }
+
+            outgoing.Demote(pid);
+            _up[outgoing.Name] = (member.Control, outgoing.Duties);
+            return true;
+        }
+    }
+
     internal bool Pending(string name)
     {
         lock (_gate)

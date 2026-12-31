@@ -25,11 +25,11 @@ internal sealed class RouteApplier(
     private uint? _tunnelIndex;
 
     /// <summary>
-    /// Enables host permits for the default tunnel.
+    /// Updates host permits for the default tunnel.
     /// </summary>
-    public void Promote()
+    public void SetCarrier(bool carriesDefault)
     {
-        _killSwitch = true;
+        _killSwitch = carriesDefault;
     }
 
     /// <summary>

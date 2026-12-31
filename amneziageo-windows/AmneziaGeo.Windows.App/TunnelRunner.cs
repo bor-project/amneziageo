@@ -853,17 +853,13 @@ internal sealed partial class TunnelRunner(
         var runningPeer = DescribePeer(node, original, config);
         var signalOpened = false;
         var firewallReady = Task.CompletedTask;
-        var protectCarrier = false;
-        var resolverStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var guardSettled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var authorization = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var activation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ownership = new CarrierOwnership(!staging && !standby);
         var promotion = default(Lazy<Task<bool>>);
-        if (!staging && !standby)
-        {
-            authorization.TrySetResult();
-            activation.TrySetResult();
-        }
+        var demotion = default(Func<CancellationToken, Task<RuntimeSnapshotPipe.CarrierDemotion>>);
+        var roleLifetime = default(CancellationTokenSource);
+        var standbyHandlesNames = handlesNames;
+        var reversible = standby && isXray && carrierPlan is null;
 
         var changes = new SemaphoreSlim(1, 1);
         var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
@@ -1017,6 +1013,11 @@ internal sealed partial class TunnelRunner(
                 return ChangeAsync(op, ct);
             }
 
+            if (op == RuntimeSnapshotPipe.OpDemoteCarrier)
+            {
+                return ReportDemotionAsync(ct);
+            }
+
             if (op is RuntimeSnapshotPipe.OpVpnPeer or RuntimeSnapshotPipe.OpGuardedVpnPeer
                 or RuntimeSnapshotPipe.OpActivateCarrier or RuntimeSnapshotPipe.OpProtectCarrier or RuntimeSnapshotPipe.OpCheckStandby)
             {
@@ -1044,13 +1045,22 @@ internal sealed partial class TunnelRunner(
             return ServeAsync(op, routing, name, ct);
         }
 
-        async Task ActivateAsync(CancellationToken token)
+        async Task<string> ReportDemotionAsync(CancellationToken ct)
+        {
+            var release = Volatile.Read(ref demotion);
+            var result = release is null
+                ? RuntimeSnapshotPipe.CarrierDemotion.Unsupported
+                : await release(ct).ConfigureAwait(false);
+            return System.Text.Json.JsonSerializer.Serialize(result);
+        }
+
+        async Task ActivateAsync(CarrierOwnership current, CancellationToken token)
         {
             await changes.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (activation.Task.IsCompleted || !firewall.Enabled || sessionCts.IsCancellationRequested
-                    || _xray is { State: "stalled" })
+                if (current != ownership || current.Activation.Task.IsCompleted || !firewall.Enabled
+                    || sessionCts.IsCancellationRequested || _xray is { State: "stalled" })
                 {
                     return;
                 }
@@ -1091,7 +1101,7 @@ internal sealed partial class TunnelRunner(
                 var mode = RoutingMode(geoSplit, activeList is not null);
                 var list = activeList?.Name ?? string.Empty;
                 session.SetPlan(mode, list, planned);
-                activation.TrySetResult();
+                current.Activation.TrySetResult();
             }
             finally
             {
@@ -1111,37 +1121,48 @@ internal sealed partial class TunnelRunner(
             }
 
             var request = op == RuntimeSnapshotPipe.OpActivateCarrier;
+            var current = Volatile.Read(ref ownership);
             var upgrade = Volatile.Read(ref promotion);
             if (ready && request && upgrade is not null && _xray is not { State: "stalled" })
             {
                 ready = await upgrade.Value.WaitAsync(ct).ConfigureAwait(false);
             }
 
+            if (current != Volatile.Read(ref ownership))
+            {
+                return "null";
+            }
+
             var promoted = upgrade is { IsValueCreated: true } && upgrade.Value.IsCompletedSuccessfully && upgrade.Value.Result;
             var carriesDefault = killSwitch || promoted;
-            if (ready && carriesDefault && firewall.Enabled && request && !activation.Task.IsCompleted)
+            if (ready && carriesDefault && firewall.Enabled && request && !current.Activation.Task.IsCompleted)
             {
-                authorization.TrySetResult();
+                current.Authorization.TrySetResult();
                 if (_resolverReady && DnsConfigurator.OwnsRedirect(name))
                 {
-                    await ActivateAsync(ct).ConfigureAwait(false);
+                    await ActivateAsync(current, ct).ConfigureAwait(false);
                 }
             }
 
             var armed = ready && firewall.Enabled;
             if (armed && carriesDefault && op == RuntimeSnapshotPipe.OpProtectCarrier)
             {
-                Volatile.Write(ref protectCarrier, true);
-                if (activation.Task.IsCompletedSuccessfully && redirectServers.Count > 0)
+                current.Protect = true;
+                if (current.Activation.Task.IsCompletedSuccessfully && redirectServers.Count > 0)
                 {
-                    await resolverStarted.Task.WaitAsync(ct).ConfigureAwait(false);
+                    await current.ResolverStarted.Task.WaitAsync(ct).ConfigureAwait(false);
                 }
             }
 
+            if (current != Volatile.Read(ref ownership))
+            {
+                return "null";
+            }
+
             var resolverReady = requireGuard && armed && carriesDefault && _resolverReady && DnsConfigurator.OwnsRedirect(name);
-            var active = activation.Task.IsCompletedSuccessfully;
+            var active = current.Activation.Task.IsCompletedSuccessfully;
             var protectedService = false;
-            if (requireGuard && armed && carriesDefault && Volatile.Read(ref protectCarrier) && active)
+            if (requireGuard && armed && carriesDefault && current.Protect && active)
             {
                 var readyToServe = redirectServers.Count == 0 || resolverReady;
                 protectedService = readyToServe && !sessionCts.IsCancellationRequested && firewall.ConfirmCarrier();
@@ -1479,7 +1500,7 @@ internal sealed partial class TunnelRunner(
         // Mirror the kill-switch's deferral so a dial that never handshakes leaves the OS resolver working.
         var applied = false;
         var dnsApplyTask = Task.CompletedTask;
-        void StartResolver(bool transfer)
+        void StartResolver(bool transfer, CancellationToken token)
         {
             applied = true;
             if (transfer)
@@ -1488,17 +1509,18 @@ internal sealed partial class TunnelRunner(
             }
 
             var learner = proxy is null ? null : new DnsAnswerLearner(proxy, ForeignTo(name, underlayProbe), loggerFactory.CreateLogger<DnsAnswerLearner>());
-            var token = sessionCts.Token;
+            var current = ownership;
+            var servers = redirectServers;
             dnsApplyTask = Task.Run(async () =>
             {
-                await authorization.Task.WaitAsync(token).ConfigureAwait(false);
-                await ApplyDnsWhenTunnelUpAsync(name, redirectServers, proxy, learner, appSettings.LocalDoh, resolverStarted, token).ConfigureAwait(false);
+                await current.Authorization.Task.WaitAsync(token).ConfigureAwait(false);
+                await ApplyDnsWhenTunnelUpAsync(name, servers, proxy, learner, appSettings.LocalDoh, current.ResolverStarted, token).ConfigureAwait(false);
             });
         }
 
         if (redirectServers.Count > 0 && duties.HoldsResolver)
         {
-            StartResolver(staging);
+            StartResolver(staging, sessionCts.Token);
         }
         else if (!duties.HoldsResolver)
         {
@@ -1565,8 +1587,8 @@ internal sealed partial class TunnelRunner(
 
                 proxy.UpdateTunnel(services.Resolvers, services.Network);
                 _duties = TunnelDuties.Sole;
-                applier.Promote();
-                otherVpns?.Promote();
+                applier.SetCarrier(true);
+                otherVpns?.SetCarrier(true);
                 var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 await ArmFirewallAsync(name, true, dualStack, underlayAppPath, bypassCidrs, _knownPeers,
                     endpoint, routing, blockInbound, services.Signal, otherVpns, settled, armToken).ConfigureAwait(false);
@@ -1576,20 +1598,112 @@ internal sealed partial class TunnelRunner(
                     return false;
                 }
 
+                if (reversible)
+                {
+                    roleLifetime = CancellationTokenSource.CreateLinkedTokenSource(armToken);
+                }
+
+                var roleToken = roleLifetime?.Token ?? armToken;
                 redirectServers = [proxy.BoundV4.ToString()];
-                StartResolver(true);
+                StartResolver(true, roleToken);
                 if (stripV6)
                 {
-                    _ = Task.Run(() => ConfigureTunnelAdapterDnsAsync(name, redirectServers, armToken));
+                    var servers = redirectServers;
+                    _ = Task.Run(() => ConfigureTunnelAdapterDnsAsync(name, servers, roleToken));
                 }
 
                 PrepareGateway(proxy);
                 if (hotspot is { } gateway)
                 {
-                    gatewayLoop = Task.Run(() => gateway.RunAsync(armToken));
+                    gatewayLoop = Task.Run(() => gateway.RunAsync(roleToken));
                 }
 
                 return true;
+            }
+            finally
+            {
+                changes.Release();
+            }
+        }
+
+        async Task<RuntimeSnapshotPipe.CarrierDemotion> DemoteAsync(CancellationToken ct)
+        {
+            var token = sessionCts.Token;
+            await changes.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_duties == TunnelDuties.None && roleLifetime is null)
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Done;
+                }
+
+                if (!ownership.Activation.Task.IsCompletedSuccessfully || DnsConfigurator.OwnsRedirect(name)
+                    || roleLifetime is not { } role || proxy is null || destinationKey is null || routing is null
+                    || TunnelInterface() is not { } index)
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Pending;
+                }
+
+                await role.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await dnsApplyTask.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException ex) when (role.IsCancellationRequested)
+                {
+                    logger.LogDebug(ex, "{Name}: name service stopped after carrier transfer", name);
+                }
+
+                await gatewayLoop.ConfigureAwait(false);
+                _resolverReady = false;
+                Volatile.Write(ref hotspot, null);
+                proxy.UnbindLocal();
+                proxy.SetSubstituted(null);
+                session.SetDnsListener(proxy.Listener);
+                session.SetSystemNames(string.Empty);
+                redirectServers = [];
+                applied = false;
+
+                foreach (var route in deferred)
+                {
+                    routes.RemoveTunnelCidr(route, index);
+                }
+
+                if (!RouteManager.CarrierRoutesRemoved(name))
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Pending;
+                }
+
+                destinations.RemoveAllowedIps(name, destinationKey, deferred);
+                _duties = TunnelDuties.None;
+                if (!UpdateResolverRoutes(standbyHandlesNames))
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Pending;
+                }
+
+                proxy.UpdateTunnel(services.Resolvers, services.Network);
+                routing.Demote();
+                applier.SetCarrier(false);
+                otherVpns?.SetCarrier(false);
+                var settled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                await ArmFirewallAsync(name, false, dualStack, underlayAppPath, bypassCidrs, _knownPeers,
+                    endpoint, routing, blockInbound, services.Signal, otherVpns, settled, token, xrayTransports).ConfigureAwait(false);
+                if (!await settled.Task.ConfigureAwait(false))
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Pending;
+                }
+
+                planned = [.. session.ConfigRoutes.Except(deferred, StringComparer.Ordinal)];
+                var mode = RoutingMode(geoSplit, activeList is not null);
+                var list = activeList?.Name ?? string.Empty;
+                session.SetPlan(mode, list, planned);
+                var upgrade = new Lazy<Task<bool>>(PromoteAsync);
+                Volatile.Write(ref promotion, upgrade);
+                var waiting = new CarrierOwnership(activated: false);
+                Volatile.Write(ref ownership, waiting);
+                role.Dispose();
+                roleLifetime = null;
+                return RuntimeSnapshotPipe.CarrierDemotion.Done;
             }
             finally
             {
@@ -1655,6 +1769,10 @@ internal sealed partial class TunnelRunner(
             {
                 var upgrade = new Lazy<Task<bool>>(PromoteAsync);
                 Volatile.Write(ref promotion, upgrade);
+                if (reversible)
+                {
+                    Volatile.Write(ref demotion, DemoteAsync);
+                }
             }
 
             if ((isXray || endpoint?.AddressFamily == AddressFamily.InterNetworkV6) && !excluded)
@@ -1744,6 +1862,8 @@ internal sealed partial class TunnelRunner(
             {
                 await cleanup.RunAsync("the gateway", () => gatewayLoop).ConfigureAwait(false);
             }
+
+            roleLifetime?.Dispose();
 
             if (appMemory is not null)
             {
@@ -2667,6 +2787,26 @@ internal sealed partial class TunnelRunner(
     }
 
     // What this tunnel is on the hook for, and the names the ones standing alongside carry.
+    private sealed class CarrierOwnership
+    {
+        public readonly TaskCompletionSource Authorization = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Activation = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource ResolverStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public volatile bool Protect;
+
+        /// <summary>
+        /// ctor
+        /// </summary>
+        public CarrierOwnership(bool activated)
+        {
+            if (activated)
+            {
+                Authorization.TrySetResult();
+                Activation.TrySetResult();
+            }
+        }
+    }
+
     private TunnelDuties _duties = TunnelDuties.Sole;
     private readonly SemaphoreSlim _peerUpdates = new(1, 1);
     // Столько раз спрашиваем движок, прежде чем оставить приложения с тем, что объявили правила.

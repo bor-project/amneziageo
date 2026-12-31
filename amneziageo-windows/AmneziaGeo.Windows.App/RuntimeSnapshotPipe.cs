@@ -24,6 +24,7 @@ internal static class RuntimeSnapshotPipe
     public const string OpVpnPeer = "vpn-peer";
     internal const string OpProtectCarrier = "protect-carrier";
     internal const string OpActivateCarrier = "activate-carrier";
+    internal const string OpDemoteCarrier = "demote-carrier";
     internal const string OpCheckStandby = "check-standby";
     public const string OpGuardedVpnPeer = "guarded-vpn-peer";
 
@@ -35,6 +36,13 @@ internal static class RuntimeSnapshotPipe
         public bool CanPromote { get; init; }
         public bool Stalled { get; init; }
         public bool ServiceProtected { get; init; }
+    }
+
+    internal sealed record CarrierDemotion(bool Supported, bool Completed)
+    {
+        internal static readonly CarrierDemotion Unsupported = new(false, false);
+        internal static readonly CarrierDemotion Pending = new(true, false);
+        internal static readonly CarrierDemotion Done = new(true, true);
     }
 
     private const int ConnectTimeoutMs = 1500;
@@ -171,7 +179,7 @@ internal static class RuntimeSnapshotPipe
     }
 
     private static bool IsServiceOperation(string operation) =>
-        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer or OpActivateCarrier or OpCheckStandby or OpProtectCarrier or OpPeerTransports;
+        operation is OpKnownNames or OpHandoff or OpGateway or OpPrepareHotspot or OpLogSettings or OpGuardedVpnPeer or OpActivateCarrier or OpDemoteCarrier or OpCheckStandby or OpProtectCarrier or OpPeerTransports;
 
     private static async Task AnswerAsync(
         NamedPipeServerStream server,
@@ -324,6 +332,15 @@ internal static class RuntimeSnapshotPipe
         CancellationToken ct)
     {
         return ReadAsync<VpnPeer>(tunnel, OpActivateCarrier, logger, ct, pid, timeoutMs: 10_000);
+    }
+
+    internal static Task<CarrierDemotion?> DemoteCarrierAsync(
+        string tunnel,
+        uint pid,
+        ILogger logger,
+        CancellationToken ct)
+    {
+        return ReadAsync<CarrierDemotion>(tunnel, OpDemoteCarrier, logger, ct, pid, timeoutMs: 15_000);
     }
 
     internal static Task<VpnPeer?> CheckStandbyAsync(

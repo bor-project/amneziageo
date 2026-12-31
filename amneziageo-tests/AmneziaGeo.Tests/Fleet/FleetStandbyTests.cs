@@ -201,6 +201,72 @@ public sealed class FleetStandbyTests
     }
 
     [Fact]
+    public void PromotedReserveReturnsToStandbyAndCanTakeOverAgain()
+    {
+        const uint pid = 42;
+        var live = new FleetLive();
+        var fleet = new FleetControl(live);
+        var order = new[] { "main", "xray" };
+        fleet.SetOrder(order);
+        fleet.Add("main");
+        fleet.Add("xray");
+        var main = Publish(live, "main", TunnelDuties.Sole);
+        var reserve = Publish(live, "xray", TunnelDuties.None);
+        using var stop = new CancellationTokenSource();
+        var work = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var member = new FleetMember("xray", TunnelDuties.None, 1, reserve, stop, work.Task);
+        var peer = Standby();
+
+        main.LostService();
+        var fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("xray", fleet.Carrier);
+        var staged = fleet.StageStandby(member, pid, pid, peer, CancellationToken.None);
+        Assert.True(staged);
+        var request = reserve.Promotion.Request(pid);
+        Assert.False(request);
+        var received = reserve.Promotion.Receive(pid);
+        Assert.True(received);
+        reserve.Promotion.Confirm(pid);
+        member.ConfirmPromotion();
+        live.ReleaseCarrier();
+
+        main.SetConnected(true);
+        fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        Assert.Equal("main", fleet.Carrier);
+        var stale = live.DemoteCarrier(member, pid + 1);
+        Assert.False(stale);
+        var carrier = live.Carrier("xray");
+        Assert.Same(reserve, carrier);
+        var demoted = live.DemoteCarrier(member, pid);
+        Assert.True(demoted);
+        carrier = live.Carrier("xray");
+        Assert.Null(carrier);
+        var signal = reserve.Promotion.Signal;
+        Assert.True(signal?.IsCompletedSuccessfully);
+        var observed = reserve.Promotion.ReceiveDemotion(pid);
+        Assert.True(observed);
+        Assert.Equal(TunnelDuties.None, member.Duties);
+        Assert.False(stop.IsCancellationRequested);
+        Assert.Same(work.Task, member.Run);
+        live.ReleaseCarrier();
+
+        main.LostService();
+        fallen = live.Fallen();
+        fleet.RefreshCarrier(fallen);
+        staged = fleet.StageStandby(member, pid, pid, peer, CancellationToken.None);
+        Assert.True(staged);
+        request = reserve.Promotion.Request(pid);
+        Assert.False(request);
+        received = reserve.Promotion.Receive(pid);
+        Assert.True(received);
+        reserve.Promotion.Confirm(pid);
+        var confirmed = reserve.Promotion.Request(pid);
+        Assert.True(confirmed);
+    }
+
+    [Fact]
     public void LastRecoveringPathSurvivesAChangeOfCandidate()
     {
         var live = new FleetLive();

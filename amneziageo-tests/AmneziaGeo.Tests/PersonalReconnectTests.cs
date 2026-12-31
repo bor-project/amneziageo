@@ -97,11 +97,12 @@ public sealed partial class SubscriptionRefreshTests
         using var panel = new PersonalPanel();
         panel.Awg.Priority = 0;
         panel.Xray.Priority = 2;
-        var north = Config("North", "north.example:51822", "10.0.2.2/32");
-        var link = Link(north);
+        const string backupName = "North-AWG";
+        var backupConfig = Config(backupName, "north.example:51822", "10.0.2.2/32");
+        var link = Link(backupConfig);
         var backup = new PersonalNode
         {
-            Name = "North",
+            Name = backupName,
             Protocol = "awg",
             Server = panel.Awg.Server,
             Priority = 1,

@@ -94,11 +94,25 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
     }
 
     /// <summary>
-    /// Enables class routes for VPNs covered by the new default.
+    /// Updates class routes for VPNs covered by the default.
     /// </summary>
-    public void Promote()
+    public void SetCarrier(bool carriesDefault)
     {
-        _carriesDefault = true;
+        lock (_gate)
+        {
+            _carriesDefault = carriesDefault;
+            if (carriesDefault)
+            {
+                return;
+            }
+
+            foreach (var (index, (network, prefix)) in _classes)
+            {
+                routes.RemoveOnLinkRange(network, prefix, index);
+            }
+
+            _classes.Clear();
+        }
     }
 
     /// <summary>
@@ -217,6 +231,11 @@ internal sealed class OtherVpnKeeper(string name, RouteManager routes, WindowsFi
         var sent = 0;
         lock (_gate)
         {
+            if (!_carriesDefault)
+            {
+                return 0;
+            }
+
             foreach (var (index, (network, prefix)) in _classes.Where(pair => adapters.All(adapter => adapter.Index != pair.Key)).ToArray())
             {
                 routes.RemoveOnLinkRange(network, prefix, index);

@@ -250,6 +250,23 @@ internal sealed class DnsProxy
         }
     }
 
+    internal void UnbindLocal()
+    {
+        lock (_listenerGate)
+        {
+            foreach (var server in _servers)
+            {
+                server.Dispose();
+            }
+
+            _servers.Clear();
+            _serving = false;
+            BoundV4 = null;
+            BoundV6 = null;
+            Listener = new DnsListenerStatus(null, null, false, null);
+        }
+    }
+
     private void BindLoopback()
     {
         var occupied = new List<DnsPortOwner?>();
@@ -331,6 +348,7 @@ internal sealed class DnsProxy
     /// </summary>
     public void Serve()
     {
+        var servers = Array.Empty<UdpClient>();
         lock (_listenerGate)
         {
             if (_serving || _servers.Count == 0 || _ending)
@@ -339,6 +357,7 @@ internal sealed class DnsProxy
             }
 
             _serving = true;
+            servers = [.. _servers];
         }
 
         // DNS forwarding (Forward) is synchronous and blocks a pool thread for up to UpstreamTimeoutMs on a
@@ -352,7 +371,7 @@ internal sealed class DnsProxy
         ThreadPool.SetMinThreads(Math.Max(minWorker, 128), minIo);
 
         var threads = new List<Thread>();
-        foreach (var server in _servers)
+        foreach (var server in servers)
         {
             var thread = new Thread(() => ServeOne(server, clients: false))
             {
@@ -805,7 +824,7 @@ internal sealed class DnsProxy
     /// <summary>
     /// Starts checking the answers the system gets past this proxy against the resolver behind the tunnel.
     /// </summary>
-    public void SetSubstituted(SubstitutedAddresses substituted)
+    public void SetSubstituted(SubstitutedAddresses? substituted)
     {
         _substituted = substituted;
     }
@@ -1022,21 +1041,24 @@ internal sealed class DnsProxy
 
     internal bool TakeIPv6Listener()
     {
-        if (BoundV4 is null || BoundV6 is not null)
+        lock (_listenerGate)
         {
-            return false;
-        }
+            if (BoundV4 is null || BoundV6 is not null)
+            {
+                return false;
+            }
 
-        var address = IPAddress.IPv6Loopback;
-        var binding = Bind(address, start: true);
-        if (!binding.Bound)
-        {
-            return false;
-        }
+            var address = IPAddress.IPv6Loopback;
+            var binding = Bind(address, start: true);
+            if (!binding.Bound)
+            {
+                return false;
+            }
 
-        BoundV6 = address;
-        Listener = Listener with { Ipv6 = address.ToString() };
-        return true;
+            BoundV6 = address;
+            Listener = Listener with { Ipv6 = address.ToString() };
+            return true;
+        }
     }
 
     private (bool Bound, bool InUse, DnsPortOwner? Owner) Bind(
@@ -1049,6 +1071,7 @@ internal sealed class DnsProxy
         {
             server = new UdpClient(endpoint);
             server.Client.IOControl(SioUdpConnReset, new byte[4], null);
+            _servers.Add(server);
             if (start)
             {
                 var thread = new Thread(() => ServeOne(server, clients: false))
@@ -1056,10 +1079,6 @@ internal sealed class DnsProxy
                     IsBackground = true,
                 };
                 thread.Start();
-            }
-            else
-            {
-                _servers.Add(server);
             }
 
             return (true, false, null);

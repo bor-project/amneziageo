@@ -658,6 +658,11 @@ internal sealed class FleetHostedService(
                 break;
             }
 
+            if (_members.ContainsKey(name))
+            {
+                continue;
+            }
+
             await StartAsync(name, ct).ConfigureAwait(false);
             moved = true;
             var member = _members[name];
@@ -763,10 +768,27 @@ internal sealed class FleetHostedService(
                 return false;
             }
 
+            var kept = false;
+            if (fleet.Wanted.Contains(outgoing) && _members.TryGetValue(outgoing, out var member)
+                && member.PromotedPid != 0)
+            {
+                var demoted = await DemoteCarrierAsync(member, change).ConfigureAwait(false);
+                if (demoted is null)
+                {
+                    return false;
+                }
+
+                kept = demoted.Value;
+            }
+
             live.ReleaseCarrier();
             live.Stirred();
             selected.SignalStatus();
-            await StopAsync(outgoing).ConfigureAwait(false);
+            if (!kept)
+            {
+                await StopAsync(outgoing).ConfigureAwait(false);
+            }
+
             return true;
         }
         catch (OperationCanceledException ex) when (change.IsCancellationRequested)
@@ -774,6 +796,34 @@ internal sealed class FleetHostedService(
             logger.LogDebug(ex, "Cancelled carrier transfer from {Outgoing} to {Incoming}", outgoing, incoming);
             return false;
         }
+    }
+
+    private async Task<bool?> DemoteCarrierAsync(
+        FleetMember outgoing,
+        CancellationToken change)
+    {
+        var name = outgoing.Name;
+        var serviceName = TunnelPaths.ServiceName(name);
+        using var service = new ServiceStatusWatch(serviceName);
+        var pid = outgoing.PromotedPid;
+        if (service.Read()?.RunningPid != pid)
+        {
+            return false;
+        }
+
+        var reply = await RuntimeSnapshotPipe.DemoteCarrierAsync(name, pid, logger, change).ConfigureAwait(false);
+        if (service.Read()?.RunningPid != pid || reply is { Supported: false })
+        {
+            return false;
+        }
+
+        if (reply is not { Completed: true } || !live.DemoteCarrier(outgoing, pid))
+        {
+            return null;
+        }
+
+        logger.LogInformation("{Name}: keeping the VPN process {Pid} as a standby", name, pid);
+        return true;
     }
 
     private async Task<bool> StageStandbyAsync(

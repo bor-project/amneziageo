@@ -85,6 +85,31 @@ internal sealed partial class RouteManager
         }
     }
 
+    internal static bool CarrierRoutesRemoved(string tunnel)
+    {
+        var name = TunnelDevice.NameOf(tunnel);
+        return Removed(AfInet, CarrierPreference.Ipv4) && Removed(AfInet6, CarrierPreference.Ipv6);
+
+        bool Removed(ushort family, IReadOnlyList<IPAddress> networks)
+        {
+            if (CarrierAdapter.Find(name, family) is not { } adapter)
+            {
+                return true;
+            }
+
+            foreach (var network in networks)
+            {
+                var range = new CarrierRange(adapter, network);
+                if (ReadCarrierRoute(range) is not null)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+
     private static uint? ReadMetric(CarrierRange range) => ReadCarrierRoute(range)?.Metric;
 
     private static MIB_IPFORWARD_ROW2? ReadCarrierRoute(CarrierRange range)
@@ -135,8 +160,8 @@ internal sealed partial class RouteManager
 
     internal sealed class CarrierPreference : IDisposable
     {
-        private static readonly IPAddress[] _ipv4 = [IPAddress.Any, IPAddress.Parse("128.0.0.0")];
-        private static readonly IPAddress[] _ipv6 = [IPAddress.IPv6Any, IPAddress.Parse("8000::")];
+        internal static IReadOnlyList<IPAddress> Ipv4 { get; } = [IPAddress.Any, IPAddress.Parse("128.0.0.0")];
+        internal static IReadOnlyList<IPAddress> Ipv6 { get; } = [IPAddress.IPv6Any, IPAddress.Parse("8000::")];
         private readonly Func<CarrierRange, uint?> _read;
         private readonly Func<CarrierRange, uint, uint, bool> _change;
         private readonly List<(CarrierRange Range, uint Original, uint Temporary)> _changed = [];
@@ -160,7 +185,7 @@ internal sealed partial class RouteManager
                 return;
             }
 
-            var networks = from.Family == AfInet ? _ipv4 : _ipv6;
+            var networks = from.Family == AfInet ? Ipv4 : Ipv6;
             var planned = new List<(CarrierRange Range, uint Original, uint Temporary)>();
             foreach (var network in networks)
             {

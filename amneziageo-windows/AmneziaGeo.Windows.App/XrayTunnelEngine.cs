@@ -17,6 +17,7 @@ internal sealed class XrayTunnelEngine : IDisposable
     private readonly XrayClientProfile _profile;
     private readonly XrayTunOptions _options;
     private readonly XrayDnsRelay? _dns;
+    private XrayTlsProbeRelay? _probeRelay;
     private string? _configuration;
 
     /// <summary>
@@ -67,7 +68,8 @@ internal sealed class XrayTunnelEngine : IDisposable
         CancellationToken ct)
     {
         var dns = _dns is null ? null : await _dns.CreateInputAsync(_options, resolvers, routeManager, ct).ConfigureAwait(false);
-        var configuration = _builder.Build(_profile, servers, routes, _options, dns);
+        var relay = _probeRelay ??= new XrayTlsProbeRelay();
+        var configuration = _builder.Build(_profile, servers, routes, _options, dns, relay.Ports);
         await XrayProcess.ValidateAsync(configuration, logger, ct).ConfigureAwait(false);
         _configuration = configuration;
     }
@@ -82,6 +84,7 @@ internal sealed class XrayTunnelEngine : IDisposable
     {
         var configuration = _configuration ?? throw new InvalidOperationException("Xray configuration has not been prepared.");
         _dns?.ReleasePort();
+        _probeRelay?.ReleasePorts();
         await using var core = await XrayProcess.StartAsync(configuration, logger, ct).ConfigureAwait(false);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = lifetime.Token;
@@ -111,7 +114,11 @@ internal sealed class XrayTunnelEngine : IDisposable
         }
     }
 
-    public void Dispose() => _dns?.Dispose();
+    public void Dispose()
+    {
+        _probeRelay?.Dispose();
+        _dns?.Dispose();
+    }
 
     private async Task WatchPathAsync(
         RouteManager routes,
@@ -135,7 +142,12 @@ internal sealed class XrayTunnelEngine : IDisposable
             target => ProbeAsync(local, adapter, target, logger, ct),
             ct).ConfigureAwait(false);
         _ready.TrySetResult();
-        await _health.MonitorAsync(CheckAsync, logger, ct).ConfigureAwait(false);
+        await _health.MonitorAsync(CheckAsync, CheckRelayAsync, logger, ct).ConfigureAwait(false);
+
+        Task<bool> CheckRelayAsync(CancellationToken token)
+        {
+            return _probeRelay?.CheckAsync(logger, token) ?? Task.FromResult(false);
+        }
 
         Task<bool?> CheckAsync(CancellationToken token) =>
             TryRoutesAsync(
@@ -226,7 +238,7 @@ internal sealed class XrayTunnelEngine : IDisposable
         return attempted ? false : null;
     }
 
-    private static async Task<bool> ProbeAsync(
+    private static Task<bool> ProbeAsync(
         IPAddress local,
         uint index,
         XrayTlsProbe target,
@@ -234,19 +246,34 @@ internal sealed class XrayTunnelEngine : IDisposable
         CancellationToken ct)
     {
         var endpoint = target.Endpoint();
+        return ProbeTlsAsync(endpoint, target.ServerName, logger, ct, local, index);
+    }
+
+    internal static async Task<bool> ProbeTlsAsync(
+        IPEndPoint endpoint,
+        string serverName,
+        ILogger logger,
+        CancellationToken ct,
+        IPAddress? local = null,
+        uint index = 0)
+    {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_probeTimeout);
         var token = limit.Token;
         try
         {
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            UnicastInterface.Pin(socket, index);
-            var source = new IPEndPoint(local, 0);
-            socket.Bind(source);
+            if (local is not null)
+            {
+                UnicastInterface.Pin(socket, index);
+                var source = new IPEndPoint(local, 0);
+                socket.Bind(source);
+            }
+
             await socket.ConnectAsync(endpoint, token).ConfigureAwait(false);
             using var stream = new NetworkStream(socket);
             using var tls = new SslStream(stream);
-            var options = new SslClientAuthenticationOptions { TargetHost = target.ServerName };
+            var options = new SslClientAuthenticationOptions { TargetHost = serverName };
             await tls.AuthenticateAsClientAsync(options, token).ConfigureAwait(false);
             return true;
         }

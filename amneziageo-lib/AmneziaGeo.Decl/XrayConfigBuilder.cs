@@ -8,7 +8,10 @@ public sealed record XrayTunInput(
     int Mtu,
     IReadOnlyList<string> Addresses,
     IReadOnlyList<string>? SystemRoutes = null,
-    string? OutboundInterface = null);
+    string? OutboundInterface = null)
+{
+    public IReadOnlyList<int>? TlsProbePorts { get; init; }
+}
 
 public sealed record XrayDnsInput(
     int Port,
@@ -108,7 +111,74 @@ public static class XrayConfigBuilder
             }
         }
 
+        if (tunnel.TlsProbePorts is { } ports)
+        {
+            AddTlsProbes(config, inbounds, outbounds, ports);
+        }
+
         return config.ToJsonString();
+    }
+
+    private static void AddTlsProbes(
+        JsonObject config,
+        JsonArray inbounds,
+        JsonArray outbounds,
+        IReadOnlyList<int> ports)
+    {
+        var targets = XrayTlsProbe.Targets;
+        if (ports.Count != targets.Count || ports.Any(port => port is <= 0 or > 65_535))
+        {
+            throw new ArgumentException("Allocate a local port for each Xray TLS check.", nameof(ports));
+        }
+
+        var primary = XrayJsonConfig.PrimaryDialOutbound(outbounds);
+        if (primary is null)
+        {
+            return;
+        }
+
+        var tag = primary["tag"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(tag))
+        {
+            var used = outbounds.OfType<JsonObject>()
+                .Select(outbound => outbound["tag"]?.GetValue<string>())
+                .OfType<string>()
+                .ToHashSet(StringComparer.Ordinal);
+            tag = XrayRoutingBuilder.ReserveTag(used, "ageo-tls-proxy");
+            primary["tag"] = tag;
+        }
+
+        var inboundTags = new JsonArray();
+        for (var index = 0; index < targets.Count; index++)
+        {
+            var inboundTag = $"ageo-tls-check-{index}";
+            inboundTags.Add(inboundTag);
+            inbounds.Add(new JsonObject
+            {
+                ["tag"] = inboundTag,
+                ["listen"] = "127.0.0.1",
+                ["port"] = ports[index],
+                ["protocol"] = "tunnel",
+                ["settings"] = new JsonObject
+                {
+                    ["address"] = targets[index].Address,
+                    ["port"] = XrayTlsProbe.Port,
+                    ["network"] = "tcp",
+                },
+            });
+        }
+
+        var rule = new JsonObject
+        {
+            ["type"] = "field",
+            ["inboundTag"] = inboundTags,
+            ["outboundTag"] = tag,
+        };
+        var routing = config["routing"] as JsonObject ?? new JsonObject();
+        var rules = routing["rules"] as JsonArray ?? new JsonArray();
+        rules.Insert(0, rule);
+        routing["rules"] = rules;
+        config["routing"] = routing;
     }
 
     private static void ApplySniffing(JsonObject inbound, JsonObject custom, XrayTunOptions options, bool fake)

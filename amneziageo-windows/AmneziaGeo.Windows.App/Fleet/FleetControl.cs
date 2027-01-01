@@ -714,7 +714,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     public long StampOf(string name)
     {
         var roundTrips = live.RoundTrips();
-        var fallen = Standing(live.Fallen(), name);
+        var fallen = live.FallenFor(name);
         lock (_gate)
         {
             var hash = new HashCode();
@@ -839,7 +839,7 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
     public IReadOnlyList<GeoRule> Share(string name, long listId, IReadOnlyList<GeoRule> rules)
     {
         var roundTrips = live.RoundTrips();
-        var fallen = Standing(live.Fallen(), name);
+        var fallen = live.FallenFor(name);
         var share = new List<GeoRule>(rules.Count);
         var moved = false;
         foreach (var rule in rules)
@@ -891,20 +891,6 @@ internal sealed partial class FleetControl(FleetLive live) : TunnelDutyRoster
         {
             return DutiesLocked(name);
         }
-    }
-
-    // The fallen tunnels bar the one cutting its own share: that one is being raised, so what names it stays
-    // with it instead of riding its fallback until it answers.
-    private static IReadOnlySet<string> Standing(IReadOnlySet<string> fallen, string name)
-    {
-        if (!fallen.Contains(name))
-        {
-            return fallen;
-        }
-
-        var rest = new HashSet<string>(fallen, StringComparer.Ordinal);
-        rest.Remove(name);
-        return rest;
     }
 
     // One end of a rule: the server it points at while the set holds it and it stands.

@@ -83,6 +83,45 @@ public sealed class XrayLinkHealthTests
     }
 
     [Fact]
+    public async Task AStalledPathCanRecoverAfterItsProbeRoutesAreWithdrawn()
+    {
+        var health = new XrayLinkHealth();
+        var ct = TestContext.Current.CancellationToken;
+        var probeResult = default(bool?);
+        var relayResult = true;
+        var relayed = 0;
+
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        Assert.Equal(0, relayed);
+        Assert.False(health.Stalled);
+
+        probeResult = false;
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        Assert.Equal(0, relayed);
+        Assert.True(health.Stalled);
+
+        probeResult = null;
+        relayResult = false;
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        Assert.True(health.Stalled);
+        relayResult = true;
+        await health.CheckAsync(Check, Relay, ct).ConfigureAwait(false);
+        Assert.Equal(2, relayed);
+        Assert.False(health.Stalled);
+
+        Task<bool?> Check(CancellationToken _) => Task.FromResult(probeResult);
+
+        Task<bool> Relay(CancellationToken token)
+        {
+            Assert.Equal(ct, token);
+            relayed++;
+            return Task.FromResult(relayResult);
+        }
+    }
+
+    [Fact]
     public async Task StartupProtectionLearnsTheTransportBeforeConnection()
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

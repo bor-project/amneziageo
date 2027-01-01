@@ -236,8 +236,7 @@ internal sealed class FleetLive
     }
 
     /// <summary>
-    /// The tunnels of the set carrying nothing addressed to them: raised but not standing, and past the wait a
-    /// reconnect is given. One the list does not name yet is still on its way up, so it keeps its own rules.
+    /// Lists the members that cannot carry their rules.
     /// </summary>
     public IReadOnlySet<string> Fallen()
     {
@@ -245,23 +244,34 @@ internal sealed class FleetLive
         return Fallen(now);
     }
 
-    internal IReadOnlySet<string> Fallen(long now)
+    internal IReadOnlySet<string> FallenFor(string preparing)
+    {
+        var now = Environment.TickCount64;
+        return Fallen(now, preparing);
+    }
+
+    internal IReadOnlySet<string> Fallen(long now, string? preparing = null)
     {
         lock (_gate)
         {
             var fallen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in _up)
             {
-                if (pair.Value.Control.ConnectFailed || pair.Value.Control.ServiceLost)
+                var control = pair.Value.Control;
+                if (control.ConnectFailed || control.ServiceLost)
                 {
                     _fell.Remove(pair.Key);
                     fallen.Add(pair.Key);
                     continue;
                 }
 
-                if (pair.Value.Control.Connected)
+                if (control.Connected)
                 {
                     _stood.Add(pair.Key);
+                }
+
+                if (control.CanCarry)
+                {
                     _fell.Remove(pair.Key);
                     continue;
                 }
@@ -269,7 +279,11 @@ internal sealed class FleetLive
                 if (!_stood.Contains(pair.Key))
                 {
                     _fell.Remove(pair.Key);
-                    fallen.Add(pair.Key);
+                    if (pair.Key != preparing)
+                    {
+                        fallen.Add(pair.Key);
+                    }
+
                     continue;
                 }
 

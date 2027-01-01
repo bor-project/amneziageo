@@ -257,6 +257,13 @@ public sealed class XrayJsonConfig
         };
     }
 
+    internal static JsonObject? PrimaryDialOutbound(JsonArray outbounds)
+    {
+        var connection = Connections(outbounds).FirstOrDefault(entry =>
+            Text(entry.Outbound, "protocol") is not (null or "freedom" or "blackhole" or "dns" or "loopback"));
+        return connection.Outbound;
+    }
+
     private static IEnumerable<(Uri Uri, JsonObject Settings, JsonObject Outbound)> Connections(JsonArray outbounds)
     {
         foreach (var outbound in outbounds.OfType<JsonObject>())

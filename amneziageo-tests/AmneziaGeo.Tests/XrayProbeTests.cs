@@ -107,6 +107,66 @@ public sealed class XrayProbeTests
         Assert.Equal("tcp", network);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FixedLoopbackChecksUseTheProfileTransport(bool imported)
+    {
+        const string direct = """
+            {
+              "outbounds": [
+                {"tag":"ageo-tls-proxy","protocol":"freedom"},
+                {"protocol":"vless","settings":{"vnext":[{"address":"example.org","port":443}]}},
+                {"tag":"drop","protocol":"blackhole"}
+              ],
+              "routing":{"rules":[{"type":"field","network":"tcp","outboundTag":"ageo-tls-proxy"}]}
+            }
+            """;
+        const string link = "vless://c0384224-17b9-4bf1-9af7-6bb89293a90d@example.org:443";
+        var profile = XrayClientProfile.Read(imported ? direct : link);
+        Assert.NotNull(profile);
+        var hosts = new Dictionary<Uri, string> { [profile.Endpoint] = "192.0.2.1" };
+        var options = XrayTunOptions.Default;
+        var input = new XrayTunInput("probe-test", "Test", 1500, ["198.18.1.1/32"]);
+        var plain = XrayConfigBuilder.BuildProfile(input, profile, hosts, options, null);
+        using var unmodified = JsonDocument.Parse(plain);
+        Assert.Equal(1, unmodified.RootElement.GetProperty("inbounds").GetArrayLength());
+
+        var tunnel = input with { TlsProbePorts = [49871, 49872] };
+        var text = XrayConfigBuilder.BuildProfile(tunnel, profile, hosts, options, null);
+        using var verified = JsonDocument.Parse(text);
+        var config = verified.RootElement;
+        var inbounds = config.GetProperty("inbounds");
+        var outbounds = config.GetProperty("outbounds");
+        var rules = config.GetProperty("routing").GetProperty("rules");
+        var routed = rules[0];
+        var tags = routed.GetProperty("inboundTag");
+        var outboundTag = routed.GetProperty("outboundTag").GetString();
+        var primary = outbounds[imported ? 1 : 0];
+        Assert.Equal(primary.GetProperty("tag").GetString(), outboundTag);
+        Assert.Equal("vless", primary.GetProperty("protocol").GetString());
+        if (imported)
+        {
+            Assert.Equal("ageo-tls-proxy-1", outboundTag);
+            Assert.Equal("ageo-tls-proxy", rules[1].GetProperty("outboundTag").GetString());
+        }
+
+        Assert.Equal(3, inbounds.GetArrayLength());
+        Assert.Equal(2, tags.GetArrayLength());
+        for (var index = 0; index < tags.GetArrayLength(); index++)
+        {
+            var inbound = inbounds[index + 1];
+            var settings = inbound.GetProperty("settings");
+            Assert.Equal(tags[index].GetString(), inbound.GetProperty("tag").GetString());
+            Assert.Equal("127.0.0.1", inbound.GetProperty("listen").GetString());
+            Assert.Equal(49871 + index, inbound.GetProperty("port").GetInt32());
+            Assert.Equal("tunnel", inbound.GetProperty("protocol").GetString());
+            Assert.Equal("tcp", settings.GetProperty("network").GetString());
+            Assert.Equal(443, settings.GetProperty("port").GetInt32());
+            Assert.Equal(XrayTlsProbe.Targets[index].Address, settings.GetProperty("address").GetString());
+        }
+    }
+
     [Fact]
     public async Task FailedChecksReleaseEachTemporaryRouteBeforeTheNextAttempt()
     {

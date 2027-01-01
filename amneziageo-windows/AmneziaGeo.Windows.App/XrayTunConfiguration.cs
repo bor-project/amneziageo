@@ -36,9 +36,13 @@ internal sealed class XrayTunConfiguration
         IReadOnlyDictionary<Uri, string> servers,
         IReadOnlyList<string> routes,
         XrayTunOptions options,
-        XrayDnsInput? dns)
+        XrayDnsInput? dns,
+        IReadOnlyList<int> probePorts)
     {
-        var input = new XrayTunInput(_adapter, "AmneziaGeo Wintun", _settings.Mtu, Addresses, routes, "");
+        var input = new XrayTunInput(_adapter, "AmneziaGeo Wintun", _settings.Mtu, Addresses, routes, "")
+        {
+            TlsProbePorts = probePorts,
+        };
         return XrayConfigBuilder.BuildProfile(input, profile, servers, options, dns);
     }
 }

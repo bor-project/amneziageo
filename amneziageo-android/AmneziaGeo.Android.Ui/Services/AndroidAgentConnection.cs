@@ -1060,16 +1060,14 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
             return;
         }
 
-        using (tun)
+        // Leave the Binder alive for pending transactions.
+        try
         {
-            try
-            {
-                tun.Close();
-            }
-            catch (Java.IO.IOException ex)
-            {
-                _log.Error("agent", "route preparation close failed", ex);
-            }
+            tun.Close();
+        }
+        catch (Java.IO.IOException ex)
+        {
+            _log.Error("agent", "route preparation close failed", ex);
         }
     }
 

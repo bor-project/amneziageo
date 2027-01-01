@@ -86,6 +86,54 @@ public sealed class FleetLiveRulesTests
     }
 
     [Fact]
+    public void TheServerHoldingTraffic_LeavesItsShareToTheReserveAfterTheWait()
+    {
+        var (fleet, live) = Set();
+        var home = Raised();
+        var reserve = Raised();
+        live.Publish("home", home);
+        live.Publish("reserve", reserve);
+        home.SetConnected(true);
+        reserve.SetConnected(true);
+        fleet.Add("reserve");
+        var key = FleetTargets.Key(List, Home);
+        var primary = new RuleTarget(RuleTarget.Server, "home");
+        var fallback = new RuleTarget(RuleTarget.Server, "reserve");
+        var route = new RuleRoute(primary, fallback);
+        fleet.SetTarget(key, route);
+        var rule = new GeoRule(GeoRuleKind.Cidr, "10.9.9.0/24");
+        var initialHome = fleet.StampOf("home");
+        var initialReserve = fleet.StampOf("reserve");
+        var standing = fleet.Rides(route);
+        Assert.Equal("home", standing);
+
+        home.HoldTraffic();
+        var start = Environment.TickCount64 - 20_001;
+        var waiting = live.Fallen(start);
+        Assert.DoesNotContain("home", waiting);
+        Assert.True(home.Connected);
+
+        var expired = live.Fallen();
+        Assert.Contains("home", expired);
+        var handedOff = fleet.Rides(route);
+        Assert.Equal("reserve", handedOff);
+        var homeShare = fleet.Share("home", List, [rule]);
+        var reserveShare = fleet.Share("reserve", List, [rule]);
+        Assert.Empty(homeShare);
+        Assert.Equal([rule], reserveShare);
+        var failedHome = fleet.StampOf("home");
+        var promotedReserve = fleet.StampOf("reserve");
+        Assert.NotEqual(initialHome, failedHome);
+        Assert.NotEqual(initialReserve, promotedReserve);
+
+        home.SetConnected(true);
+        var recovered = fleet.Rides(route);
+        Assert.Equal("home", recovered);
+        var recoveredShare = fleet.Share("home", List, [rule]);
+        Assert.Equal([rule], recoveredShare);
+    }
+
+    [Fact]
     public void TheServerStandingUpLate_MovesTheShareOfTheOthers()
     {
         var (fleet, live) = Set();

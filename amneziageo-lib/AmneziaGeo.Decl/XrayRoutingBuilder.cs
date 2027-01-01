@@ -196,7 +196,7 @@ public static partial class XrayRoutingBuilder
         ["outboundTag"] = outbound,
     };
 
-    private static string ReserveTag(HashSet<string> tags, string name)
+    internal static string ReserveTag(HashSet<string> tags, string name)
     {
         var tag = name;
         for (var index = 1; !tags.Add(tag); index++)

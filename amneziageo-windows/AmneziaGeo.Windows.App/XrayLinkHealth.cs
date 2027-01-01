@@ -13,6 +13,7 @@ internal sealed class XrayLinkHealth
 
     internal async Task MonitorAsync(
         Func<CancellationToken, Task<bool?>> confirm,
+        Func<CancellationToken, Task<bool>> recover,
         ILogger logger,
         CancellationToken ct)
     {
@@ -22,14 +23,27 @@ internal sealed class XrayLinkHealth
             await Task.Delay(delay, ct).ConfigureAwait(false);
             try
             {
-                var result = await confirm(ct).ConfigureAwait(false);
-                Observe(result);
+                await CheckAsync(confirm, recover, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 logger.LogWarning(ex, "Could not check the Xray path");
             }
         }
+    }
+
+    internal async Task CheckAsync(
+        Func<CancellationToken, Task<bool?>> confirm,
+        Func<CancellationToken, Task<bool>> recover,
+        CancellationToken ct)
+    {
+        var result = await confirm(ct).ConfigureAwait(false);
+        if (result is null && Stalled)
+        {
+            result = await recover(ct).ConfigureAwait(false);
+        }
+
+        Observe(result);
     }
 
     internal void Observe(bool? available)

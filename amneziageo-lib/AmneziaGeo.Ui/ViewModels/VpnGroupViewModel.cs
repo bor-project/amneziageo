@@ -45,10 +45,18 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
     private bool _busy;
 
     [ObservableProperty]
-    private string _error = string.Empty;
+    [NotifyPropertyChangedFor(nameof(Error), nameof(HasError))]
+    private bool _catalogFailed;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Error), nameof(HasError))]
+    private bool _nodeFallback;
+
+    public string Error => CatalogFailed ? Loc.Instance.Get("VpnNode_Failed")
+        : NodeFallback ? Loc.Instance.Get("VpnNode_Fallback") : string.Empty;
 
     public bool Available => Rows.Count > 1;
-    public bool HasError => Error.Length > 0;
+    public bool HasError => CatalogFailed || NodeFallback;
     public string? ActiveName => _active is null ? null : NameFor(_active);
     public bool? ActiveProtocol => _active is null ? null : Resolve(_active).IsXray;
 
@@ -100,6 +108,7 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
 
         _source = source;
         _active = active;
+        NodeFallback = active is not null && entry.VpnNodeFallback;
         if (update)
         {
             NotifyState();
@@ -142,15 +151,11 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
 
     internal void RefreshWords()
     {
+        OnPropertyChanged(nameof(Error));
         if (Available)
         {
             Reconcile(_nodes);
         }
-    }
-
-    partial void OnErrorChanged(string value)
-    {
-        OnPropertyChanged(nameof(HasError));
     }
 
     partial void OnExpandedChanged(bool value)
@@ -239,8 +244,7 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
                 Reconcile([]);
             }
 
-            var showError = rejected || (!valid && Available);
-            Error = showError ? Loc.Instance.Get("VpnNode_Failed") : string.Empty;
+            CatalogFailed = rejected || (!valid && Available);
         }
         finally
         {

@@ -3741,6 +3741,9 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="VpnNode_Used" xml:space="preserve">
     <value>In use</value>
   </data>
+  <data name="VpnNode_Fallback" xml:space="preserve">
+    <value>The selected server is unavailable. Connected to another server. Try again later.</value>
+  </data>
   <data name="VpnNode_Failed" xml:space="preserve">
     <value>Unable to update the server list. Check the connection and try again.</value>
   </data>

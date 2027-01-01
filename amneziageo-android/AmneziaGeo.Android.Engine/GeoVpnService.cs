@@ -199,6 +199,7 @@ public sealed partial class GeoVpnService : VpnService
     private const int SwitchWaitMs = 7_000;
     private const int SwitchBudgetMs = 13_000;
     private const int AlternateWaitMs = 5_000;
+    private static readonly TimeSpan _manualNodeHelloTimeout = TimeSpan.FromSeconds(10);
     private const int HandshakePollMs = 500;
     private const int TrafficWaitSeconds = 20;
     private const string HotFile = "hot-direct.txt";
@@ -1171,7 +1172,13 @@ public sealed partial class GeoVpnService : VpnService
 
         async Task<DialOutcome> AlternateAsync(LinkedVpnNode node, CancellationToken token)
         {
-            var text = await LinkedVpn.ResolveAsync(request.Linked, request.Config, node.Id, token, OpenAsync).ConfigureAwait(false);
+            var timeout = !repair && selection?.Id == node.Id ? _manualNodeHelloTimeout : default(TimeSpan?);
+            var started = Stopwatch.StartNew();
+            var text = await LinkedVpn.ResolveAsync(request.Linked, request.Config, node.Id, token, OpenAsync, timeout)
+                .ConfigureAwait(false);
+            var result = text is null ? "unavailable" : "confirmed";
+            var message = $"Linked VPN profile {result} in {started.ElapsedMilliseconds} ms";
+            Report(message);
             if (text is null)
             {
                 return DialOutcome.Failed(ConnectFailureReason.UnderlayUnreachable);
@@ -1384,7 +1391,9 @@ public sealed partial class GeoVpnService : VpnService
                 VpnBridge.SetRunningVpnNode(sessionId, connected);
             }
 
-            Publish(VpnStage.Connected, request.Name);
+            var fallback = !_dialRepair && request.VpnSelection is { } selected && selected.Id != _activeVpnId;
+            var reason = fallback ? VpnBridge.NodeFallback : null;
+            Publish(VpnStage.Connected, request.Name, reason);
             return true;
         }
     }

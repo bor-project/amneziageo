@@ -3741,6 +3741,9 @@
   <data name="VpnNode_Used" xml:space="preserve">
     <value>Используется</value>
   </data>
+  <data name="VpnNode_Fallback" xml:space="preserve">
+    <value>Выбранный сервер недоступен. Подключён другой сервер. Повторите попытку позже.</value>
+  </data>
   <data name="VpnNode_Failed" xml:space="preserve">
     <value>Не удалось обновить список серверов. Проверьте подключение и повторите попытку.</value>
   </data>

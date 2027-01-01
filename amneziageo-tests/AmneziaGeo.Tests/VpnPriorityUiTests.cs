@@ -173,6 +173,36 @@ public sealed class VpnPriorityUiTests
     }
 
     [Fact]
+    public void ManualFallbackKeepsTheConfirmedNodeAndWarningUntilTheNextConnection()
+    {
+        using var link = new Link { Rows = [First, Second] };
+        var settings = Open(link);
+        var group = settings.Configs[0].Linked;
+        var fallback = Entries[0] with
+        {
+            Status = ConnectionStatus.Connected,
+            ActiveVpnNode = First,
+            VpnNodeFallback = true
+        };
+
+        settings.Apply([fallback]);
+        group.Refresh();
+        var active = Assert.Single(group.Rows, row => row.IsActive);
+        Assert.Equal(First, active.Node);
+        Assert.True(group.HasError);
+        Assert.NotEmpty(group.Error);
+        Assert.True(group.Rows[1].CanConnect);
+
+        var connecting = fallback with { Status = ConnectionStatus.Connecting, ActiveVpnNode = null };
+        settings.Apply([connecting]);
+        Assert.False(group.HasError);
+        var connected = fallback with { ActiveVpnNode = Second, VpnNodeFallback = false };
+        settings.Apply([connected]);
+        Assert.True(group.Rows[1].IsActive);
+        Assert.False(group.HasError);
+    }
+
+    [Fact]
     public void HomeResolvesAliasBeforeOpeningCatalogAndRefreshesOnSubscriptionChange()
     {
         var named = Second with { Alias = "Riga" };

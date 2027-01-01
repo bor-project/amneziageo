@@ -118,9 +118,14 @@ public static class VpnBridge
     public const string ExtraNoteSource = "notesource";
 
     /// <summary>
-    /// Failure reason extra, a <see cref="AmneziaGeo.Ipc.ConnectFailureReason"/> name.
+    /// Передаёт причину отказа или смены узла.
     /// </summary>
     public const string ExtraReason = "reason";
+
+    /// <summary>
+    /// Отмечает подключение к другому узлу после ручного выбора.
+    /// </summary>
+    public const string NodeFallback = "vpn-node-fallback";
 
     /// <summary>
     /// Retry extra: failed attempts in a row of the connect being dialled.

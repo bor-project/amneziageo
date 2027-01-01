@@ -61,8 +61,12 @@ public static class ServerHello
     /// <summary>
     /// Запрашивает параметры соединения у выбранного VPN-узла.
     /// </summary>
-    public static async Task<JsonElement?> AskVpnAsync(ServiceTarget point, JsonElement claim,
-        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect, CancellationToken ct)
+    public static async Task<JsonElement?> AskVpnAsync(
+        ServiceTarget point,
+        JsonElement claim,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
+        CancellationToken ct,
+        TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(point);
         if (point.InsideTunnel || point.Origin.Length > 0 || claim.ValueKind != JsonValueKind.Object)
@@ -70,7 +74,8 @@ public static class ServerHello
             return null;
         }
 
-        var reply = await AskAsync(point, connect, _timeout, claim, ct).ConfigureAwait(false);
+        var wait = timeout ?? _timeout;
+        var reply = await AskAsync(point, connect, wait, claim, ct).ConfigureAwait(false);
         return reply.Offer is { Ours: true, Features.Count: 1 } offer ? offer.Arguments("vpnTransport") : null;
     }
 

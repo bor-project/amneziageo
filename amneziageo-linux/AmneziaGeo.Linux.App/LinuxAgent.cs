@@ -684,6 +684,11 @@ internal sealed partial class LinuxAgent : IDisposable
                 return LookAtLink();
             }
 
+            if (command.Op == IpcContract.OpAskServers)
+            {
+                return await RefreshProxyCatalogAsync(command.Args, ct).ConfigureAwait(false);
+            }
+
             if (command.Op is IpcContract.OpAddSubscription or IpcContract.OpRefreshSubscription
                 or IpcContract.OpRetrySubscriptionProfile or IpcContract.OpApplyConfigUpdate
                 || command.Op == IpcContract.OpListSubscriptions && command.Args is [IpcContract.SubscriptionUsage, _, _]
@@ -1614,9 +1619,6 @@ internal sealed partial class LinuxAgent : IDisposable
 
             case IpcContract.OpServerOffer:
                 return await ServerOfferAsync(ct).ConfigureAwait(false);
-
-            case IpcContract.OpAskServers:
-                return await RefreshProxyCatalogAsync(args, ct).ConfigureAwait(false);
 
             case IpcContract.OpExportBundle:
                 return await _bundles.ExportAsync(args, ct).ConfigureAwait(false);
@@ -4656,9 +4658,10 @@ internal sealed partial class LinuxAgent : IDisposable
 
         try
         {
-            var proxies = await _offers.RefreshProxiesAsync(args[0], await OfferTargetsAsync(ct).ConfigureAwait(false),
-                OfferChangedAsync, ct).ConfigureAwait(false);
-            return new IpcAck(true, JsonSerializer.Serialize(proxies, IpcJson.Options));
+            var targets = await OfferTargetsAsync(ct).ConfigureAwait(false);
+            var proxies = await _offers.RefreshProxiesAsync(args[0], targets, OfferChangedAsync, ct).ConfigureAwait(false);
+            var result = JsonSerializer.Serialize(proxies, IpcJson.Options);
+            return new IpcAck(true, result);
         }
         catch (TransportProxyFault ex)
         {

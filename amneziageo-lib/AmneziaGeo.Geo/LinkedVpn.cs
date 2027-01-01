@@ -329,10 +329,15 @@ public static partial class LinkedVpn
         ResolveWithAsync(store, name, text, id, ct,
             (point, claim, token) => ServerHello.AskVpnAsync(point, claim, connect, token));
 
-    public static Task<string?> ResolveAsync(LinkedVpnPlan? plan, string text, string id, CancellationToken ct,
-        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null) =>
+    public static Task<string?> ResolveAsync(
+        LinkedVpnPlan? plan,
+        string text,
+        string id,
+        CancellationToken ct,
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null,
+        TimeSpan? helloTimeout = null) =>
         ResolveAsync(() => Task.FromResult(Read(plan, text)), text, id, ct,
-            (point, claim, token) => ServerHello.AskVpnAsync(point, claim, connect, token));
+            (point, claim, token) => ServerHello.AskVpnAsync(point, claim, connect, token, helloTimeout));
 
     internal static Task<string?> ResolveWithAsync(IStateStore store, string name, string text, string id, CancellationToken ct,
         Func<ServiceTarget, JsonElement, CancellationToken, Task<JsonElement?>> ask) =>

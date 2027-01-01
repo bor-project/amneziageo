@@ -2012,6 +2012,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         var again = stage == VpnStage.Connecting && retry > _retryAttempt;
         _retryAttempt = stage == VpnStage.Connecting ? retry : 0;
         _retryPathIssue = stage == VpnStage.Connecting ? retryPathIssue : DialPathIssue.None;
+        _vpnNodeFallback = stage == VpnStage.Connected && reason == VpnBridge.NodeFallback;
         switch (stage)
         {
             case VpnStage.Connecting:
@@ -2610,6 +2611,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
             IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
             ServerRouteRevision: serverRouteRevision, Policy: policy,
             ActiveVpnNode: activeNode,
+            VpnNodeFallback: activeNode is not null && _vpnNodeFallback,
             TransportProxyPlan: proxyPlan,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer?.ServicesPort() is > 0 ? offer.ServicesPort() : ConfigServices.Port(config), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(config), Update: _configurationUpdates.GetValueOrDefault(name));
     }

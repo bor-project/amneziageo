@@ -8,6 +8,7 @@ internal sealed partial class AndroidAgentConnection
 {
     private readonly SemaphoreSlim _vpnNodeGate = new(1, 1);
     private VpnPriorityEntry? _activeVpnNode;
+    private bool _vpnNodeFallback;
     private int _connectionVersion;
     private string? _restorePending;
 

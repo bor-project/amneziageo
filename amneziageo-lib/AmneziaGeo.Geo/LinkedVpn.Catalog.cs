@@ -88,6 +88,11 @@ public static partial class LinkedVpn
             await store.SetSettingAsync(verified.OrderKey, value, ct).ConfigureAwait(false);
         }
 
+        if (editing || priority)
+        {
+            ServerOfferStore.MarkVpnCatalogChanged(store, name);
+        }
+
         if (changing)
         {
             ct.ThrowIfCancellationRequested();

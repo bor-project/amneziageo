@@ -6,6 +6,30 @@ namespace AmneziaGeo.Linux.App;
 
 internal sealed partial class LinuxAgent
 {
+    private void OnVpnCatalogUpdated(string config)
+    {
+        if (!_disposed && StateChanged is { } notify)
+        {
+            _ = PublishVpnCatalogAsync(notify);
+        }
+    }
+
+    private async Task PublishVpnCatalogAsync(Func<CancellationToken, Task> notify)
+    {
+        try
+        {
+            await Task.Yield();
+            if (!_disposed)
+            {
+                await notify(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error("agent", "could not publish the linked VPN catalog", ex);
+        }
+    }
+
     private void CheckPendingVpnNode()
     {
         if (_activeVpnNode is null && _boundTarget is { } config)

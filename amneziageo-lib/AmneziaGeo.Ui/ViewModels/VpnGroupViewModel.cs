@@ -17,7 +17,7 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
 {
     private readonly ConfigItemViewModel _card;
     private (string Endpoint, bool Ours, bool Connected, bool Proxy, int? Stamp,
-        string? Offer, bool Gone, bool Stale)? _source;
+        string? Offer, bool Gone, bool Stale, long VpnCatalogVersion)? _source;
     private VpnPriorityEntry? _active;
     private VpnPriorityEntry[] _nodes = [];
     private bool _requested;
@@ -98,7 +98,7 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
         var connected = entry.Status == ConnectionStatus.Connected;
         var active = connected && VpnPriorityEntry.Usable(entry.ActiveVpnNode) ? entry.ActiveVpnNode : null;
         var source = (entry.Endpoint, entry.ServerOurs, connected, entry.TransportProxyChosen, stamp,
-            entry.SubscriptionOfferedRevision, entry.SubscriptionGone, entry.SubscriptionStale);
+            entry.SubscriptionOfferedRevision, entry.SubscriptionGone, entry.SubscriptionStale, entry.VpnCatalogVersion);
         var reload = _source != source
             || (active?.Id != _active?.Id && active is not null && !_nodes.Any(node => node.Id == active.Id));
         var update = active != _active;

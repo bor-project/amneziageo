@@ -23,6 +23,24 @@ public static partial class ServerOfferStore
     }
 
     /// <summary>
+    /// Возвращает версию списка связанных VPN для интерфейса.
+    /// </summary>
+    public static long VpnCatalogVersion(IStateStore store, string config)
+    {
+        var cache = Cache(store, config);
+        return Volatile.Read(ref cache.VpnCatalogVersion);
+    }
+
+    /// <summary>
+    /// Отмечает изменение списка связанных VPN.
+    /// </summary>
+    public static void MarkVpnCatalogChanged(IStateStore store, string config)
+    {
+        var cache = Cache(store, config);
+        Interlocked.Increment(ref cache.VpnCatalogVersion);
+    }
+
+    /// <summary>
     /// Holds the cache for a write if its generation is still current.
     /// </summary>
     public static async Task<IDisposable?> EnterCacheWriteAsync(IStateStore store, string config, long generation, CancellationToken ct = default)
@@ -117,6 +135,7 @@ public static partial class ServerOfferStore
         await store.ClearServerCacheAsync(config, ct).ConfigureAwait(false);
         Volatile.Write(ref cache.LastAddress, null);
         Interlocked.Increment(ref cache.Generation);
+        Interlocked.Increment(ref cache.VpnCatalogVersion);
     }
 
     /// <summary>
@@ -150,6 +169,7 @@ public static partial class ServerOfferStore
         public readonly SemaphoreSlim Gate = new(1, 1);
 
         public long Generation;
+        public long VpnCatalogVersion;
 
         public AddressHint? LastAddress;
     }

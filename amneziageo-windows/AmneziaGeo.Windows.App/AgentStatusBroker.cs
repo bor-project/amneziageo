@@ -93,6 +93,7 @@ internal partial class AgentStatusBroker(
                 askConfined: (config, point, ct) => IsRunningMember(config) ? TunnelHello.AskAsync(routes, config, point, ct)
                     : Task.FromResult(new HelloReply(null, false)));
             made = new BrokerScope(root, scopeStore, new ConfigRepository(scopeStore, serviceManager), scopeGeo, offers);
+            offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
             offers.RoutesChanged += name =>
             {
                 if (activeScope.IsOwnedBy(made.UserRoot, made.Sid) && IsConnectedMember(name))
@@ -4375,11 +4376,12 @@ internal partial class AgentStatusBroker(
             var serverFakeDns = ServerRoutePlan.SupportsFakeDns(offer.Routes);
             var policy = ConfigPolicy.From(offer);
             var serverRouteRevision = ServerRoutePlan.Revision(offer.Routes);
+            var vpnCatalogVersion = ServerOfferStore.VpnCatalogVersion(scope.Store, name);
             configs.Add(new ConfigEntry(name, ReadEndpoint(configText), geoSettings?.GeoSplit ?? false, status, rules, transport?.UseWebSocket ?? false, configDns?.Servers ?? string.Empty, exclusions, transport?.Mtu ?? 0, Ipv6Plan.Enabled(transport, configText), handshake, reading.RxBitsPerSecond, reading.TxBitsPerSecond, reading.HandshakesPerMinute, shown.LossPercent, shown.RttMs, member?.Subscription ?? string.Empty, member is { Present: false }, WgConfigEditor.GetMtu(configText), transport?.MtuMode ?? MtuMode.Auto, MtuPlan.ResolveForLearnedLink(transport, configText), transport?.UseRouter ?? true, transport?.AllowInbound ?? false, transport?.InboundNetwork ?? false, string.Join(", ", WgConfigEditor.GetAddresses(configText)), WsEndpoint.Of(configText, offer, transport)?.Display() ?? string.Empty, transport?.UseRouting ?? true, transport?.WebSocketHost ?? string.Empty, transport?.WebSocketPort ?? 0, WsEndpoint.SourceOf(configText, offer) == WsSource.Settings, staleRevision is not null, reading.Churning, shown.LossStreak, transport?.AllowSignal ?? true, offer.SignalAllowed, transport?.HoldTraffic ?? true, configDns?.VpnMode ?? VpnDnsMode.Default, configDns?.VpnServers ?? string.Empty, vpnDns.Shown, vpnDns.Network, vpnDns.Server, vpnDns.Default, vpnDns.DefaultNetwork, offer.PresetsOnly, offer.Ours, offeredSubscription?.Fault ?? string.Empty, offeredSubscription?.Detail ?? string.Empty, proxy.Reference, proxy.UserChosen, runningTransport, proxy.Enabled,
                 ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(configText), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(configText),
                 TransportProxyAutomatic: proxy.Automatic, IsXray: XrayClientProfile.IsConfig(configText), LockedSettings: profileSettings.Locked, TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, configText), SubscriptionOfferedRevision: staleRevision, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
                 ServerRouteRevision: serverRouteRevision, Policy: policy,
-                ActiveVpnNode: bound ? activeVpnNode : null));
+                ActiveVpnNode: bound ? activeVpnNode : null, VpnCatalogVersion: vpnCatalogVersion));
         }
 
         var routingLists = new List<RoutingListEntry>();

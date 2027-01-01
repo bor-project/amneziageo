@@ -193,6 +193,7 @@ internal sealed partial class LinuxAgent : IDisposable
             insidePath: (config, address, ct) => Carries(config) ? _tunnel.CanReachInsideAsync(address, ct) : Task.FromResult(false),
             askConfined: (config, point, ct) => Carries(config) ? _tunnel.AskInsideAsync(point, ct) : Task.FromResult(new HelloReply(null, false)));
         _offers.Received += OnVpnOfferReceived;
+        _offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -5046,6 +5047,7 @@ internal sealed partial class LinuxAgent : IDisposable
         var policy = ConfigPolicy.From(offer);
         var serverRouteRevision = ServerRoutePlan.Revision(offer.Routes);
         var activeNode = bound && _boundStatus == ConnectionStatus.Connected ? _activeVpnNode : null;
+        var vpnCatalogVersion = ServerOfferStore.VpnCatalogVersion(_store, name);
         var entry = new ConfigEntry(
             name,
             ProfileImport.Address(text),
@@ -5100,7 +5102,7 @@ internal sealed partial class LinuxAgent : IDisposable
             TransportProxyAutomatic: proxy.Automatic,
             IsXray: isXray, LockedSettings: settings.Locked, XrayTun: transport?.XrayTun, ServerFakeDns: serverFakeDns,
             ServerRouteRevision: serverRouteRevision, Policy: policy,
-            ActiveVpnNode: activeNode,
+            ActiveVpnNode: activeNode, VpnCatalogVersion: vpnCatalogVersion,
             TransportProxyPlan: TransportProxyCatalog.ReadFailoverPlan(proxyState, proxy, text),
             SubscriptionOfferedRevision: staleRevision,
             ServicesPort: transport?.ServicesPort ?? 0, DefaultServicesPort: offer.ServicesPort() > 0 ? offer.ServicesPort() : ConfigServices.Port(text), Ipv6Mode: Ipv6Modes.Of(transport), Ipv6Available: Ipv6Plan.Available(text));
@@ -5308,6 +5310,7 @@ internal sealed partial class LinuxAgent : IDisposable
 
         _disposed = true;
         _offers.Received -= OnVpnOfferReceived;
+        _offers.VpnCatalogUpdated -= OnVpnCatalogUpdated;
         _connectionPreparation.Cancel();
         _connectWork.GetAwaiter().GetResult();
         StopLossProbe();

@@ -76,6 +76,7 @@ public sealed partial class SubscriptionRefreshTests
         var reply = VpnCatalogReply(withdrawn, []);
         var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
         var updates = new List<string>();
+        var initial = ServerOfferStore.VpnCatalogVersion(_store, "one");
         offers.VpnCatalogUpdated += updates.Add;
         var targets = new (string Config, string? Text)[] { ("one", VpnText) };
 
@@ -83,15 +84,21 @@ public sealed partial class SubscriptionRefreshTests
         var left = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
         Assert.Single(left);
         Assert.Equal(["one"], updates);
+        var afterRemoval = ServerOfferStore.VpnCatalogVersion(_store, "one");
+        Assert.True(afterRemoval > initial);
 
         reply = new HelloReply(null, false);
         await offers.AskEachAsync(targets, null, ct).ConfigureAwait(false);
         Assert.Single(updates);
+        var afterMiss = ServerOfferStore.VpnCatalogVersion(_store, "one");
+        Assert.Equal(afterRemoval, afterMiss);
         reply = VpnCatalogReply(restored, [reserve.Entry]);
         await offers.AskEachAsync(targets, null, ct).ConfigureAwait(false);
         var available = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
         Assert.Equal(2, available.Length);
         Assert.Equal(["one", "one"], updates);
+        var afterReturn = ServerOfferStore.VpnCatalogVersion(_store, "one");
+        Assert.True(afterReturn > afterRemoval);
     }
 
     [Theory]

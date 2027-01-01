@@ -859,7 +859,7 @@ internal sealed partial class TunnelRunner(
         var demotion = default(Func<CancellationToken, Task<RuntimeSnapshotPipe.CarrierDemotion>>);
         var roleLifetime = default(CancellationTokenSource);
         var standbyHandlesNames = handlesNames;
-        var reversible = standby && isXray && carrierPlan is null;
+        var reversible = standby && carrierPlan is null;
 
         var changes = new SemaphoreSlim(1, 1);
         var peerKeyForServices = WgConfigEditor.GetPeerPublicKey(original);
@@ -1674,7 +1674,11 @@ internal sealed partial class TunnelRunner(
                     return RuntimeSnapshotPipe.CarrierDemotion.Pending;
                 }
 
-                destinations.RemoveAllowedIps(name, destinationKey, deferred);
+                if (!destinations.RemoveAllowedIps(name, destinationKey, deferred))
+                {
+                    return RuntimeSnapshotPipe.CarrierDemotion.Unsupported;
+                }
+
                 _duties = TunnelDuties.None;
                 if (!UpdateResolverRoutes(standbyHandlesNames))
                 {

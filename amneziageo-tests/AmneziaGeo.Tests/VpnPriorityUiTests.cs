@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
 using AmneziaGeo.Ipc.Fleet;
@@ -133,6 +134,40 @@ public sealed class VpnPriorityUiTests
         }
 
         Assert.Equal(reads + 2, link.Reads);
+        Assert.Empty(link.Changes);
+    }
+
+    [Fact]
+    public void DesktopSnapshotsRefreshOnlyTheChangedCatalogAndKeepTheActiveRow()
+    {
+        using var link = new Link { Rows = [First, Second, Third] };
+        var settings = Open(link);
+        var entry = Entries[0] with { Status = ConnectionStatus.Connected, ActiveVpnNode = First };
+        var other = entry with { Name = "other" };
+        settings.Apply([entry, other]);
+        var group = settings.Configs[0].Linked;
+        group.Expanded = true;
+        var active = group.Rows[0];
+        var reads = link.Reads;
+
+        link.Rows = [First, Third];
+        var removed = entry with { VpnCatalogVersion = 1 };
+        settings.Apply([removed, other]);
+        Assert.Equal(2, group.Rows.Count);
+        Assert.Equal(3, settings.Configs[1].Linked.Rows.Count);
+
+        link.Rows = [First, Second with { Alias = "Riga" }, Third];
+        var returned = entry with { VpnCatalogVersion = 2 };
+        settings.Apply([returned, other]);
+        var tick = returned with { TxBitsPerSecond = 101 };
+        settings.Apply([tick, other]);
+
+        Assert.True(group.Expanded);
+        Assert.Same(active, group.Rows[0]);
+        Assert.True(active.IsActive);
+        Assert.Equal("Riga", group.Rows[1].Node.Alias);
+        var expectedReads = reads + 2;
+        Assert.Equal(expectedReads, link.Reads);
         Assert.Empty(link.Changes);
     }
 
@@ -483,6 +518,7 @@ public sealed partial class SubscriptionRefreshTests
         var reserve = Reserve(remote);
         await KeepVpnAsync(owner.Catalog(2, "one") with { Nodes = [reserve.Node] }, reserve.Entry).ConfigureAwait(false);
 
+        var initial = ServerOfferStore.VpnCatalogVersion(_store, "one");
         var list = await VpnPriorityCommands.ExecuteAsync(_store, new IpcCommand(IpcContract.OpListVpnNodes, ["one"]), ct,
             _ => VpnText).ConfigureAwait(false);
         Assert.True(list.Ok);
@@ -502,9 +538,13 @@ public sealed partial class SubscriptionRefreshTests
             Assert.False(rejected.Ok);
         }
 
+        var afterReads = ServerOfferStore.VpnCatalogVersion(_store, "one");
+        Assert.Equal(initial, afterReads);
         var moved = await VpnPriorityCommands.ExecuteAsync(_store,
             new IpcCommand(IpcContract.OpPrioritizeVpnNode, ["one", id, "0"]), ct, _ => VpnText).ConfigureAwait(false);
         Assert.True(moved.Ok);
+        var afterEdit = ServerOfferStore.VpnCatalogVersion(_store, "one");
+        Assert.True(afterEdit > initial);
         Assert.Equal(id, JsonSerializer.Deserialize<VpnPriorityEntry[]>(moved.Message, IpcJson.Options)![0].Id);
     }
 }

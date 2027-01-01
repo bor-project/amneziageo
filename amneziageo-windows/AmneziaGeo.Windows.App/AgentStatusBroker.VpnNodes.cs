@@ -1,11 +1,30 @@
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
+using Microsoft.Extensions.Logging;
 
 namespace AmneziaGeo.Windows.App;
 
 internal partial class AgentStatusBroker
 {
     private readonly SemaphoreSlim _vpnNodeGate = new(1, 1);
+
+    private void OnVpnCatalogUpdated(string config)
+    {
+        _ = PublishVpnCatalogAsync();
+    }
+
+    private async Task PublishVpnCatalogAsync()
+    {
+        try
+        {
+            await Task.Yield();
+            await BroadcastIfChangedAsync(CancellationToken.None, includeTray: false).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "could not publish the linked VPN catalog");
+        }
+    }
 
     protected virtual bool AnotherVpnOwner => control.Running && !Owns(CurrentScope);
 

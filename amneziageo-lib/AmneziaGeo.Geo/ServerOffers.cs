@@ -505,6 +505,7 @@ public sealed partial class ServerOffers
         await ServerOfferStore.WriteAsync(_store, config, point, offer, now, ct).ConfigureAwait(false);
         if (offer.Features.ContainsKey(LinkedNodes.VpnFeature) || kept?.Offer.Features.ContainsKey(LinkedNodes.VpnFeature) == true)
         {
+            ServerOfferStore.MarkVpnCatalogChanged(_store, config);
             VpnCatalogUpdated?.Invoke(config);
         }
 

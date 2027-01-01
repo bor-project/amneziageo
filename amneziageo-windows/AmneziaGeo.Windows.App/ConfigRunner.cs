@@ -470,34 +470,32 @@ internal sealed partial class ConfigRunner(
                     _ = TellCauseAsync(config, ct);
                 }
 
-                if (!_serviceLost && _recovery.Stuck && _hold.Stalled())
-                {
-                    logger.LogWarning("{Config}: {Reason}, and the repairs did not bring it back; the leak guard keeps the tunnel up, so what the rules send through it does not leave directly, and the repairs go on",
-                        config, _recovery.Reason);
-                    sessions.Of(config).Dropped(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                    await ShowHeldAsync();
-                }
-
                 var switchProxy = await HasReserveProxyAsync(config, ct).ConfigureAwait(false);
                 var gone = !switchProxy && repair != RecoveryStep.Restart && await FrontGoneAsync(config, ct).ConfigureAwait(false);
                 var switchNode = !switchProxy && (repair == RecoveryStep.Restart || gone || _recovery.Stuck)
                     && await HasAlternativeAsync(config, ct).ConfigureAwait(false);
-                if (repair != RecoveryStep.Restart && !gone && !switchNode && !switchProxy)
-                {
-                    await RepairAsync(config, repair, ct).ConfigureAwait(false);
-                    continue;
-                }
-
-                if (!_serviceLost && (switchNode || switchProxy) && _hold.Active)
+                var needsGuard = !_serviceLost && (switchNode || switchProxy) && _hold.Active;
+                if (needsGuard)
                 {
                     _handoff = switchProxy
                         ? await HoldProxySwitchAsync(config, ct).ConfigureAwait(false)
                         : await HoldNodeSwitchAsync(config, ct).ConfigureAwait(false);
-                    if (_handoff is null)
-                    {
-                        await RepairAsync(config, repair, ct).ConfigureAwait(false);
-                        continue;
-                    }
+                }
+
+                if (!_serviceLost && _recovery.Stuck && _hold.Stalled())
+                {
+                    logger.LogWarning("{Config}: {Reason}, and the repairs did not bring it back; the leak guard keeps the tunnel up, so what the rules send through it does not leave directly, and the repairs go on",
+                        config, _recovery.Reason);
+                    var droppedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    sessions.Of(config).Dropped(droppedAt);
+                    await ShowHeldAsync().ConfigureAwait(false);
+                }
+
+                var repairInPlace = repair != RecoveryStep.Restart && !gone && !switchNode && !switchProxy;
+                if (repairInPlace || (needsGuard && _handoff is null))
+                {
+                    await RepairAsync(config, repair, ct).ConfigureAwait(false);
+                    continue;
                 }
 
                 _failedNode = switchProxy ? null : _linkedPeer?.Id ?? LinkedVpn.Original;

@@ -42,7 +42,7 @@ public sealed partial class SubscriptionRefresher
         foreach (var member in after)
         {
             var name = member.ConfigName;
-            if (!member.Present || member.Profile is not { } profile || changed.Contains(name)
+            if (!member.Present || member.Profile is not { } profile || reconnect.Contains(name)
                 || !baseline.TryGetValue(name, out var previous))
             {
                 continue;
@@ -58,7 +58,11 @@ public sealed partial class SubscriptionRefresher
                 continue;
             }
 
-            updated.Add(name);
+            if (changed.Add(name))
+            {
+                updated.Add(name);
+            }
+
             if (network && await RouteApplication.AffectsTunnelAsync(store, name, ct).ConfigureAwait(false))
             {
                 reconnect.Add(name);

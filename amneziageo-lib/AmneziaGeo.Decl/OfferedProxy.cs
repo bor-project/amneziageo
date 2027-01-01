@@ -51,6 +51,12 @@ public sealed record OfferedProxyCatalog(int Version, string Source, IReadOnlyLi
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UseProxyByDefault { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PolicySignature { get; init; }
+
     /// <summary>
     /// Reads a published catalog.
     /// </summary>
@@ -92,13 +98,29 @@ public sealed record OfferedProxyCatalog(int Version, string Source, IReadOnlyLi
                 normalized = normalized with { Proof = normalized.Proof with { PublicKey = publicKey } };
             }
 
+            if (HasPolicy(body) && !ValidPolicy(body, normalized))
+            {
+                return null;
+            }
+
             return normalized;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            System.Diagnostics.Trace.TraceError("{0}", ex);
             return null;
         }
     }
+
+    private static bool HasPolicy(JsonElement body) => body.EnumerateObject().Any(property =>
+        property.Name.Equals("useProxyByDefault", StringComparison.OrdinalIgnoreCase)
+        || property.Name.Equals("policySignature", StringComparison.OrdinalIgnoreCase));
+
+    private static bool ValidPolicy(JsonElement body, OfferedProxyCatalog catalog) =>
+        catalog is { Version: 2, Proof: not null, Automatic: not null, UseProxyByDefault: not null, PolicySignature: not null }
+        && ProxySourceIdentity.UniqueProperties(body)
+        && body.TryGetProperty("proof", out var proof) && ProxySourceIdentity.UniqueProperties(proof)
+        && body.TryGetProperty("items", out var items) && ProxySourceIdentity.VerifyPolicy(catalog, items);
 
     private static bool ExplicitTls(JsonElement body, int index) =>
         body.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array && index < items.GetArrayLength()

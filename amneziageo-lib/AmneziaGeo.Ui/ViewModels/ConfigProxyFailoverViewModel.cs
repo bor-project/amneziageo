@@ -14,6 +14,8 @@ internal partial class ConfigTransportViewModel
     private bool _draftProxyPlanChanged;
     private bool _draftProxyUsageChanged;
 
+    public bool HasProxyPlan => _proxyPlan is not null;
+    public bool FollowsServerProxyOrder => _proxyPlan?.FollowServerOrder == true;
     public IReadOnlyList<ProxyReference> ProxyListOrder => _proxyPlan?.Order ?? [];
     public IReadOnlyList<ProxyReference> SelectedProxyReferences => _proxyPlan is { } plan
         ? plan.Order.Where(reference => !plan.Disabled.Contains(reference)).ToArray()
@@ -62,8 +64,13 @@ internal partial class ConfigTransportViewModel
         return PlanInListOrder(plan, order);
     });
 
+    public Task SetProxyOrderModeAsync(bool followServer) =>
+        UpdateProxyPlanAsync(
+            plan => plan.FollowServerOrder == followServer ? plan : plan with { FollowServerOrder = followServer },
+            followServer ? "server" : "custom");
+
     private Task SetProxyUsageAsync(bool enabled) =>
-        UpdateProxyPlanAsync(plan => plan with { Enabled = enabled }, usageOnly: true);
+        UpdateProxyPlanAsync(plan => plan with { Enabled = enabled }, enabled ? "on" : "off");
 
     private static ProxyFailoverPlan PlanInListOrder(ProxyFailoverPlan plan, IReadOnlyList<ProxyReference> visibleOrder)
     {
@@ -85,23 +92,26 @@ internal partial class ConfigTransportViewModel
             : new(true, false, [], [], []);
     }
 
-    private Task UpdateProxyPlanAsync(Func<ProxyFailoverPlan, ProxyFailoverPlan> update, bool usageOnly = false)
+    private Task UpdateProxyPlanAsync(Func<ProxyFailoverPlan, ProxyFailoverPlan> update, string? action = null)
     {
         if (ConfigName.Length == 0)
         {
             _draftProxyPlanChanged = true;
-            _draftProxyUsageChanged |= usageOnly;
+            _draftProxyUsageChanged |= action is "on" or "off";
             SetProxyPlan(update(CurrentProxyPlan()));
             MarkDirty();
             return Task.CompletedTask;
         }
 
         _proxyPlanEdits++;
-        _proxyPlanSave = SaveProxyPlanAsync(_proxyPlanSave, update, usageOnly);
+        _proxyPlanSave = SaveProxyPlanAsync(_proxyPlanSave, update, action);
         return _proxyPlanSave;
     }
 
-    private async Task SaveProxyPlanAsync(Task pending, Func<ProxyFailoverPlan, ProxyFailoverPlan> update, bool usageOnly)
+    private async Task SaveProxyPlanAsync(
+        Task pending,
+        Func<ProxyFailoverPlan, ProxyFailoverPlan> update,
+        string? action)
     {
         try
         {
@@ -113,8 +123,9 @@ internal partial class ConfigTransportViewModel
                 return;
             }
 
-            var args = usageOnly ? new[] { ConfigName, plan.Enabled ? "on" : "off" }
-                : new[] { ConfigName, JsonSerializer.Serialize(plan, IpcJson.Options), "selection" };
+            var args = action is null
+                ? new[] { ConfigName, JsonSerializer.Serialize(plan, IpcJson.Options), "selection" }
+                : new[] { ConfigName, action };
             if (await SendProxyPlanAsync(args) is { } saved)
             {
                 SetProxyPlan(saved);
@@ -142,11 +153,21 @@ internal partial class ConfigTransportViewModel
         var order = current.Order.Concat(draft.Order).Distinct().ToArray();
         var disabled = current.Disabled.Except(draft.Order).Concat(draft.Disabled).ToArray();
         var manual = current.Manual.Concat(draft.Manual.Except(current.Order)).ToArray();
-        var enabled = _draftProxyUsageChanged ? draft.Enabled : current.Enabled;
-        var updated = PlanInListOrder(current with { Enabled = enabled, Order = order, Disabled = disabled, Manual = manual }, draft.Order);
-        if (await SendProxyPlanAsync([ConfigName, JsonSerializer.Serialize(updated, IpcJson.Options)]) is not { } saved)
+        var updated = PlanInListOrder(current with { Order = order, Disabled = disabled, Manual = manual }, draft.Order);
+        var serialized = JsonSerializer.Serialize(updated, IpcJson.Options);
+        var saved = await SendProxyPlanAsync([ConfigName, serialized, "selection"]);
+        if (saved is null)
         {
             return false;
+        }
+
+        if (_draftProxyUsageChanged)
+        {
+            saved = await SendProxyPlanAsync([ConfigName, draft.Enabled ? "on" : "off"]);
+            if (saved is null)
+            {
+                return false;
+            }
         }
 
         _draftProxyPlanChanged = false;
@@ -181,13 +202,16 @@ internal partial class ConfigTransportViewModel
     private void SetProxyPlan(ProxyFailoverPlan? plan)
     {
         if (plan is not null && _proxyPlan is { } current && current.Automatic == plan.Automatic
-            && current.Enabled == plan.Enabled && current.Order.SequenceEqual(plan.Order)
+            && current.Enabled == plan.Enabled && current.FollowServerOrder == plan.FollowServerOrder
+            && current.Order.SequenceEqual(plan.Order)
             && current.Disabled.SequenceEqual(plan.Disabled) && current.Manual.SequenceEqual(plan.Manual))
         {
             return;
         }
 
         _proxyPlan = plan;
+        OnPropertyChanged(nameof(HasProxyPlan));
+        OnPropertyChanged(nameof(FollowsServerProxyOrder));
         OnPropertyChanged(nameof(ProxyListOrder));
         OnPropertyChanged(nameof(SelectedProxyReferences));
         RefreshProxyDetails();

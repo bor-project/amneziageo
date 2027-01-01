@@ -312,7 +312,7 @@ public sealed partial class SubscriptionRefresher
         run.Changed.AddRange(result.Rewritten);
         if (coordinate)
         {
-            run.Reconnect.AddRange(result.Rewritten);
+            run.Reconnect.AddRange(result.Reconnect);
         }
 
         if (routesChanged || settingsChanged)

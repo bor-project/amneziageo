@@ -93,6 +93,14 @@ internal sealed partial class TransportProxiesView : UserControl
         }, DispatcherPriority.Loaded);
     }
 
+    private async void OnOrderModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (sender is ComboBox choice && _vm is { } viewModel)
+        {
+            await viewModel.ChangeOrderModeAsync(choice.SelectedIndex);
+        }
+    }
+
     private async void OnTransportChoiceOpened(object? sender, EventArgs e)
     {
         if (sender is Control { DataContext: TransportProxyEditorViewModel editor })

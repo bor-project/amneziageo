@@ -492,8 +492,9 @@ public sealed partial class SubscriptionRefresher
         }
 
         var rewritten = new List<string>();
+        var reconnect = new List<string>();
         var verification = new Verification(changed, enabled);
-        var result = await UpdatePublicAsync(subscription, rewritten, null, false, null, null, ct, verification).ConfigureAwait(false);
+        var result = await UpdatePublicAsync(subscription, rewritten, reconnect, null, false, null, null, ct, verification).ConfigureAwait(false);
         return result ?? Stale();
     }
 
@@ -575,6 +576,7 @@ public sealed partial class SubscriptionRefresher
 
         var added = 0;
         var rewritten = new List<string>();
+        var reconnect = new List<string>();
         foreach (var item in changed)
         {
             var config = item.ConfigName;
@@ -583,7 +585,7 @@ public sealed partial class SubscriptionRefresher
                 || baseline.Configs.TryGetValue(config, out var saved)
                     && saved.Generation != ServerOfferStore.CacheGeneration(store, config))
             {
-                return new(added, rewritten.Count, 0, rewritten, "configuration-update-stale");
+                return new(added, rewritten.Count, 0, rewritten, "configuration-update-stale") { Reconnect = reconnect };
             }
 
             if (item.Kind == SubscriptionChangeKind.Add)
@@ -596,7 +598,11 @@ public sealed partial class SubscriptionRefresher
             {
                 await library.EditAsync(config, item.ConfText, ct).ConfigureAwait(false);
                 rewritten.Add(config);
-                await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+                if (current is null || !SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(current, item.ConfText))
+                {
+                    reconnect.Add(config);
+                    await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+                }
             }
 
             await ConfigurationUpdates.ClearAsync(store, config, CancellationToken.None).ConfigureAwait(false);
@@ -611,6 +617,6 @@ public sealed partial class SubscriptionRefresher
         await CheckedAsync(subscription, snapshot, true, ct).ConfigureAwait(false);
         var profiles = changed.Select(change => (change.ConfigName, change.ConfText));
         await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
-        return new(added, rewritten.Count, 0, rewritten);
+        return new(added, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
     }
 }

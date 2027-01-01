@@ -50,9 +50,10 @@ public sealed partial class SubscriptionRefresher
         string? onlyConfig = null, bool preview = false, string? expectedRevision = null, string? expectedBase = null)
     {
         var rewritten = new List<string>();
+        var reconnect = new List<string>();
         try
         {
-            var result = await UpdatePublicAsync(subscription, rewritten, onlyConfig, preview, expectedRevision, expectedBase, ct)
+            var result = await UpdatePublicAsync(subscription, rewritten, reconnect, onlyConfig, preview, expectedRevision, expectedBase, ct)
                 .ConfigureAwait(false);
             if (subscription is not null && result is { Ok: false })
             {
@@ -64,18 +65,19 @@ public sealed partial class SubscriptionRefresher
         catch (OperationCanceledException ex) when (ct.IsCancellationRequested && rewritten.Count > 0)
         {
             System.Diagnostics.Debug.WriteLine(ex);
-            return new(0, rewritten.Count, 0, rewritten);
+            return new(0, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or WgConfigFormatException or InvalidDataException)
         {
             System.Diagnostics.Debug.WriteLine(ex);
-            return new(0, rewritten.Count, 0, rewritten, "configuration-update-write-failed");
+            return new(0, rewritten.Count, 0, rewritten, "configuration-update-write-failed") { Reconnect = reconnect };
         }
     }
 
     private async Task<SubscriptionResult?> UpdatePublicAsync(
         Subscription? subscription,
         List<string> rewritten,
+        List<string> reconnect,
         string? onlyConfig,
         bool preview,
         string? expectedRevision,
@@ -240,6 +242,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var leases = new List<IDisposable>();
+        var proxyPolicies = new List<(string Name, string Text)>();
         try
         {
             foreach (var change in changes.OrderBy(item => item.Source.Member.ConfigName, StringComparer.Ordinal))
@@ -303,6 +306,14 @@ public sealed partial class SubscriptionRefresher
                         await library.EditAsync(name, update.Text, ct).ConfigureAwait(false);
                         rewritten.Add(name);
                         await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, source.Offer, update.Text).ConfigureAwait(false);
+                        if (SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(source.Before, update.Text))
+                        {
+                            proxyPolicies.Add((name, update.Text));
+                        }
+                        else
+                        {
+                            reconnect.Add(name);
+                        }
                     }
 
                     await ConfigurationUpdates.ClearAsync(store, name, CancellationToken.None).ConfigureAwait(false);
@@ -325,6 +336,7 @@ public sealed partial class SubscriptionRefresher
                     {
                         await library.EditAsync(name, replica.After, ct).ConfigureAwait(false);
                         rewritten.Add(name);
+                        reconnect.Add(name);
                         await XrayOrigin.UpdateLinkAsync(store, name, replica.Before, replica.After, CancellationToken.None).ConfigureAwait(false);
                         await ServerOfferStore.RetainLinksUnderLeaseAsync(store, name, replica.Offer, replica.After).ConfigureAwait(false);
                     }
@@ -354,9 +366,10 @@ public sealed partial class SubscriptionRefresher
             }
         }
 
+        await ApplyProxyCatalogsAsync(proxyPolicies, CancellationToken.None).ConfigureAwait(false);
         if (subscription is null || (verification is not null && rewritten.Count == 0))
         {
-            return new(0, rewritten.Count, 0, rewritten);
+            return new(0, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
         }
 
         var latestSubscription = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false))
@@ -371,7 +384,7 @@ public sealed partial class SubscriptionRefresher
                 .ConfigureAwait(false);
         }
 
-        return new(0, rewritten.Count, 0, rewritten);
+        return new(0, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
     }
 
     private async Task<bool> StillBoundAsync(Subscription? subscription, SubscriptionMember member, CancellationToken ct)

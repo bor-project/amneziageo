@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using AmneziaGeo.Dal;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Ipc;
 using Xunit;
 
 #pragma warning disable xUnit1030
@@ -1164,6 +1165,243 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
         Assert.True(selected.UserChosen);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task VerifiedDefaultAndPriorityApplyToAnUntouchedProfile(bool fromConfig, bool automatic)
+    {
+        const string config = "fresh";
+        var issuer = Key("server");
+        var target = await ConfigAsync(config, issuer).ConfigureAwait(false);
+        var text = await _store.GetConfigTextAsync(config).ConfigureAwait(false);
+        var firstProxy = Proxy("linked");
+        var secondProxy = Proxy("fallback");
+        var items = new[] { firstProxy, secondProxy };
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var provider = SignedCatalog(key, Source, issuer, items) with { Version = 2, Automatic = automatic };
+
+        if (!fromConfig)
+        {
+            var legacyHello = ModernOffer(provider);
+            await _catalog.SynchronizeAsync(config, target, legacyHello, 51820).ConfigureAwait(false);
+            var held = await _catalog.ResolveAsync(config).ConfigureAwait(false);
+            Assert.Null(held);
+        }
+
+        var enabled = SignedPolicy(key, provider, true);
+        if (fromConfig)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(enabled, Web);
+            var payload = Convert.ToBase64String(bytes);
+            var imported = $"# AmneziaGeo Proxy List = {payload}\n{text}";
+            await _store.SaveConfigAsync(config, imported).ConfigureAwait(false);
+        }
+        else
+        {
+            var hello = ModernOffer(enabled);
+            await _catalog.SynchronizeAsync(config, target, hello, 51820).ConfigureAwait(false);
+        }
+
+        var linked = SignedReference(firstProxy.Id);
+        var fallback = SignedReference(secondProxy.Id);
+        var planned = await _catalog.FailoverPlanAsync(config).ConfigureAwait(false);
+        Assert.True(planned.Enabled);
+        Assert.True(planned.FollowServerOrder);
+        Assert.Equal([linked, fallback], planned.Order);
+        var selected = await _catalog.ResolveAsync(config).ConfigureAwait(false);
+        Assert.Equal(linked, selected?.Record.Reference);
+
+        var reversed = new[] { secondProxy, firstProxy };
+        var reversedCatalog = provider with { Items = reversed };
+        var orderUpdated = SignedPolicy(key, reversedCatalog, true);
+        var reorderedHello = ModernOffer(orderUpdated);
+        await _catalog.SynchronizeAsync(config, target, reorderedHello, 51820).ConfigureAwait(false);
+        var next = await _catalog.FailoverAsync(config).ConfigureAwait(false);
+        Assert.Equal([fallback, linked], next);
+
+        var disabled = SignedPolicy(key, orderUpdated, false);
+        var disabledHello = ModernOffer(disabled);
+        await _catalog.SynchronizeAsync(config, target, disabledHello, 51820).ConfigureAwait(false);
+        var stopped = await _catalog.ResolveAsync(config).ConfigureAwait(false);
+        Assert.Null(stopped);
+        var plan = await _catalog.FailoverPlanAsync(config).ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.Equal([fallback, linked], plan.Order);
+    }
+
+    [Fact]
+    public async Task ManualChoicesSurviveProviderUpdatesAndOrderModeChanges()
+    {
+        const string config = "office";
+        var issuer = Key("server");
+        var target = await ConfigAsync(config, issuer).ConfigureAwait(false);
+        var firstProxy = Proxy("preferred");
+        var secondProxy = Proxy("backup");
+        var thirdProxy = Proxy("new");
+        var initial = new[] { firstProxy, secondProxy };
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var provider = SignedCatalog(key, Source, issuer, initial) with { Version = 2, Automatic = true };
+        var oldOffer = ModernOffer(provider);
+        await _catalog.SynchronizeAsync(config, target, oldOffer, 51820).ConfigureAwait(false);
+        await _catalog.EnsureSelectionAsync(config).ConfigureAwait(false);
+
+        var first = SignedReference(firstProxy.Id);
+        var second = SignedReference(secondProxy.Id);
+        var third = SignedReference(thirdProxy.Id);
+        var originalState = await _store.GetTransportProxyStateAsync().ConfigureAwait(false);
+        var original = Assert.Single(originalState.Selections);
+        var originalOrder = new[] { second, first };
+        var originallyDisabled = new[] { first };
+        var oldChoice = original with
+        {
+            UserChosen = true, Enabled = false, Order = originalOrder, Disabled = originallyDisabled,
+        };
+        var legacyState = originalState with { Revision = originalState.Revision + 1, Selections = [oldChoice] };
+        var stored = await _store.TrySaveTransportProxyStateAsync(legacyState, originalState.Revision).ConfigureAwait(false);
+        Assert.True(stored);
+
+        var withThird = new[] { firstProxy, secondProxy, thirdProxy };
+        var expandedCatalog = provider with { Items = withThird };
+        var published = SignedPolicy(key, expandedCatalog, true);
+        var newOffer = ModernOffer(published);
+        await _catalog.SynchronizeAsync(config, target, newOffer, 51820).ConfigureAwait(false);
+        var held = await _catalog.FailoverPlanAsync(config).ConfigureAwait(false);
+        Assert.False(held.Enabled);
+        Assert.False(held.FollowServerOrder);
+        Assert.Equal([second, first, third], held.Order);
+        Assert.Equal([first], held.Disabled);
+
+        var serverPlan = await ModeAsync("server").ConfigureAwait(false);
+        Assert.False(serverPlan.Enabled);
+        Assert.True(serverPlan.FollowServerOrder);
+        Assert.Equal([first, second, third], serverPlan.Order);
+
+        var running = await ModeAsync("on").ConfigureAwait(false);
+        Assert.True(running.Enabled);
+        var updated = running with { Disabled = [first, third] };
+        var afterSelection = await SaveAsync(updated).ConfigureAwait(false);
+        Assert.True(afterSelection.FollowServerOrder);
+
+        var reordered = new[] { thirdProxy, firstProxy, secondProxy };
+        var reorderedCatalog = published with { Items = reordered };
+        var changed = SignedPolicy(key, reorderedCatalog, true);
+        var changedHello = ModernOffer(changed);
+        await _catalog.SynchronizeAsync(config, target, changedHello, 51820).ConfigureAwait(false);
+        var fromServer = await _catalog.FailoverPlanAsync(config).ConfigureAwait(false);
+        Assert.Equal([third, first, second], fromServer.Order);
+        Assert.Equal([first, third], fromServer.Disabled);
+        var candidates = await _catalog.FailoverAsync(config).ConfigureAwait(false);
+        Assert.Equal([second], candidates);
+
+        var custom = await ModeAsync("custom").ConfigureAwait(false);
+        Assert.True(custom.Enabled);
+        Assert.False(custom.FollowServerOrder);
+        Assert.Equal([second, first, third], custom.Order);
+        Assert.Equal([first, third], custom.Disabled);
+
+        async Task<ProxyFailoverPlan> ModeAsync(string command)
+        {
+            var request = new IpcCommand(IpcContract.OpProxyFailover, [config, command]);
+            var ack = await TransportProxyCommands.TryExecuteAsync(_store, request).ConfigureAwait(false);
+            Assert.NotNull(ack);
+            Assert.True(ack.Ok, ack.Message);
+            var payload = JsonSerializer.Deserialize<ProxyFailoverPlan>(ack.Message, IpcJson.Options);
+            return Assert.IsType<ProxyFailoverPlan>(payload);
+        }
+
+        async Task<ProxyFailoverPlan> SaveAsync(ProxyFailoverPlan plan)
+        {
+            var data = JsonSerializer.Serialize(plan, IpcJson.Options);
+            var request = new IpcCommand(IpcContract.OpProxyFailover, [config, data, "selection"]);
+            var ack = await TransportProxyCommands.TryExecuteAsync(_store, request).ConfigureAwait(false);
+            Assert.NotNull(ack);
+            Assert.True(ack.Ok, ack.Message);
+            var payload = JsonSerializer.Deserialize<ProxyFailoverPlan>(ack.Message, IpcJson.Options);
+            return Assert.IsType<ProxyFailoverPlan>(payload);
+        }
+    }
+
+    [Fact]
+    public async Task AnExplicitOffChoiceBeforeAnyPublicationSurvivesItsFirstDefault()
+    {
+        const string config = "empty";
+        var issuer = Key("server");
+        var target = await ConfigAsync(config, issuer).ConfigureAwait(false);
+        await _catalog.SetUsageAsync(config, false).ConfigureAwait(false);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var proxy = Proxy("linked");
+        var items = new[] { proxy };
+        var unsignedPolicy = SignedCatalog(key, Source, issuer, items) with { Version = 2, Automatic = false };
+        var policy = SignedPolicy(key, unsignedPolicy, true);
+        var hello = ModernOffer(policy);
+        await _catalog.SynchronizeAsync(config, target, hello, 51820).ConfigureAwait(false);
+        var enabled = await _catalog.ResolveAsync(config).ConfigureAwait(false);
+        Assert.Null(enabled);
+        var choice = await _catalog.SelectionAsync(config).ConfigureAwait(false);
+        Assert.True(choice.UserChosen);
+        var plan = await _catalog.FailoverPlanAsync(config).ConfigureAwait(false);
+        Assert.False(plan.Enabled);
+        Assert.True(plan.FollowServerOrder);
+        var linked = SignedReference(proxy.Id);
+        Assert.Equal([linked], plan.Order);
+        Assert.Empty(plan.Disabled);
+        await _catalog.SetUsageAsync(config, true).ConfigureAwait(false);
+        var selected = await _catalog.ResolveAsync(config).ConfigureAwait(false);
+        Assert.Equal(linked, selected?.Record.Reference);
+    }
+
+    [Fact]
+    public void ThePolicySignatureBindsUsageOrderAndCompleteProxyDefinitions()
+    {
+        var issuer = Key("server");
+        var first = Proxy("one") with { Name = "Сервер №1" };
+        var second = Proxy("two");
+        var items = new[] { first, second };
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var offered = SignedCatalog(key, Source, issuer, items) with { Version = 2, Automatic = true };
+        var signed = SignedPolicy(key, offered, true);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(signed, Web);
+        using var valid = JsonDocument.Parse(payload);
+        var verified = OfferedProxyCatalog.Read(valid.RootElement);
+        Assert.NotNull(verified);
+
+        var reversed = new[] { second, first };
+        var rerouted = first with { Path = "new-path" };
+        var changedDefinitions = new[] { rerouted, second };
+        var invalidPolicies = new[]
+        {
+            signed with { Items = reversed },
+            signed with { Items = changedDefinitions },
+            signed with { UseProxyByDefault = false },
+            signed with { Automatic = false },
+            signed with { PolicySignature = null },
+            signed with { Proof = null },
+        };
+        foreach (var policy in invalidPolicies)
+        {
+            Reject(policy);
+        }
+
+        var wire = Encoding.UTF8.GetString(payload);
+        var duplicateRoot = "{\"UseProxyByDefault\":false," + wire[1..];
+        var duplicateEntry = wire.Replace("\"path\":\"transport\"", "\"Path\":\"other\",\"path\":\"transport\"", StringComparison.Ordinal);
+        using var badRoot = JsonDocument.Parse(duplicateRoot);
+        using var badEntry = JsonDocument.Parse(duplicateEntry);
+        var repeatedRoot = OfferedProxyCatalog.Read(badRoot.RootElement);
+        var repeatedEntry = OfferedProxyCatalog.Read(badEntry.RootElement);
+        Assert.Null(repeatedRoot);
+        Assert.Null(repeatedEntry);
+
+        static void Reject(OfferedProxyCatalog candidate)
+        {
+            var body = JsonSerializer.SerializeToElement(candidate, Web);
+            var rejected = OfferedProxyCatalog.Read(body);
+            Assert.Null(rejected);
+        }
+    }
+
     private async Task<ServiceTarget> ConfigAsync(string name, string issuer, int port = 51820)
     {
         var text = $"""
@@ -1209,6 +1447,47 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
 
     private static ServerOffer SignedOffer(ECDsa key, string issuer, IReadOnlyList<OfferedProxy> items) =>
         Offer(SignedCatalog(key, Source, issuer, items));
+
+    private static ServerOffer ModernOffer(OfferedProxyCatalog catalog)
+    {
+        var body = JsonSerializer.SerializeToElement(catalog, Web);
+        var features = new Dictionary<string, JsonElement> { [ServerOffer.ProxiesV2Feature] = body };
+        return new ServerOffer("1", "phone", features);
+    }
+
+    private static OfferedProxyCatalog SignedPolicy(ECDsa key, OfferedProxyCatalog catalog, bool enabled)
+    {
+        var items = JsonSerializer.SerializeToElement(catalog.Items, Web);
+        var canonicalText = Canonical(items);
+        var canonical = Encoding.UTF8.GetBytes(canonicalText);
+        var digest = SHA256.HashData(canonical);
+        var fingerprint = Convert.ToBase64String(digest);
+        var automatic = catalog.Automatic == true ? "1" : "0";
+        var usage = enabled ? "1" : "0";
+        var payload = $"amneziageo.proxy-policy.v1\n{catalog.Source}\n{catalog.Proof!.Issuer}\n{automatic}\n{usage}\n{fingerprint}";
+        var message = Encoding.UTF8.GetBytes(payload);
+        var signature = key.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var encoded = Convert.ToBase64String(signature);
+        return catalog with { UseProxyByDefault = enabled, PolicySignature = encoded };
+
+        static string Canonical(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var fields = element.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal)
+                    .Select(property => JsonSerializer.Serialize(property.Name, Web) + ":" + Canonical(property.Value));
+                return "{" + string.Join(',', fields) + "}";
+            }
+
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                var values = element.EnumerateArray().Select(Canonical);
+                return "[" + string.Join(',', values) + "]";
+            }
+
+            return element.ValueKind == JsonValueKind.String ? JsonSerializer.Serialize(element.GetString(), Web) : element.GetRawText();
+        }
+    }
 
     private static OfferedProxyCatalog SignedCatalog(ECDsa key, string source, string issuer, IReadOnlyList<OfferedProxy> items)
     {

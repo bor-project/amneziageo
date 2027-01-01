@@ -77,6 +77,12 @@
               </StackPanel>
             </StackPanel>
           </Expander>
+          <controls:AdaptiveComboBox Classes="field" IsVisible="{Binding ShowOrderMode}"
+                                     SelectedIndex="{Binding OrderModeIndex, Mode=OneWay}" SelectionChanged="OnOrderModeChanged"
+                                     AutomationProperties.Name="{l:Tr Proxies_Order}" HorizontalAlignment="Left">
+            <ComboBoxItem Content="{l:Tr Proxies_OrderServer}" />
+            <ComboBoxItem Content="{l:Tr Proxies_OrderCustom}" />
+          </controls:AdaptiveComboBox>
           <TextBlock Text="{l:Tr Proxies_Empty}" Classes="muted" IsVisible="{Binding IsEmpty}" />
           <ItemsControl x:Name="Cards" ItemsSource="{Binding Items}" Margin="0,0,-8,0" controls:ListMotion.Enabled="True">
             <ItemsControl.ItemContainerTheme>

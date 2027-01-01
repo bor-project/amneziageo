@@ -62,6 +62,7 @@ public sealed partial class SubscriptionRefresher
         }
 
         var rewritten = new List<string>();
+        var reconnect = new List<string>();
         try
         {
             var members = (await store.ListSubscriptionMembersAsync(name, ct).ConfigureAwait(false))
@@ -155,7 +156,11 @@ public sealed partial class SubscriptionRefresher
                 {
                     await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
                     rewritten.Add(config);
-                    await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+                    if (current is null || !SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(current, change.ConfText))
+                    {
+                        reconnect.Add(config);
+                        await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+                    }
                 }
 
                 await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
@@ -169,11 +174,11 @@ public sealed partial class SubscriptionRefresher
             await CheckedAsync(subscription, fetched, (onlyConfig is null || members.Length == 1) && changes.Length == texts.Count, ct).ConfigureAwait(false);
             var profiles = changes.Select(change => (change.ConfigName, change.ConfText));
             await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
-            return new(0, rewritten.Count, 0, rewritten);
+            return new(0, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && rewritten.Count > 0)
         {
-            return new(0, rewritten.Count, 0, rewritten);
+            return new(0, rewritten.Count, 0, rewritten) { Reconnect = reconnect };
         }
         catch (Exception ex) when (!ct.IsCancellationRequested
             && ex is HttpRequestException or OperationCanceledException or TimeoutException or UriFormatException
@@ -187,7 +192,7 @@ public sealed partial class SubscriptionRefresher
 
             var reason = ex is WgConfigFormatException ? "configuration-update-invalid" : Reason(ex, subscription.Url);
             await CheckFailedAsync(subscription, reason, ct).ConfigureAwait(false);
-            return new(0, rewritten.Count, 0, rewritten, reason);
+            return new(0, rewritten.Count, 0, rewritten, reason) { Reconnect = reconnect };
         }
     }
     private async Task<SubscriptionResult> CheckRevisionAsync(Subscription subscription, string config, CancellationToken ct)
@@ -403,8 +408,13 @@ public sealed partial class SubscriptionRefresher
                 var checkedUpdate = await ReconcileAsync(subscription, fetched, ct).ConfigureAwait(false);
                 return checkedUpdate with { Error = "configuration-update-stale" };
             }
+            var policyOnly = SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(latest, change.ConfText);
             await library.EditAsync(config, change.ConfText, ct).ConfigureAwait(false);
-            await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+            if (!policyOnly)
+            {
+                await ServerOfferStore.ResetAsync(store, config, CancellationToken.None).ConfigureAwait(false);
+            }
+
             await ConfigurationUpdates.ClearAsync(store, config, ct).ConfigureAwait(false);
             if (change.PreviousRemark.Length > 0 && change.PreviousRemark != change.Remark)
             {
@@ -416,7 +426,7 @@ public sealed partial class SubscriptionRefresher
             await CheckedAsync(subscription, fetched, synchronized, ct).ConfigureAwait(false);
             var catalog = TransportProxyCatalog.For(store);
             await catalog.ApplySubscriptionAsync(config, change.ConfText, ct).ConfigureAwait(false);
-            return new(0, 1, 0, [config]);
+            return new(0, 1, 0, [config]) { Reconnect = policyOnly ? [] : [config] };
         }
         catch (WgConfigFormatException)
         {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Ipc;
+using AmneziaGeo.Ipc.Fleet;
 using AmneziaGeo.Localization;
 using AmneziaGeo.Ui.Services;
 using AmneziaGeo.Ui.ViewModels;
@@ -996,6 +997,54 @@ public sealed class TransportProxyUiTests
         Assert.DoesNotContain(agent.Commands, one => one.Op is IpcContract.OpSelectTransportProxy or IpcContract.OpSetWebSocket);
     }
 
+    [Fact]
+    public async Task ProxyOrderModeIsIndependentOfUsageAndExcludedRows()
+    {
+        var excluded = First with { Id = "disabled" };
+        var order = new[] { Second, excluded, First };
+        var plan = new ProxyFailoverPlan(true, false, order, [excluded], []) { FollowServerOrder = true };
+        using var agent = new Agent
+        {
+            Summaries = [Summary(First), Summary(Second), Summary(excluded)],
+            Failover = plan,
+        };
+        var preferences = new UiPreferences(persist: false);
+        var shell = new MainWindowViewModel(agent, preferences);
+        var context = Settings(agent);
+        context.ApplyProxyPlan(plan);
+        var catalogue = shell.Proxies;
+        catalogue.OpenForConfiguration(context);
+
+        Assert.True(catalogue.ShowOrderMode);
+        Assert.Equal(0, catalogue.OrderModeIndex);
+        var canReorder = catalogue.ApplyOrderCommand.CanExecute(null);
+        Assert.False(canReorder);
+        var primary = Assert.Single(catalogue.Items, row => row.IsPrimary);
+        Assert.Equal(Second, primary.Reference);
+
+        var first = Assert.Single(catalogue.Items, row => row.Reference == First);
+        await catalogue.SetPriorityAsync(first, TunnelRoles.Lead).ConfigureAwait(false);
+        Assert.DoesNotContain(agent.Commands, command => command.Op == IpcContract.OpProxyFailover && command.Args.Count > 1);
+
+        await catalogue.ChangeOrderModeAsync(1).ConfigureAwait(false);
+        Assert.Equal(1, catalogue.OrderModeIndex);
+        canReorder = catalogue.ApplyOrderCommand.CanExecute(null);
+        Assert.True(canReorder);
+        await catalogue.SetPriorityAsync(first, TunnelRoles.Lead).ConfigureAwait(false);
+        Assert.Equal([First, Second], context.SelectedProxyReferences);
+
+        await catalogue.ChangeOrderModeAsync(0).ConfigureAwait(false);
+        Assert.Equal(0, catalogue.OrderModeIndex);
+        canReorder = catalogue.ApplyOrderCommand.CanExecute(null);
+        Assert.False(canReorder);
+        Assert.False(context.SelectedProxyEnabled);
+        var disabled = Assert.Single(agent.Failover!.Disabled);
+        Assert.Equal(excluded, disabled);
+        var modeCommands = agent.Commands.Where(command => command.Op == IpcContract.OpProxyFailover && command.Args.Count == 2);
+        var modes = modeCommands.Select(command => command.Args[1]);
+        Assert.Equal(["custom", "server"], modes);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1538,6 +1587,10 @@ public sealed class TransportProxyUiTests
                         {
                             Failover = Failover! with { Enabled = command.Args[1] == "on"
                                 && Failover.Order.Any(reference => !Failover.Disabled.Contains(reference)) };
+                        }
+                        else if (command.Args[1] is "server" or "custom")
+                        {
+                            Failover = Failover! with { FollowServerOrder = command.Args[1] == "server" };
                         }
                         else
                         {

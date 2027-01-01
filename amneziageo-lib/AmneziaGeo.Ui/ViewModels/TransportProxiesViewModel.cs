@@ -37,6 +37,9 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     public string ConfigurationName => _configContext?.ConfigName ?? _returnConfig ?? string.Empty;
     public bool CanAdd => _configContext is not null && ConfigurationName.Length > 0 && !IsRefreshing && !IsCheckingAll;
     public bool IsScoped => _configContext is not null;
+    public bool ShowOrderMode => IsCatalogue && _configContext is { ConfigName.Length: > 0, HasProxyPlan: true };
+    public int OrderModeIndex => _configContext?.FollowsServerProxyOrder == true ? 0 : 1;
+    public bool CanReorder => _configContext?.FollowsServerProxyOrder != true;
     public bool IsCompact => PaneWidth > 0 && PaneWidth < UiLayout.CompactWidth;
     private bool CatalogueIdle => IsCatalogue && IsScoped && !IsCatalogueLoading && !IsRefreshing && !IsCheckingAll && !IsProbing;
     public bool CanRefresh => CatalogueIdle && ConfigurationName.Length > 0;
@@ -197,6 +200,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
     private void RefreshSections()
     {
         OnPropertyChanged(nameof(IsCatalogue));
+        OnPropertyChanged(nameof(ShowOrderMode));
         OnPropertyChanged(nameof(IsEmpty));
         OnPropertyChanged(nameof(ShowCatalogueError));
         RefreshActions();
@@ -429,7 +433,29 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
             ? summary with { Fault = "proxy-unavailable" } : summary;
     }
 
-    [RelayCommand]
+    internal async Task ChangeOrderModeAsync(int index)
+    {
+        if (index is not (0 or 1) || index == OrderModeIndex || !ShowOrderMode || _configContext is not { } context)
+        {
+            return;
+        }
+
+        await context.SetProxyOrderModeAsync(index == 0);
+        if (_configContext == context)
+        {
+            OnPropertyChanged(nameof(OrderModeIndex));
+        }
+    }
+
+    private void RefreshOrderMode()
+    {
+        OnPropertyChanged(nameof(ShowOrderMode));
+        OnPropertyChanged(nameof(OrderModeIndex));
+        OnPropertyChanged(nameof(CanReorder));
+        ApplyOrderCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanReorder))]
     private async Task ApplyOrder()
     {
         var visible = Items.Select(item => item.Reference).ToArray();
@@ -731,6 +757,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         OnPropertyChanged(nameof(ConfigurationName));
         OnPropertyChanged(nameof(CanAdd));
         OnPropertyChanged(nameof(IsScoped));
+        RefreshOrderMode();
         Apply(_catalogue);
         _ = LoadAsync();
     }
@@ -747,6 +774,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         InvalidateProbeScope();
         OnPropertyChanged(nameof(IsScoped));
         OnPropertyChanged(nameof(CanAdd));
+        RefreshOrderMode();
     }
 
     private void OnContextPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -755,6 +783,11 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
         {
             CatalogueError = _configContext?.StatusMessage ?? string.Empty;
         }
+        if (e.PropertyName is nameof(ConfigTransportViewModel.FollowsServerProxyOrder) or nameof(ConfigTransportViewModel.ConfigName))
+        {
+            RefreshOrderMode();
+        }
+
         if (e.PropertyName == nameof(ConfigTransportViewModel.ProxyListOrder)
             || e.PropertyName == nameof(ConfigTransportViewModel.UsedProxyReference) && _usedProxyReference != _configContext?.UsedProxyReference)
         {
@@ -794,7 +827,7 @@ internal sealed partial class TransportProxiesViewModel : ViewModelBase
 
     internal Task SetPriorityAsync(TransportProxyItemViewModel item, int slot)
     {
-        if (_configContext is not { } context || !Items.Contains(item) || !item.IsSelected)
+        if (!CanReorder || _configContext is not { } context || !Items.Contains(item) || !item.IsSelected)
         {
             return Task.CompletedTask;
         }

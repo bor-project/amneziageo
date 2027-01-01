@@ -14,7 +14,12 @@ public sealed record CatalogTransportProxy(ProxyReference Reference, OfferedProx
 /// Stores a verified publication of one configuration.
 /// </summary>
 public sealed record TransportProxyPublication(string Publisher, string Mark, string Issuer, string Source,
-    IReadOnlyList<CatalogTransportProxy> Records, string Origin = "", string Error = "", string Slot = "catalog", bool Automatic = false, string BootstrapStamp = "");
+    IReadOnlyList<CatalogTransportProxy> Records, string Origin = "", string Error = "", string Slot = "catalog", bool Automatic = false, string BootstrapStamp = "")
+{
+    public bool? UseProxyByDefault { get; init; }
+
+    internal bool PublishesOrder => Automatic || UseProxyByDefault is not null;
+}
 
 /// <summary>
 /// Pins the identity of a proxy source.
@@ -26,13 +31,22 @@ public sealed record TransportProxyTrust(string Source, string Kind, string Publ
 /// </summary>
 public sealed record TransportProxySelection(string Config, ProxyReference? Reference, bool Enabled = true, bool UserChosen = true,
     bool Automatic = false, IReadOnlyList<ProxyReference>? Order = null, IReadOnlyList<ProxyReference>? Disabled = null,
-    IReadOnlyList<ProxyReference>? Manual = null);
+    IReadOnlyList<ProxyReference>? Manual = null)
+{
+    public bool? FollowServerOrder { get; init; }
+
+    internal bool UsesServerOrder => FollowServerOrder
+        ?? (Order is not { Count: > 0 } && (Automatic || !UserChosen));
+}
 
 /// <summary>
 /// Describes the proxy failover settings of a configuration.
 /// </summary>
 public sealed record ProxyFailoverPlan(bool Automatic, bool Enabled, IReadOnlyList<ProxyReference> Order,
-    IReadOnlyList<ProxyReference> Disabled, IReadOnlyList<ProxyReference> Manual);
+    IReadOnlyList<ProxyReference> Disabled, IReadOnlyList<ProxyReference> Manual)
+{
+    public bool FollowServerOrder { get; init; }
+}
 
 /// <summary>
 /// Retains the public metadata of a withdrawn proxy.

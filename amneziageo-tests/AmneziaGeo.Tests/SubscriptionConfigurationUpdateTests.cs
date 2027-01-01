@@ -113,6 +113,55 @@ public sealed partial class SubscriptionRefreshTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RefreshReconnectsOnlyWhenMoreThanProxyOrderOrDefaultChanges(bool updateAddress, bool updateProxy)
+    {
+        var config = Config("phone");
+        var first = new { id = "first", host = "first.example" };
+        var second = new { id = "second", host = "second.example" };
+        var oldConfig = WithCatalog(config, false, [first, second]);
+        _feed.Body = Body(oldConfig);
+        var subscription = Fresh();
+        var imported = await _refresher.RefreshAsync(subscription, default).ConfigureAwait(false);
+        Assert.True(imported.Ok, imported.Error);
+        var name = Assert.Single(_library.Names);
+
+        var text = updateAddress ? Config("phone", "updated.example:51820") : config;
+        var primary = updateProxy ? new { id = "second", host = "updated-proxy.example" } : second;
+        var newConfig = WithCatalog(text, true, [primary, first]);
+        _feed.Body = Body(newConfig);
+        _feed.Tag = "new-policy";
+        var held = await Stored().ConfigureAwait(false);
+        var refreshed = await _refresher.RefreshAsync(held, default).ConfigureAwait(false);
+
+        Assert.True(refreshed.Ok, refreshed.Error);
+        Assert.Equal([name], refreshed.Rewritten);
+        var expectedReconnect = updateAddress || updateProxy ? new[] { name } : [];
+        Assert.Equal(expectedReconnect, refreshed.Reconnect);
+        var installed = _library.Text(name);
+        var matches = SubscriptionMerge.SameText(installed, newConfig);
+        Assert.True(matches);
+
+        static string WithCatalog(string text, bool useProxyByDefault, object[] items)
+        {
+            var feature = new
+            {
+                version = 2,
+                source = "2dea6007-cfd9-45b1-a216-96ad2f485762",
+                proof = new { key = "test" },
+                automatic = true,
+                useProxyByDefault,
+                items,
+            };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(feature);
+            var payload = Convert.ToBase64String(bytes);
+            return $"# AmneziaGeo Proxy List = {payload}\n{text}";
+        }
+    }
+
     [Fact]
     public async Task AutomaticRefreshDownloadsChangedRevisionOnlyOnce()
     {

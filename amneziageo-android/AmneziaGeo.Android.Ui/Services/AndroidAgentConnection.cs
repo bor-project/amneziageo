@@ -6404,6 +6404,11 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
 
         if (!outcome.Reconnect.Any(name => string.Equals(name, dialled, StringComparison.Ordinal)))
         {
+            if (_active && outcome.Ack.Ok)
+            {
+                _ = RefreshRunningTransportLaterAsync();
+            }
+
             return;
         }
 

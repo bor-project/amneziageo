@@ -77,6 +77,10 @@ public static class TransportProxyCommands
                     await catalog.SetUsageAsync(args[0], args[1] == "on", ct).ConfigureAwait(false);
                     return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
 
+                case IpcContract.OpProxyFailover when args.Count == 2 && args[1] is "server" or "custom":
+                    await catalog.SetOrderModeAsync(args[0], args[1] == "server", ct).ConfigureAwait(false);
+                    return Reply(await catalog.FailoverPlanAsync(args[0], ct).ConfigureAwait(false));
+
                 case IpcContract.OpProxyFailover when args.Count == 2 || args.Count == 3 && args[2] == "selection":
                     var plan = JsonSerializer.Deserialize<ProxyFailoverPlan>(args[1], IpcJson.Options)
                         ?? throw new TransportProxyFault("bad-proxy-command");

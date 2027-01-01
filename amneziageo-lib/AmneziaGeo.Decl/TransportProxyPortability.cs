@@ -47,7 +47,10 @@ public static class TransportProxyPortability
         var manual = selection.Manual ?? [];
         return chosen with
         {
-            Failover = new ProxyFailoverPlan(selection.Automatic, selection.Enabled, order, disabled, manual),
+            Failover = new ProxyFailoverPlan(selection.Automatic, selection.Enabled, order, disabled, manual)
+            {
+                FollowServerOrder = selection.UsesServerOrder,
+            },
             Candidates = [.. manual.Where(reference => reference != selection.Reference).Select(reference => ExportChoice(state, reference, true))],
         };
     }
@@ -140,7 +143,7 @@ public static class TransportProxyPortability
 
                 var choice = primary with
                 {
-                    Automatic = plan.Automatic, Enabled = plan.Enabled,
+                    Automatic = plan.Automatic, Enabled = plan.Enabled, FollowServerOrder = plan.FollowServerOrder,
                     Order = [.. plan.Order.Select(Map)],
                     Disabled = [.. plan.Disabled.Select(Map)],
                     Manual = [.. plan.Manual.Select(Map)],

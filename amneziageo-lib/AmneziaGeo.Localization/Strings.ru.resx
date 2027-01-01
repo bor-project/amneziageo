@@ -3186,6 +3186,9 @@
   <data name="Proxies_Unknown" xml:space="preserve"><value>Не проверен</value></data>
   <data name="Proxies_Missing" xml:space="preserve"><value>Прокси отсутствует</value></data>
   <data name="Proxies_Empty" xml:space="preserve"><value>Нет прокси</value></data>
+  <data name="Proxies_Order" xml:space="preserve"><value>Порядок прокси</value></data>
+  <data name="Proxies_OrderServer" xml:space="preserve"><value>Порядок сервера</value></data>
+  <data name="Proxies_OrderCustom" xml:space="preserve"><value>Свой порядок</value></data>
   <data name="Proxies_New" xml:space="preserve"><value>Новый прокси</value></data>
   <data name="Proxies_Name" xml:space="preserve"><value>Название</value></data>
   <data name="Proxies_Transport" xml:space="preserve"><value>Транспорт</value></data>

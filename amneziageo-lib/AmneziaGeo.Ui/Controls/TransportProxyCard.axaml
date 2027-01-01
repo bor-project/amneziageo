@@ -29,7 +29,8 @@
                        LineHeight="16" MaxLines="1" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Fault}"
                        VerticalAlignment="Center" />
             <Button Grid.Column="1" Classes="rolebadge" Classes.primary="{Binding IsPrimary}" Click="OnPriority"
-                    IsVisible="{Binding HasPriority}" AutomationProperties.Name="{Binding PriorityText}">
+                    IsVisible="{Binding HasPriority}" AutomationProperties.Name="{Binding PriorityText}"
+                    IsEnabled="{Binding $parent[controls:TransportProxyCard].Catalogue.CanReorder, FallbackValue=False}">
               <StackPanel Orientation="Horizontal" Spacing="4">
                 <TextBlock Text="{Binding PriorityText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                 <PathIcon Data="{StaticResource AgRoleCaretGeometry}" Width="9" Height="9" VerticalAlignment="Center" />
@@ -58,6 +59,7 @@
               </controls:TagStrip>
               <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" ColumnDefinitions="Auto,Auto" ColumnSpacing="4">
                 <Button x:Name="MovePart" Grid.Column="0" Classes="methodpick cardgear" VerticalAlignment="Center"
+                        IsVisible="{Binding $parent[controls:TransportProxyCard].Catalogue.CanReorder, FallbackValue=False}"
                         ToolTip.Tip="{l:Tr Main_CardReorder}" AutomationProperties.Name="{l:Tr Main_CardReorder}">
                   <PathIcon Data="{x:Static svc:Glyphs.Reorder}" Width="15" Height="15" />
                 </Button>

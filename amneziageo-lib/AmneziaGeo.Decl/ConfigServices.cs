@@ -122,7 +122,17 @@ public static class ConfigServices
             : null;
     }
 
-    internal static string ProxyList(string? text) => Comment(text, "AmneziaGeo Proxy List");
+    private const string ProxyListComment = "AmneziaGeo Proxy List";
+
+    /// <summary>
+    /// Reads the published transport proxy catalog.
+    /// </summary>
+    public static string ProxyList(string? text) => Comment(text, ProxyListComment);
+
+    /// <summary>
+    /// Identifies a transport proxy catalog comment.
+    /// </summary>
+    public static bool IsProxyListComment(string line) => IsComment(line, ProxyListComment, out _);
 
     internal static string UpdateSourceList(string? text) => Comment(text, "AmneziaGeo Update Sources");
 
@@ -151,21 +161,33 @@ public static class ConfigServices
     {
         foreach (var line in (text ?? string.Empty).Split('\n'))
         {
-            var trimmed = line.Trim();
-            if (!trimmed.StartsWith('#'))
+            if (IsComment(line, key, out var value))
             {
-                continue;
-            }
-
-            var comment = trimmed[1..].TrimStart();
-            var equals = comment.IndexOf('=');
-            if (equals > 0 && string.Equals(comment[..equals].Trim(), key, StringComparison.OrdinalIgnoreCase))
-            {
-                return comment[(equals + 1)..].Trim();
+                return value;
             }
         }
 
         return string.Empty;
+    }
+
+    private static bool IsComment(string line, string key, out string value)
+    {
+        value = string.Empty;
+        var trimmed = line.AsSpan().Trim();
+        if (trimmed.IsEmpty || trimmed[0] != '#')
+        {
+            return false;
+        }
+
+        var comment = trimmed[1..].TrimStart();
+        var equals = comment.IndexOf('=');
+        if (equals <= 0 || !comment[..equals].Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        value = comment[(equals + 1)..].Trim().ToString();
+        return true;
     }
 
     // Splits an Endpoint into its host, brackets aside, and its port.

@@ -346,6 +346,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
 
         var added = 0;
         var rewritten = new List<string>();
+        var reconnect = new List<string>();
         var dropped = new List<string>();
         foreach (var change in plan)
         {
@@ -365,6 +366,10 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                     {
                         await library.EditAsync(change.ConfigName, change.ConfText, ct).ConfigureAwait(false);
                         rewritten.Add(change.ConfigName);
+                        if (current is null || !SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(current, change.ConfText))
+                        {
+                            reconnect.Add(change.ConfigName);
+                        }
                     }
 
                     await ConfigurationUpdates.ClearAsync(store, change.ConfigName, ct).ConfigureAwait(false);
@@ -417,7 +422,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         var installed = plan.Where(change => change.Kind != SubscriptionChangeKind.Gone);
         var profiles = installed.Select(change => (change.ConfigName, change.ConfText));
         await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
-        return new SubscriptionResult(added, rewritten.Count, dropped.Count, rewritten) { Dropped = dropped };
+        return new SubscriptionResult(added, rewritten.Count, dropped.Count, rewritten) { Dropped = dropped, Reconnect = reconnect };
     }
 
     private async Task ApplyProxyCatalogsAsync(

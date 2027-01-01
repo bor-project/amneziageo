@@ -348,10 +348,13 @@ public sealed partial class SubscriptionRefresher
         CancellationToken ct)
     {
         var added = plan.Edits.Count(edit => edit.Before is null);
-        var rewritten = plan.Edits.Where(edit => edit.Before is not null).Select(edit => edit.Name);
+        var rewritten = plan.Edits.Where(edit => edit.Before is not null).ToArray();
         var settings = ChangedSettings(snapshot.Baseline, plan.Members);
-        var changed = rewritten.Union(settings, StringComparer.Ordinal).ToArray();
-        var result = new SubscriptionResult(added, changed.Length, plan.Missing.Count, changed);
+        var changed = rewritten.Select(edit => edit.Name).Union(settings, StringComparer.Ordinal).ToArray();
+        var dialChanges = rewritten.Where(edit => !SubscriptionMerge.OnlyProxyOrderOrDefaultChanged(edit.Before!, edit.After))
+            .Select(edit => edit.Name).ToHashSet(StringComparer.Ordinal);
+        var reconnect = changed.Where(name => dialChanges.Contains(name) || settings.Contains(name)).ToArray();
+        var result = new SubscriptionResult(added, changed.Length, plan.Missing.Count, changed) { Reconnect = reconnect };
         var catalogChanged = held?.RoutingCatalogRevision != next.RoutingCatalogRevision;
         var outcome = await WithRoutingAsync(result, snapshot.Baseline, plan.Members, catalogChanged, ct).ConfigureAwait(false);
         var leases = new List<IDisposable>();
@@ -443,7 +446,7 @@ public sealed partial class SubscriptionRefresher
 
         foreach (var edit in plan.Edits)
         {
-            if (edit.Before is not null && !XrayClientProfile.IsConfig(edit.After))
+            if (dialChanges.Contains(edit.Name) && !XrayClientProfile.IsConfig(edit.After))
             {
                 await ServerOfferStore.ResetAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
             }

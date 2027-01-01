@@ -3186,6 +3186,9 @@ an address is downloaded; Ctrl+Shift+V pastes from the terminal</value>
   <data name="Proxies_Unknown" xml:space="preserve"><value>Not checked</value></data>
   <data name="Proxies_Missing" xml:space="preserve"><value>Proxy is missing</value></data>
   <data name="Proxies_Empty" xml:space="preserve"><value>No proxies</value></data>
+  <data name="Proxies_Order" xml:space="preserve"><value>Proxy order</value></data>
+  <data name="Proxies_OrderServer" xml:space="preserve"><value>Server order</value></data>
+  <data name="Proxies_OrderCustom" xml:space="preserve"><value>Custom order</value></data>
   <data name="Proxies_New" xml:space="preserve"><value>New proxy</value></data>
   <data name="Proxies_Name" xml:space="preserve"><value>Name</value></data>
   <data name="Proxies_Transport" xml:space="preserve"><value>Transport</value></data>

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AmneziaGeo.Decl;
 
 namespace AmneziaGeo.Geo;
@@ -325,6 +326,62 @@ public static class SubscriptionMerge
 
         return held is not null && Lines(held).SequenceEqual(Lines(fetched), StringComparer.Ordinal);
     }
+
+    internal static bool OnlyProxyOrderOrDefaultChanged(string before, string after)
+    {
+        var oldPayload = ConfigServices.ProxyList(before);
+        var newPayload = ConfigServices.ProxyList(after);
+        if (oldPayload.Length is 0 or > 1024 * 1024 || newPayload.Length is 0 or > 1024 * 1024 || oldPayload == newPayload)
+        {
+            return false;
+        }
+
+        var oldLines = Lines(before).Where(line => !ConfigServices.IsProxyListComment(line));
+        var newLines = Lines(after).Where(line => !ConfigServices.IsProxyListComment(line));
+        if (!oldLines.SequenceEqual(newLines, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            var oldBytes = Convert.FromBase64String(oldPayload);
+            var newBytes = Convert.FromBase64String(newPayload);
+            using var oldCatalog = JsonDocument.Parse(oldBytes);
+            using var newCatalog = JsonDocument.Parse(newBytes);
+            var previous = oldCatalog.RootElement;
+            var current = newCatalog.RootElement;
+            if (previous.GetProperty("version").GetInt32() != 2 || current.GetProperty("version").GetInt32() != 2
+                || !SameField("source") || !SameField("proof") || !SameField("automatic"))
+            {
+                return false;
+            }
+
+            var oldItems = previous.GetProperty("items");
+            var newItems = current.GetProperty("items");
+            if (oldItems.GetArrayLength() != newItems.GetArrayLength())
+            {
+                return false;
+            }
+
+            var oldOrder = oldItems.EnumerateArray().OrderBy(ProxyItemId, StringComparer.Ordinal);
+            var newOrder = newItems.EnumerateArray().OrderBy(ProxyItemId, StringComparer.Ordinal);
+            return oldOrder.Zip(newOrder, JsonElement.DeepEquals).All(equal => equal);
+
+            bool SameField(string field)
+            {
+                var oldValue = previous.GetProperty(field);
+                var newValue = current.GetProperty(field);
+                return JsonElement.DeepEquals(oldValue, newValue);
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ProxyItemId(JsonElement item) => item.GetProperty("id").GetString();
 
     // Строки текста в одном виде: без пустых, с ключом в нижнем регистре и списком через запятую с пробелом.
     private static IEnumerable<string> Lines(string confText)

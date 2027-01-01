@@ -49,6 +49,13 @@ internal sealed partial class AndroidAgentConnection
         choices.Set(config, request.VpnSelection);
     }
 
+    public event Action<string>? VpnCatalogUpdated;
+
+    private void OnVpnCatalogUpdated(string config)
+    {
+        VpnCatalogUpdated?.Invoke(config);
+    }
+
     private void OnVpnOfferReceived(string config)
     {
         if (_disposed || !_active || _boundTarget != config || _boundStatus != ConnectionStatus.Connected)
@@ -176,6 +183,11 @@ internal sealed partial class AndroidAgentConnection
                 }
 
                 return new IpcAck(false, "vpn-priority-invalid");
+            }
+
+            if (!selecting)
+            {
+                OnVpnCatalogUpdated(name);
             }
 
             if (change.Dial)

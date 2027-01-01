@@ -93,6 +93,81 @@ public sealed class VpnPriorityUiTests
     }
 
     [Fact]
+    public void ReissuedNodeReturnsToTheOpenCardWithoutSwitchingOrReadingOnTraffic()
+    {
+        using var link = new Link { Rows = [First, Second, Third] };
+        var settings = Open(link);
+        var connected = Entries[0] with { Status = ConnectionStatus.Connected, ServerOurs = true, ActiveVpnNode = First };
+        var other = Entries[0] with { Name = "other" };
+        settings.Apply([connected, other]);
+        settings.Configs[1].Linked.EnsureLoaded();
+        var group = settings.Configs[0].Linked;
+        group.Expanded = true;
+        var retained = group.Rows[2];
+        var removed = group.Rows[1];
+        var leaving = new List<VpnPriorityRow>();
+        group.Removing += row =>
+        {
+            Assert.Contains(row, group.Rows);
+            leaving.Add(row);
+        };
+        var reads = link.Reads;
+        link.Rows = [First, Third];
+        settings.RefreshVpnPriorities(connected.Name);
+        Assert.Equal(2, group.Rows.Count);
+        Assert.Same(retained, group.Rows[1]);
+        Assert.Equal([removed], leaving);
+        Assert.Equal(3, settings.Configs[1].Linked.Rows.Count);
+
+        link.Rows = [First, Second, Third];
+        settings.RefreshVpnPriorities(connected.Name);
+        Assert.True(group.Expanded);
+        Assert.True(group.Rows[0].IsActive);
+        Assert.Equal(Second, group.Rows[1].Node);
+        Assert.True(group.Rows[1].CanConnect);
+        Assert.Same(retained, group.Rows[2]);
+        for (var tick = 1; tick <= 20; tick++)
+        {
+            var sample = connected with { RxBitsPerSecond = tick };
+            settings.Apply([sample, other]);
+        }
+
+        Assert.Equal(reads + 2, link.Reads);
+        Assert.Empty(link.Changes);
+    }
+
+    [Fact]
+    public void CatalogEventsDuringAReadSkipTheStaleResultAndCoalesce()
+    {
+        using var link = new Link { Rows = [First, Second] };
+        var settings = Open(link);
+        var group = settings.Configs[0].Linked;
+        group.Expanded = true;
+        var first = group.Rows[0];
+        var reads = link.Reads;
+        link.Rows = [First];
+        group.Send = async (card, command) =>
+        {
+            var reply = await link.SendCommandAsync(command).ConfigureAwait(false);
+            if (link.Reads == reads + 1)
+            {
+                link.Rows = [First, Second, Third];
+                settings.RefreshVpnPriorities(card.Name);
+                settings.RefreshVpnPriorities(card.Name);
+            }
+
+            return reply;
+        };
+
+        settings.RefreshVpnPriorities(Entries[0].Name);
+        Assert.Equal(reads + 2, link.Reads);
+        Assert.True(group.Expanded);
+        Assert.Same(first, group.Rows[0]);
+        Assert.Equal(3, group.Rows.Count);
+        Assert.False(group.Busy);
+    }
+
+    [Fact]
     public void LateCatalogMarksOnlyTheRunningNodeWithoutReconnecting()
     {
         using var link = new Link { Rows = [First] };

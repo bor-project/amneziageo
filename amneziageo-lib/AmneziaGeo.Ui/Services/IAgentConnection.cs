@@ -36,6 +36,11 @@ internal interface IQuicCapabilitySource
     Task<bool?> CheckQuicSupportAsync();
 }
 
+internal interface IVpnCatalogSource
+{
+    event Action<string>? VpnCatalogUpdated;
+}
+
 internal interface ILinkSampleSource
 {
     event Action<LinkUpdate>? LinkSampleReceived;

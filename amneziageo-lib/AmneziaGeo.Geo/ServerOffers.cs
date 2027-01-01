@@ -14,6 +14,11 @@ public sealed partial class ServerOffers
     public event Action<string>? Received;
 
     /// <summary>
+    /// Уведомляет о записи каталога связанных VPN.
+    /// </summary>
+    public event Action<string>? VpnCatalogUpdated;
+
+    /// <summary>
     /// How long a pass must still stand for a speed run to take it.
     /// </summary>
     public static readonly TimeSpan PassMargin = TimeSpan.FromMinutes(1);
@@ -498,6 +503,11 @@ public sealed partial class ServerOffers
         }
 
         await ServerOfferStore.WriteAsync(_store, config, point, offer, now, ct).ConfigureAwait(false);
+        if (offer.Features.ContainsKey(LinkedNodes.VpnFeature) || kept?.Offer.Features.ContainsKey(LinkedNodes.VpnFeature) == true)
+        {
+            VpnCatalogUpdated?.Invoke(config);
+        }
+
         if (offer.Ours)
         {
             var routesChanged = offer.Routes?.Revision != kept?.Offer.Routes?.Revision;

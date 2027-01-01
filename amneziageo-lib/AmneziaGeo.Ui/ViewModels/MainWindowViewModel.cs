@@ -176,6 +176,10 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
             _connection.Connected += OnConnected;
             _connection.Disconnected += OnDisconnected;
             _connection.SnapshotReceived += OnSnapshot;
+            if (_connection is IVpnCatalogSource catalogs)
+            {
+                catalogs.VpnCatalogUpdated += OnVpnCatalogUpdated;
+            }
         }
     }
 
@@ -1172,6 +1176,11 @@ internal sealed partial class MainWindowViewModel : ViewModelBase
         Sources.Reset();
         Diagnostics.Reset();
         HasConfigs = false;
+    }
+
+    private void OnVpnCatalogUpdated(string config)
+    {
+        Dispatcher.UIThread.Post(() => Config.RefreshVpnPriorities(config));
     }
 
     private void OnSnapshot(StatusSnapshot snapshot)

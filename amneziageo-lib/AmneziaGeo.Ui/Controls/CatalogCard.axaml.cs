@@ -51,6 +51,8 @@ internal sealed partial class CatalogCard : UserControl
 
     private bool _focusPending;
 
+    private VpnGroupViewModel? _linked;
+
     /// <summary>
     /// ctor
     /// </summary>
@@ -161,6 +163,7 @@ internal sealed partial class CatalogCard : UserControl
         _press.Stop();
         _holding = false;
         _reorder.Detach();
+        WatchNodes(null);
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -190,9 +193,31 @@ internal sealed partial class CatalogCard : UserControl
 
     private void LoadNodes()
     {
-        if (DataContext is ConfigItemViewModel item)
+        var group = (DataContext as ConfigItemViewModel)?.Linked;
+        if (UiPlatform.WalksFocus)
         {
-            item.Linked.EnsureLoaded();
+            WatchNodes(group);
+        }
+
+        group?.EnsureLoaded();
+    }
+
+    private void WatchNodes(VpnGroupViewModel? group)
+    {
+        if (_linked == group)
+        {
+            return;
+        }
+
+        if (_linked is not null)
+        {
+            _linked.Removing -= OnNodeRemoving;
+        }
+
+        _linked = group;
+        if (group is not null)
+        {
+            group.Removing += OnNodeRemoving;
         }
     }
 
@@ -436,6 +461,27 @@ internal sealed partial class CatalogCard : UserControl
         }
     }
 
+    private void OnNodeRemoving(VpnPriorityRow row)
+    {
+        if (!_entered || !NodesPart.IsKeyboardFocusWithin)
+        {
+            return;
+        }
+
+        var cards = NodesPart.GetVisualDescendants().OfType<VpnNodeCard>();
+        if (!cards.Any(card => card.DataContext == row && card.IsKeyboardFocusWithin))
+        {
+            return;
+        }
+
+        var next = NodeRows().SelectMany(line => line).FirstOrDefault(stop =>
+            stop.DataContext != row && stop.IsEffectivelyVisible && stop.IsEffectivelyEnabled && stop.Focusable);
+        if (next?.Focus(NavigationMethod.Directional) != true)
+        {
+            Leave();
+        }
+    }
+
     private void ScheduleNodeFocus()
     {
         if (_focusPending || !UiPlatform.WalksFocus)
@@ -453,7 +499,20 @@ internal sealed partial class CatalogCard : UserControl
 
     private IEnumerable<List<Control>> NodeRows()
     {
-        return NodesPart.GetVisualDescendants().OfType<VpnNodeCard>().SelectMany(card => card.FocusRows());
+        for (var index = 0; index < NodesPart.ItemCount; index++)
+        {
+            var container = NodesPart.ContainerFromIndex(index);
+            var card = container?.GetVisualDescendants().OfType<VpnNodeCard>().FirstOrDefault();
+            if (card is null)
+            {
+                continue;
+            }
+
+            foreach (var row in card.FocusRows())
+            {
+                yield return row;
+            }
+        }
     }
 
     // Кнопки, добавленные оболочкой в подвал карточки.

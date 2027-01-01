@@ -22,7 +22,7 @@ namespace AmneziaGeo.Android.Ui.Services;
 /// In-process agent for the Android head: persists configs, projects status snapshots, and drives
 /// the tunnel through <see cref="GeoVpnService"/>.
 /// </summary>
-internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSampleSource, ILogFollowSource
+internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSampleSource, ILogFollowSource, IVpnCatalogSource
 {
     private readonly Dictionary<string, string> _configs = new(StringComparer.Ordinal);
     private readonly ConfigNameClaims _configNames;
@@ -298,6 +298,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
                 (context, token) => PastTunnel.ConnectProxyAsync(context.DnsEndPoint, token), ct),
             runningProxy: VpnBridge.ReadRunningTransport);
         _offers.Received += OnVpnOfferReceived;
+        _offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -437,6 +438,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
 
         _disposed = true;
         _offers.Received -= OnVpnOfferReceived;
+        _offers.VpnCatalogUpdated -= OnVpnCatalogUpdated;
         _connectionPreparation.Cancel();
         ReleasePreparationTun();
         _geoChecks.Cancel();

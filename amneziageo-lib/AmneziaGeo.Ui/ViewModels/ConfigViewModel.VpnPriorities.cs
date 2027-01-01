@@ -6,11 +6,14 @@ internal partial class ConfigViewModel
 {
     private bool _multiServer;
 
-    private void RefreshVpnPriorities()
+    internal void RefreshVpnPriorities(string? config = null)
     {
         foreach (var card in Configs)
         {
-            card.Linked.Refresh();
+            if (config is null || card.Name == config)
+            {
+                card.Linked.Refresh();
+            }
         }
     }
 

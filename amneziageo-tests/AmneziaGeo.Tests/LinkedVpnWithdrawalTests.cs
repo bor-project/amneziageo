@@ -62,6 +62,38 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Equal(expected, returned[0].Id);
     }
 
+    [Fact]
+    public async Task CatalogUpdateReportsTheProfileAfterWithdrawalAndReissueWithoutASubscriptionChange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var owner = new Publisher();
+        using var remote = new Publisher();
+        var reserve = Reserve(remote);
+        var catalog = owner.Catalog(2, "one") with { Nodes = [reserve.Node] };
+        await KeepVpnAsync(catalog, reserve.Entry).ConfigureAwait(false);
+        var withdrawn = catalog with { Revision = catalog.Revision + 1, Nodes = [] };
+        var restored = catalog with { Revision = withdrawn.Revision + 1 };
+        var reply = VpnCatalogReply(withdrawn, []);
+        var offers = new ServerOffers(_store, ask: (_, _) => Task.FromResult(reply));
+        var updates = new List<string>();
+        offers.VpnCatalogUpdated += updates.Add;
+        var targets = new (string Config, string? Text)[] { ("one", VpnText) };
+
+        await offers.AskEachAsync(targets, null, ct).ConfigureAwait(false);
+        var left = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.Single(left);
+        Assert.Equal(["one"], updates);
+
+        reply = new HelloReply(null, false);
+        await offers.AskEachAsync(targets, null, ct).ConfigureAwait(false);
+        Assert.Single(updates);
+        reply = VpnCatalogReply(restored, [reserve.Entry]);
+        await offers.AskEachAsync(targets, null, ct).ConfigureAwait(false);
+        var available = await LinkedVpn.ListAsync(_store, "one", VpnText, ct).ConfigureAwait(false);
+        Assert.Equal(2, available.Length);
+        Assert.Equal(["one", "one"], updates);
+    }
+
     [Theory]
     [InlineData("missing")]
     [InlineData("partial")]

@@ -35,6 +35,8 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
     internal Func<ConfigItemViewModel, IpcCommand, Task<IpcAck?>>? Send { get; set; }
     public ObservableCollection<VpnPriorityRow> Rows { get; } = [];
 
+    internal event Action<VpnPriorityRow>? Removing;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(VisibleRows))]
     private bool _expanded;
@@ -215,7 +217,7 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
         {
             var reading = command.Op == IpcContract.OpListVpnNodes;
             var ack = await send(_card, command);
-            if (generation != _generation)
+            if (generation != _generation || reading && _refreshPending)
             {
                 return;
             }
@@ -235,13 +237,13 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
 
             var valid = nodes is { Length: > 0 and <= 129 } && nodes.All(VpnPriorityEntry.Usable)
                 && nodes.Select(one => one.Id).Distinct(StringComparer.Ordinal).Count() == nodes.Length;
-            if (valid && nodes is { Length: > 1 })
+            if (nodes is not null)
             {
-                Reconcile(nodes);
-            }
-            else if (nodes is not null)
-            {
-                Reconcile([]);
+                var current = valid && nodes.Length > 1 ? nodes : [];
+                if (!_nodes.SequenceEqual(current))
+                {
+                    Reconcile(current);
+                }
             }
 
             CatalogFailed = rejected || (!valid && Available);
@@ -269,6 +271,17 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
             choices.Add(choice);
         }
 
+        var retained = nodes.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
+        for (var index = Rows.Count - 1; index >= 0; index--)
+        {
+            var row = Rows[index];
+            if (!retained.Contains(row.Node.Id))
+            {
+                Removing?.Invoke(row);
+                Rows.RemoveAt(index);
+            }
+        }
+
         var existing = Rows.ToDictionary(row => row.Node.Id);
         var order = nodes.OrderBy(node => node.DisplayOrder);
         var position = 0;
@@ -287,12 +300,6 @@ internal sealed partial class VpnGroupViewModel : ViewModelBase
                 Rows.Move(old, position);
             }
             position++;
-        }
-
-        while (Rows.Count > position)
-        {
-            var last = Rows.Count - 1;
-            Rows.RemoveAt(last);
         }
 
         if (!Available)

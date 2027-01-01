@@ -163,7 +163,8 @@ public static class XrayHelloVerifier
             var policy = offer.Features.ContainsKey(ProfilePolicy.Feature);
             var hasRoutes = offer.Features.TryGetValue(OfferedRoutes.Feature, out var routes);
             var admission = offer.Features.ContainsKey("admission");
-            var expected = 1 + (policy ? 1 : 0) + (hasRoutes ? 1 : 0) + (admission ? 1 : 0);
+            var sync = offer.SubscriptionSync() is { Format: SubscriptionSyncRequest.Personal };
+            var expected = 1 + (policy ? 1 : 0) + (hasRoutes ? 1 : 0) + (admission ? 1 : 0) + (sync ? 1 : 0);
             return (policy || hasRoutes || admission) && offer.Features.Count == expected
                 && (!hasRoutes || RouteAnnouncement.Read(routes) is not null);
         }

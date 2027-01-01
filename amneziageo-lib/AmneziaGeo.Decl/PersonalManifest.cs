@@ -17,6 +17,12 @@ public sealed record PersonalManifest(
 {
     internal const string Usage = "personal-subscription-v2";
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PersonalCatalogStamp? RoutingCatalog { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Protocol { get; init; }
+
     [JsonRequired]
     public string Purpose { get; init; } = Usage;
 

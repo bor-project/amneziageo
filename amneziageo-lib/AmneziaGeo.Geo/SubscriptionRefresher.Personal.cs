@@ -25,6 +25,7 @@ public sealed partial class SubscriptionRefresher
         public required PersonalRequest Request { get; init; }
         public required PersonalFeedClient Client { get; init; }
         public required Subscription Current { get; set; }
+        public PersonalRoutingCatalog? StagedCatalog { get; set; }
         public PersonalHistory History { get; } = new();
         public int Added { get; set; }
         public Dictionary<Guid, string> Errors { get; } = [];
@@ -199,7 +200,7 @@ public sealed partial class SubscriptionRefresher
         var initial = run.Current;
         var held = initial.Personal is null ? null : initial;
         var before = await store.ListSubscriptionMembersAsync(initial.Name, ct).ConfigureAwait(false);
-        var withdrawn = CheckGenerations(held?.Personal, manifest, before);
+        var withdrawn = CheckGenerations(held?.Personal, run.Client.Cached?.Manifest, manifest, before);
         RestoreProfileErrors(run, manifest);
         var priorUsage = manifest.State == "allowed" && snapshot.Etag == held?.Offered
             ? held.Personal : null;
@@ -212,6 +213,7 @@ public sealed partial class SubscriptionRefresher
             AppliedAt = held?.Personal?.AppliedAt,
             LastSuccessAt = PersonalHistory.LastSuccess(initial),
             History = held?.Personal?.History ?? "[]",
+            RoutingCatalog = held?.Personal?.RoutingCatalog,
             UsageEnvelope = priorUsage?.UsageEnvelope ?? string.Empty,
             UsageStale = priorUsage?.UsageStale ?? false,
             Withdrawals = JsonSerializer.Serialize(withdrawn),
@@ -234,7 +236,11 @@ public sealed partial class SubscriptionRefresher
         run.Current = updated;
         run.Stored = true;
         await WithdrawAsync(run, manifest, withdrawn, ct).ConfigureAwait(false);
-        var complete = await ApplyPersonalAsync(run, manifest, ct).ConfigureAwait(false);
+        var complete = await StageCatalogAsync(run, manifest, ct).ConfigureAwait(false);
+        if (complete)
+        {
+            complete = await ApplyPersonalAsync(run, manifest, ct).ConfigureAwait(false);
+        }
         return await FinishPersonalAsync(run, snapshot, complete, ct).ConfigureAwait(false);
     }
 
@@ -253,7 +259,15 @@ public sealed partial class SubscriptionRefresher
                 continue;
             }
 
-            if (known.SigningKey != invitation.SigningKey || known.Endpoint != invitation.Endpoint)
+            if (known.SigningKey != invitation.SigningKey)
+            {
+                throw InvalidSnapshot();
+            }
+            if (known.Protocol != invitation.Protocol && known.Protocol is not null && invitation.Protocol is not null)
+            {
+                continue;
+            }
+            if (known.Endpoint != invitation.Endpoint)
             {
                 throw InvalidSnapshot();
             }
@@ -269,6 +283,7 @@ public sealed partial class SubscriptionRefresher
 
     private static Dictionary<Guid, long> CheckGenerations(
         PersonalSubscriptionState? previous,
+        PersonalManifest? trusted,
         PersonalManifest manifest,
         IReadOnlyList<SubscriptionMember> before)
     {
@@ -294,15 +309,36 @@ public sealed partial class SubscriptionRefresher
         foreach (var item in manifest.Items)
         {
             var key = item.Id.ToString("D");
-            var old = members.GetValueOrDefault(key)?.Profile?.Personal;
+            var profile = members.GetValueOrDefault(key)?.Profile;
             if (item.Generation <= retired.GetValueOrDefault(item.Id)
-                || old is not null && (old.Server != item.Server || old.Protocol != item.Protocol || item.Generation < old.Generation))
+                || profile?.Personal is { } old && (!MatchesPersonalSource(profile, trusted, manifest, item)
+                    || old.Server != item.Server || old.Protocol != item.Protocol || item.Generation < old.Generation))
             {
                 throw StaleSnapshot();
             }
         }
 
         return retired;
+    }
+
+    private static bool MatchesPersonalSource(
+        SubscriptionProfile profile,
+        PersonalManifest? trusted,
+        PersonalManifest manifest,
+        PersonalItem item)
+    {
+        var namedIssuer = !string.IsNullOrEmpty(profile.Issuer);
+        var namedSubscription = !string.IsNullOrEmpty(profile.SourceId);
+        if (namedIssuer && (!Guid.TryParse(profile.Issuer, out var issuer) || issuer != manifest.Issuer)
+            || namedSubscription && (!Guid.TryParse(profile.SourceId, out var subscription) || subscription != manifest.Subscription))
+        {
+            return false;
+        }
+
+        return namedIssuer && namedSubscription
+            || trusted is not null && trusted.Issuer == manifest.Issuer && trusted.Subscription == manifest.Subscription
+                && trusted.Device == manifest.Device && trusted.Items.Any(prior => prior.Id == item.Id
+                    && prior.Server == item.Server && prior.Protocol == item.Protocol);
     }
 
     private async Task<bool> FinishPersonalAsync(
@@ -317,16 +353,22 @@ public sealed partial class SubscriptionRefresher
         }
 
         var state = run.Current.Personal!;
-        var ready = complete && run.Errors.Count == 0 && run.Error.Length == 0 && !run.Request.Preview
+        var catalogPending = snapshot.Manifest.RoutingCatalog is { } advertised && run.StagedCatalog?.Stamp != advertised;
+        var ready = complete && !catalogPending && run.Errors.Count == 0 && run.Error.Length == 0 && !run.Request.Preview
             && snapshot.Manifest.State is "allowed" or "blocked" or "revoked";
-        if (ready && state.AppliedVersion != state.Version)
+        if (ready)
         {
-            state = state with { AppliedVersion = state.Version, AppliedAt = DateTimeOffset.UtcNow, FirstName = null };
+            state = state with { RoutingCatalog = run.StagedCatalog };
+            if (state.AppliedVersion != state.Version)
+            {
+                state = state with { AppliedVersion = state.Version, AppliedAt = DateTimeOffset.UtcNow, FirstName = null };
+            }
         }
 
         var confirm = ready && state.ReportedVersion != state.Version;
         var errors = JsonSerializer.Serialize(run.Errors);
-        state = state with { Retry = confirm || run.Error.Length > 0 || run.Errors.Count > 0, ItemErrors = errors };
+        var retry = confirm || run.Error.Length > 0 || run.Errors.Count > 0 || catalogPending && !run.Request.Preview;
+        state = state with { Retry = retry, ItemErrors = errors };
         if (!run.Request.Selective && !run.Request.Preview)
         {
             state = await run.Client.UsageAsync(snapshot.Manifest, state, ct).ConfigureAwait(false);

@@ -108,6 +108,9 @@ public sealed partial class SubscriptionRefreshTests
         public TaskCompletionSource? PauseUsage { get; set; }
         public TaskCompletionSource? ReadingUsage { get; set; }
         public int UsageRequests { get; private set; }
+        public PersonalCatalogStamp? RoutingCatalog { get; set; }
+        public string CatalogPayload { get; set; } = string.Empty;
+        public int CatalogRequests { get; private set; }
         public bool OriginRemoved { get; set; }
         public long? MirrorVersion { get; set; }
         public bool LoseReport { get; set; }
@@ -247,6 +250,20 @@ public sealed partial class SubscriptionRefreshTests
             }
 
             Assert.Equal(HttpMethod.Get, request.Method);
+            if (uri.AbsolutePath.EndsWith("/catalog", StringComparison.Ordinal))
+            {
+                var stamp = RoutingCatalog;
+                Assert.NotNull(stamp);
+                Assert.Equal("ready", stamp.State);
+                var profile = Nodes.First(candidate => candidate.Present && !candidate.Pending);
+                var epoch = profile.Generation.ToString(CultureInfo.InvariantCulture);
+                var catalogPath = $"{_root}/{profile.Id:D}/{epoch}/{stamp.Revision}/catalog";
+                Assert.Equal(catalogPath, uri.AbsolutePath);
+                CatalogRequests++;
+                var catalogBytes = Encoding.UTF8.GetBytes(CatalogPayload);
+                return Reply(HttpStatusCode.OK, stamp.Revision, catalogBytes);
+            }
+
             if (uri.AbsolutePath.EndsWith("/routes", StringComparison.Ordinal))
             {
                 var awg = Awg.Id.ToString("D");
@@ -357,7 +374,10 @@ public sealed partial class SubscriptionRefreshTests
             var profiles = items.ToArray();
             var withdrawals = revoked.ToArray();
             var manifest = new PersonalManifest(
-                _issuer, _key, _subscription, Device, version, State, title, mirrors, profiles, withdrawals);
+                _issuer, _key, _subscription, Device, version, State, title, mirrors, profiles, withdrawals)
+            {
+                RoutingCatalog = RoutingCatalog,
+            };
             var envelope = Sign(manifest);
             var digest = SubscriptionCodec.Digest(envelope);
             var snapshot = (envelope, digest[..32]);

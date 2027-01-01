@@ -359,10 +359,20 @@ public sealed partial class ServerOffers
 
         var (kept, linkedTargetChanged) = await ServerOfferStore.ReadBindingAsync(_store, config, point, ct).ConfigureAwait(false);
         var revision = kept?.Offer.Routes is { Revision.Length: 64 } known ? known.Revision : "v1";
-        var asking = point is ServiceTarget awg ? awg with { RouteRevision = revision } : point;
+        var probe = await SubscriptionProbeAsync(config, text, point, ct).ConfigureAwait(false);
+        var asking = point is ServiceTarget awg
+            ? awg with
+            {
+                RouteRevision = revision,
+                SubscriptionSync = probe?.Request,
+                SubscriptionDevice = probe?.Device,
+                SubscriptionAccess = probe?.Access
+            }
+            : point;
         var reply = asking switch
         {
-            SignedXrayTarget signed => await SignedXrayHello.AskAsync(_store, signed, _time, ct, revision).ConfigureAwait(false),
+            SignedXrayTarget signed => await SignedXrayHello.AskAsync(_store, signed, _time, ct, revision,
+                subscription: probe?.Request, access: probe?.Access).ConfigureAwait(false),
             ServiceTarget service => await AskTunnelAsync(config, text, service, kept, connectedOffer, manual, ct).ConfigureAwait(false),
 #if DEBUG
             XrayHelloTarget xray => await XrayHello.AskAsync(xray, _note, ct).ConfigureAwait(false),
@@ -464,6 +474,16 @@ public sealed partial class ServerOffers
         }
 
         var offer = reply.Offer ?? ServerOffer.None;
+        var sync = offer.SubscriptionSync();
+        if (probe?.Accepts(sync) != true)
+        {
+            sync = null;
+            if (offer.Features.ContainsKey(SubscriptionSyncOffer.Feature))
+            {
+                offer = offer.WithFeature(SubscriptionSyncOffer.Feature, null);
+            }
+        }
+
         if (!offer.Ours && kept is { Offer.Ours: true } && !refresh && kept.Foreign + 1 < ForeignAnswers)
         {
             await ServerOfferStore.KeepAsync(_store, config, point, kept with { Misses = kept.Misses + 1, Foreign = kept.Foreign + 1, Tried = now }, ct)
@@ -483,10 +503,21 @@ public sealed partial class ServerOffers
         }
 
         var policyChanged = false;
+        var priorPresets = kept?.Offer.Arguments(ServerOffer.PresetsFeature);
+        var managesPresets = sync?.Manages(ServerOffer.PresetsFeature) == true || probe?.HasPresets == true
+            || offer.Arguments(ServerOffer.PresetsFeature) is null
+                && sync is { State: "check" } && priorPresets is not null;
+        var managesRoutes = sync?.Manages(OfferedRoutes.Feature) == true
+            || probe?.HasRoutes == true
+            || sync is { State: "check" } && kept?.Offer.SubscriptionSync()?.Manages(OfferedRoutes.Feature) == true;
         if (offer.Ours)
         {
             var prior = kept?.Offer ?? ServerOffer.None;
-            offer = ResolveRoutes(offer, prior.Routes);
+            offer = managesRoutes ? offer.WithRoutes(null) : ResolveRoutes(offer, prior.Routes);
+            if (managesPresets)
+            {
+                offer = offer.WithFeature(ServerOffer.PresetsFeature, priorPresets);
+            }
             if (point is ServiceTarget or SignedXrayTarget)
             {
                 offer = ProfilePolicy.Reconcile(offer, prior, point);
@@ -511,7 +542,7 @@ public sealed partial class ServerOffers
 
         if (offer.Ours)
         {
-            var routesChanged = offer.Routes?.Revision != kept?.Offer.Routes?.Revision;
+            var routesChanged = !managesRoutes && offer.Routes?.Revision != kept?.Offer.Routes?.Revision;
             if (policyChanged || routesChanged)
             {
                 var member = await PersonalRouteSource.FindAsync(_store, config, ct).ConfigureAwait(false);
@@ -535,14 +566,17 @@ public sealed partial class ServerOffers
 
         var bound = point switch
         {
+            SignedXrayTarget when probe?.Request.Format == SubscriptionSyncRequest.Personal => false,
             SignedXrayTarget when offer.Subscription() is null =>
                 await SubscriptionBinding.UnbindXrayAsync(_store, config, ct).ConfigureAwait(false),
             SignedXrayTarget => await SubscriptionBinding.BindXrayAsync(_store, config, text, offer, now, ct).ConfigureAwait(false),
             _ => await BindAsync(config, text, offer, ct).ConfigureAwait(false),
         };
-        var restoredRouting = await ProfileRoutingChoice.ApplyAsync(_store, config, offer.PresetsOnly, ct).ConfigureAwait(false);
-        var listed = await ListAsync(config, offer, ct).ConfigureAwait(false);
-        var limited = offer.PresetsOnly != (kept?.Offer.PresetsOnly ?? false);
+        SignalSubscriptionUpdate(probe, sync);
+        var restoredRouting = !managesPresets
+            && await ProfileRoutingChoice.ApplyAsync(_store, config, offer.PresetsOnly, ct).ConfigureAwait(false);
+        var listed = probe?.HasPresets != true && await ListAsync(config, offer, ct, managesPresets).ConfigureAwait(false);
+        var limited = !managesPresets && offer.PresetsOnly != (kept?.Offer.PresetsOnly ?? false);
         if (limited)
         {
             _note?.Invoke(offer.PresetsOnly
@@ -551,18 +585,26 @@ public sealed partial class ServerOffers
         }
 
         var settings = policyChanged || point is not ServiceTarget && kept is not null && !SameFeatures(kept.Offer, offer);
-        return (offer, bound || listed || limited || proxies || settings || restoredRouting);
+        var effective = probe?.HasPresets == true ? await OfferAsync(config, text, ct).ConfigureAwait(false) : offer;
+        return (effective, bound || listed || limited || proxies || settings || restoredRouting);
     }
 
     private static bool SameFeatures(ServerOffer before, ServerOffer after)
     {
-        if (before.Features.Count != after.Features.Count)
+        var previous = before.Features.Count - (before.Features.ContainsKey(SubscriptionSyncOffer.Feature) ? 1 : 0);
+        var current = after.Features.Count - (after.Features.ContainsKey(SubscriptionSyncOffer.Feature) ? 1 : 0);
+        if (previous != current)
         {
             return false;
         }
 
         foreach (var (name, value) in before.Features)
         {
+            if (name == SubscriptionSyncOffer.Feature)
+            {
+                continue;
+            }
+
             if (name == ProfilePolicy.Feature && before.Policy is not null && before.SamePolicy(after))
             {
                 continue;
@@ -770,14 +812,18 @@ public sealed partial class ServerOffers
     // Takes the geo sources and the routing lists the server hands out, has the files of the sources that came or
     // moved fetched and the newer versions of the lists the server keeps read-only taken. Without the geo of the
     // device it leaves all of it as it is.
-    private async Task<bool> ListAsync(string config, ServerOffer offer, CancellationToken ct)
+    private async Task<bool> ListAsync(
+        string config,
+        ServerOffer offer,
+        CancellationToken ct,
+        bool managesPresets = false)
     {
         if (_geo is null)
         {
             return false;
         }
 
-        var (changed, taking) = await KeepListsAsync(config, offer, _geo, ct).ConfigureAwait(false);
+        var (changed, taking) = await KeepListsAsync(config, offer, _geo, managesPresets, ct).ConfigureAwait(false);
         if (taking.Count == 0 || _take is not { } take)
         {
             return changed;
@@ -797,7 +843,12 @@ public sealed partial class ServerOffers
 
     // Keeps what the server hands out under the lock two configs of one server share, and returns whether anything
     // changed and which read-only lists are to take their newer version.
-    private async Task<(bool Changed, IReadOnlyList<long> Taking)> KeepListsAsync(string config, ServerOffer offer, GeoConfigurator geo, CancellationToken ct)
+    private async Task<(bool Changed, IReadOnlyList<long> Taking)> KeepListsAsync(
+        string config,
+        ServerOffer offer,
+        GeoConfigurator geo,
+        bool managesPresets,
+        CancellationToken ct)
     {
         var sources = offer.Sources();
         var presets = offer.Presets();
@@ -818,6 +869,11 @@ public sealed partial class ServerOffers
             if (taken.Any)
             {
                 _fetch?.Invoke(taken.Fetch);
+            }
+
+            if (managesPresets)
+            {
+                return (taken.Any, []);
             }
 
             var lists = await OfferedLists.TakePresetsAsync(_store, geo, config, presets, ct).ConfigureAwait(false);

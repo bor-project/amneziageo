@@ -139,10 +139,15 @@ public static partial class SubscriptionBinding
             }
 
             var position = member?.Profile?.Position ?? before.Length;
-            var profile = new SubscriptionProfile(ticket.Member, position)
+            var sameOrigin = held is not null && SubscriptionCodec.SameFeed(held.Url, source.Url)
+                && (!held.FromHello || held.Pin == source.Pin);
+            var baseline = sameOrigin && member is { Present: true, Profile: { } prior }
+                ? prior : new SubscriptionProfile(ticket.Member, position);
+            var profile = baseline with
             {
                 Issuer = issuer,
                 SourceId = ticket.Subscription,
+                NativeSettings = string.Empty,
                 AnnouncedHash = source.ConfigurationRevision,
                 InitialHash = initial,
                 AppliedHash = applied,
@@ -152,7 +157,8 @@ public static partial class SubscriptionBinding
             var updated = new SubscriptionMember(name, ticket.Member, config) { Profile = profile };
             var manual = held is { FromHello: false };
             var url = manual ? held!.Url : source.Url;
-            var changedSource = held?.Url != url || member is null || member.Issuer != issuer || member.SourceId != ticket.Subscription;
+            var changedSource = !sameOrigin || held?.Url != url || member is null
+                || member.Issuer != issuer || member.SourceId != ticket.Subscription;
             var revision = changedSource ? string.Empty : held!.Revision;
             var announced = SubscriptionCodec.IsMixed(url) ? held?.Offered ?? string.Empty : source.Revision;
             var current = held ?? new Subscription(name, url, FromHello: true);
@@ -166,19 +172,41 @@ public static partial class SubscriptionBinding
                 Revision = revision,
                 CheckedAt = revision.Length == 0 ? null : current.CheckedAt,
                 CacheScope = changedSource ? string.Empty : current.CacheScope,
+                RoutingCatalogRevision = sameOrigin ? current.RoutingCatalogRevision : string.Empty,
+                RoutingCatalogPayload = sameOrigin ? current.RoutingCatalogPayload : string.Empty,
             };
             if (updated == member && proposed == held)
             {
                 return proposed.Revision.Length == 0 || proposed.Stale;
             }
 
-            var after = before.Where(one => one.ConfigName != config && one.MemberId != ticket.Member).Append(updated).ToArray();
+            var others = before.Where(one => one.ConfigName != config && one.MemberId != ticket.Member);
+            var retained = sameOrigin ? others : others.Select(WithoutRouting);
+            var after = retained.Append(updated).ToArray();
             return await SubscriptionBatch.ReplaceAsync(store, held, proposed, before, after, ct).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
+    }
+
+    private static SubscriptionMember WithoutRouting(SubscriptionMember member)
+    {
+        if (member.Profile is not { } profile)
+        {
+            return member;
+        }
+
+        var cleared = profile with
+        {
+            FileRevision = string.Empty,
+            RouteRevision = string.Empty,
+            RoutePayload = string.Empty,
+            PresetIds = string.Empty,
+            OnlyPresets = false,
+        };
+        return member with { Profile = cleared };
     }
 
     public static async Task<bool> UnbindXrayAsync(IStateStore store, string config, CancellationToken ct)
@@ -205,13 +233,15 @@ public static partial class SubscriptionBinding
             var after = before.Where(item => item.ConfigName != config).ToList();
             if (!held.FromHello)
             {
-                var manual = new SubscriptionProfile(profile.Id, profile.Position)
+                var manual = profile with
                 {
-                    InitialHash = profile.InitialHash,
-                    AppliedHash = profile.AppliedHash,
-                    Variants = profile.Variants,
+                    Issuer = string.Empty,
+                    SourceId = string.Empty,
+                    AnnouncedHash = string.Empty,
+                    Allowed = string.Empty,
                 };
-                after.Add(member with { Profile = manual });
+                var updated = member with { Profile = manual };
+                after.Add(updated);
             }
 
             var next = after.Count == 0 ? null : held with { Offered = string.Empty, CacheScope = string.Empty };

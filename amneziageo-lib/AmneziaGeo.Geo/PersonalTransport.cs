@@ -112,16 +112,36 @@ internal sealed class PersonalTransport
 
         var root = endpoint.GetLeftPart(UriPartial.Path);
         var generation = item.Generation.ToString(CultureInfo.InvariantCulture);
-        var address = $"{root}/{item.Id:D}/{generation}/{routes.Revision}/routes?format=mixed";
+        var address = $"{root}/{item.Id:D}/{generation}/{routes.Revision}/routes{endpoint.Query}";
         using var request = new HttpRequestMessage(HttpMethod.Get, address);
         var response = await SendAsync(request, string.Empty, routes.Revision, ct, routes: true).ConfigureAwait(false);
+        return response.Envelope ?? throw InvalidResponse();
+    }
+
+    internal async Task<byte[]> CatalogAsync(
+        Uri endpoint,
+        PersonalItem item,
+        PersonalCatalogStamp stamp,
+        CancellationToken ct)
+    {
+        CheckEndpoint(endpoint);
+        if (!PersonalCodec.ValidFile(_invitation, item) || stamp.State != "ready" || !stamp.Valid())
+        {
+            throw InvalidResponse();
+        }
+
+        var root = endpoint.GetLeftPart(UriPartial.Path);
+        var generation = item.Generation.ToString(CultureInfo.InvariantCulture);
+        var address = $"{root}/{item.Id:D}/{generation}/{stamp.Revision}/catalog{endpoint.Query}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, address);
+        var response = await SendAsync(request, string.Empty, stamp.Revision, ct).ConfigureAwait(false);
         return response.Envelope ?? throw InvalidResponse();
     }
 
     internal async Task<byte[]> UsageAsync(Uri endpoint, CancellationToken ct)
     {
         CheckEndpoint(endpoint);
-        var address = endpoint.GetLeftPart(UriPartial.Path) + "/usage?format=mixed";
+        var address = endpoint.GetLeftPart(UriPartial.Path) + "/usage" + endpoint.Query;
         using var request = new HttpRequestMessage(HttpMethod.Get, address);
         var response = await SendAsync(request, string.Empty, null, ct, usage: true).ConfigureAwait(false);
         return response.Envelope ?? throw InvalidResponse();
@@ -139,7 +159,7 @@ internal sealed class PersonalTransport
             throw InvalidResponse();
         }
 
-        var address = endpoint.GetLeftPart(UriPartial.Path) + "/applied?format=mixed";
+        var address = endpoint.GetLeftPart(UriPartial.Path) + "/applied" + endpoint.Query;
         using var request = new HttpRequestMessage(HttpMethod.Post, address);
         var condition = Condition(etag);
         request.Headers.IfMatch.Add(condition);

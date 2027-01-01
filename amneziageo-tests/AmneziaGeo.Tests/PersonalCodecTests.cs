@@ -68,6 +68,8 @@ public sealed class PersonalCodecTests : IDisposable
     [InlineData("/custom", "/dir/%2e%2e/custom")]
     [InlineData("/personal/", "/")]
     [InlineData("?format=mixed", "?format=mixed&format=mixed")]
+    [InlineData("?format=mixed", "?format=mixed&protocol=happ")]
+    [InlineData("?format=mixed", "?format=mixed&protocol=awg&protocol=xray")]
     [InlineData("#ag2.", "#ag1.")]
     [InlineData("#ag2.", "#ag2.invalid.")]
     public void RejectsMalformedInvitations(string from, string to)
@@ -75,6 +77,35 @@ public sealed class PersonalCodecTests : IDisposable
         var link = _link.Replace(from, to, StringComparison.Ordinal);
         var error = Assert.Throws<InvalidOperationException>(() => PersonalInvitation.Parse(link));
         Assert.DoesNotContain(_token, error.Message);
+    }
+
+    [Fact]
+    public void PersonalSelectorBindsTheSignedManifestAndItsDownloadAndMirrorUrls()
+    {
+        var link = _link.Replace("?format=mixed", "?format=mixed&protocol=xray", StringComparison.Ordinal);
+        var invitation = PersonalInvitation.Parse(link);
+        Assert.Equal("xray", invitation.Protocol);
+        Assert.Equal(_invitation.Subscription, invitation.Subscription);
+        Assert.Equal(_invitation.Endpoint.Authority, invitation.Endpoint.Authority);
+
+        var payload = Payload();
+        var mixed = Sign(payload);
+        Assert.Throws<InvalidOperationException>(() => PersonalCodec.Verify(invitation, mixed.Bytes, mixed.ETag, null, 0, ""));
+        payload["protocol"] = "xray";
+        var rows = payload["items"]!.AsArray();
+        rows.RemoveAt(0);
+        rows[0]!["url"] = _manifest.Items[1].Url + "&protocol=xray";
+        payload["mirrors"]![0] = _manifest.Mirrors[0] + "&protocol=xray";
+        var selected = Sign(payload);
+        var accepted = PersonalCodec.Verify(invitation, selected.Bytes, selected.ETag, null, 0, "");
+        var profile = Assert.Single(accepted.Items);
+        Assert.Equal("xray", profile.Protocol);
+        Assert.Equal("xray", accepted.Protocol);
+        Assert.Throws<InvalidOperationException>(() => Verify(selected));
+
+        rows[0]!["url"] = _manifest.Items[1].Url;
+        var swapped = Sign(payload);
+        Assert.Throws<InvalidOperationException>(() => PersonalCodec.Verify(invitation, swapped.Bytes, swapped.ETag, null, 0, ""));
     }
 
     [Fact]

@@ -18,7 +18,9 @@ public static class PersonalRouteSource
 
     public static bool HasProfile(SubscriptionMember row) =>
         row.Profile?.Personal is { } state ? row.Present || state.InstallingHash.Length > 0
-            : row is { Present: true, Issuer.Length: 0, Profile.NativeSettings.Length: > 0 };
+            : row is { Present: true, Profile.RoutePayload.Length: > 0 }
+                or { Present: true, Profile.PresetIds.Length: > 0 }
+                or { Present: true, Issuer.Length: 0, Profile.NativeSettings.Length: > 0 };
 
     public static async Task<SubscriptionMember?> FindProfileAsync(
         IStateStore store,

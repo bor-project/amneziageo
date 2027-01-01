@@ -194,6 +194,7 @@ internal sealed partial class LinuxAgent : IDisposable
             askConfined: (config, point, ct) => Carries(config) ? _tunnel.AskInsideAsync(point, ct) : Task.FromResult(new HelloReply(null, false)));
         _offers.Received += OnVpnOfferReceived;
         _offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
+        _offers.SubscriptionUpdateNeeded += OnSubscriptionUpdateNeeded;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -2509,6 +2510,8 @@ internal sealed partial class LinuxAgent : IDisposable
         return ack;
     }
 
+    private void OnSubscriptionUpdateNeeded(string name) => _linkedChanges.SignalChange();
+
     private async Task WatchLinkedChangesAsync(CancellationToken ct)
     {
         _store.SubscriptionsChanged += _linkedChanges.SignalChange;
@@ -2531,7 +2534,7 @@ internal sealed partial class LinuxAgent : IDisposable
         {
             var subscriptions = Subscriptions();
             return subscriptions.WatchLinkedChangesAsync(_ => Task.FromResult(_subscriptionAutoRefresh),
-                outcome => SubscriptionRefreshedAsync(outcome, token), token, changed);
+                outcome => SubscriptionRefreshedAsync(outcome, token), token, changed, _offers);
         }
     }
 
@@ -5311,6 +5314,7 @@ internal sealed partial class LinuxAgent : IDisposable
         _disposed = true;
         _offers.Received -= OnVpnOfferReceived;
         _offers.VpnCatalogUpdated -= OnVpnCatalogUpdated;
+        _offers.SubscriptionUpdateNeeded -= OnSubscriptionUpdateNeeded;
         _connectionPreparation.Cancel();
         _connectWork.GetAwaiter().GetResult();
         StopLossProbe();

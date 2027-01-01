@@ -12,13 +12,17 @@ internal static class SignedXrayHello
         CancellationToken ct,
         string revision = "v1",
         string? connectionDevice = null,
-        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null)
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null,
+        SubscriptionSyncRequest? subscription = null,
+        PersonalHelloAccess? access = null)
     {
         var ticket = target.Ticket;
         var connecting = connectionDevice is not null;
         var hwid = connectionDevice ?? await XrayOrigin.HwidAsync(store, ct).ConfigureAwait(false);
         var nonce = SignedHelloHttp.Nonce();
-        var (status, body) = await SignedHelloHttp.PostAsync(ticket.Address, ticket.Envelope, nonce, hwid, ct, revision, connecting, connect).ConfigureAwait(false);
+        var (status, body) = await SignedHelloHttp.PostAsync(
+            ticket.Address, ticket.Envelope, nonce, hwid, ct, revision, connecting, connect, subscription, access)
+            .ConfigureAwait(false);
         if (status != 200)
         {
             var fault = status == 404 ? "hello-absent" : "hello-unavailable";
@@ -40,7 +44,8 @@ internal static class SignedXrayHello
     {
         var allowed = offer.Features.Where(pair => pair.Key is "admission" or "xrayProfile" or "xraySources" or OfferedRoutes.Feature or ProfilePolicy.Feature
             or ServerOffer.SubscriptionFeature or ServerOffer.DnsFeature or ServerOffer.SourcesFeature
-            or ServerOffer.PresetsFeature or ServerOffer.UpdatesFeature).ToDictionary(StringComparer.Ordinal);
+            or ServerOffer.PresetsFeature or ServerOffer.UpdatesFeature or SubscriptionSyncOffer.Feature)
+            .ToDictionary(StringComparer.Ordinal);
         return new ServerOffer(offer.Version, offer.Client, allowed);
     }
 

@@ -41,7 +41,9 @@ internal static class SignedHelloHttp
         CancellationToken ct,
         string? routes = null,
         bool connecting = false,
-        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null)
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect = null,
+        SubscriptionSyncRequest? subscription = null,
+        PersonalHelloAccess? access = null)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri)
             || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
@@ -57,6 +59,11 @@ internal static class SignedHelloHttp
             json.WritePropertyName(name);
             envelope.WriteTo(json);
             json.WriteString("nonce", nonce);
+            if (hwid is not null && subscription is not null)
+            {
+                json.WritePropertyName(SubscriptionSyncOffer.Feature);
+                JsonSerializer.Serialize(json, subscription, JsonSerializerOptions.Web);
+            }
             json.WriteEndObject();
         }
 
@@ -73,6 +80,12 @@ internal static class SignedHelloHttp
         {
             request.Headers.Add("X-Hwid", hwid);
             request.Headers.Add("X-AmneziaGeo-Client", "1");
+            if (access is not null && access.Accepts(uri))
+            {
+                var authorization = new AuthenticationHeaderValue("Bearer", access.Token);
+                request.Headers.Authorization = authorization;
+                request.Headers.Add("X-AmneziaGeo-Installation", access.Installation);
+            }
             if (connecting)
             {
                 request.Headers.Add("X-AmneziaGeo-Connect", "1");

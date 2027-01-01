@@ -13,6 +13,8 @@ public sealed record SubscriptionItem(
     int Position)
 {
     public JsonElement? ClientSettings { get; init; }
+    public MixedRoutePart? Routes { get; init; }
+    public MixedPresetAssignment? Presets { get; init; }
 
     public override string ToString() => Id;
 }
@@ -101,7 +103,13 @@ public static partial class SubscriptionCodec
         return MixedAddress(first) == MixedAddress(second);
     }
 
-    public static IReadOnlyList<SubscriptionItem> ReadManifest(Uri source, byte[] body)
+    public static IReadOnlyList<SubscriptionItem> ReadManifest(Uri source, byte[] body) =>
+        ReadMixedManifest(source, body, includeRouting: false).Items;
+
+    public static MixedSubscriptionManifest ReadMixedManifest(
+        Uri source,
+        byte[] body,
+        bool includeRouting)
     {
         try
         {
@@ -116,6 +124,8 @@ public static partial class SubscriptionCodec
                 throw InvalidFeed();
             }
 
+            var catalog = includeRouting && root.TryGetProperty("routingCatalog", out var reference)
+                ? ReadMixedPart(source, reference, "catalog") : null;
             var result = new List<SubscriptionItem>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var addresses = new HashSet<Uri>();
@@ -140,10 +150,22 @@ public static partial class SubscriptionCodec
                     item = item with { ClientSettings = settings.Clone() };
                 }
 
+                if (includeRouting && (row.TryGetProperty("routes", out _) || row.TryGetProperty("presets", out _)))
+                {
+                    if (catalog is null || item.Url.AbsolutePath != source.AbsolutePath.TrimEnd('/') + "/" + id
+                        || item.Url.Query != "?format=mixed&routing=v1"
+                        || !row.TryGetProperty("routes", out var routes) || !row.TryGetProperty("presets", out var presets))
+                    {
+                        throw InvalidFeed();
+                    }
+
+                    item = item with { Routes = ReadMixedRoutes(url, routes), Presets = ReadMixedPresets(presets) };
+                }
+
                 result.Add(item);
             }
 
-            return result;
+            return new MixedSubscriptionManifest(result, catalog);
         }
         catch (JsonException)
         {

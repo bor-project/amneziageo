@@ -282,7 +282,8 @@ public sealed partial class SubscriptionRefreshTests
             }
 
             var uri = request.RequestUri!;
-            if (uri.AbsoluteUri == NativeUrl)
+            var mixed = uri.AbsoluteUri == NativeUrl || uri.AbsoluteUri == NativeUrl + "&routing=v1";
+            if (mixed)
             {
                 ClientOnly = request.Headers.TryGetValues("X-AmneziaGeo-Client", out var clients)
                     && clients.Single() == "1" && !request.Headers.Contains("X-AmneziaGeo-Connect");
@@ -303,7 +304,7 @@ public sealed partial class SubscriptionRefreshTests
                 North => NorthLinks,
                 South => Fault == "corrupt" ? "broken" : SouthLinks,
                 _ when uri.AbsoluteUri == NativeXrayUrl => Flat(),
-                _ when uri.AbsoluteUri == NativeUrl => Manifest(vpn),
+                _ when mixed => Manifest(vpn),
                 _ => throw new InvalidOperationException("unexpected-request"),
             };
 

@@ -33,7 +33,8 @@ public static class PersonalCodec
             signed, invitation.Issuer, invitation.SigningKey, MaxFeedBytes, out _);
         if (manifest is not { Purpose: PersonalManifest.Usage, Format: 2, Version: > 0 }
             || manifest.Issuer != invitation.Issuer || manifest.SigningKey != invitation.SigningKey
-            || manifest.Subscription != invitation.Subscription || manifest.Device == Guid.Empty
+            || manifest.Subscription != invitation.Subscription || manifest.Protocol != invitation.Protocol
+            || manifest.Device == Guid.Empty
             || device.HasValue && manifest.Device != device.Value)
         {
             throw Invalid();
@@ -63,6 +64,7 @@ public static class PersonalCodec
     public static bool ValidFile(PersonalInvitation invitation, PersonalItem item)
     {
         if (item.State != "ready" || item.Id == Guid.Empty || item.Generation < 1
+            || invitation.Protocol is { } protocol && item.Protocol != protocol
             || item.Revision is null || !SubscriptionCodec.IsRevision(item.Revision, 64))
         {
             return false;
@@ -70,7 +72,7 @@ public static class PersonalCodec
 
         var root = invitation.Endpoint.AbsolutePath;
         var generation = item.Generation.ToString(CultureInfo.InvariantCulture);
-        var expected = $"{root}/{item.Id:D}/{generation}/{item.Revision}?format=mixed";
+        var expected = $"{root}/{item.Id:D}/{generation}/{item.Revision}{invitation.Endpoint.Query}";
         return item.Url == expected;
     }
 
@@ -80,6 +82,12 @@ public static class PersonalCodec
             || manifest.State is not ("allowed" or "pending" or "unpublished" or "blocked" or "revoked")
             || manifest.State != "allowed" && (manifest.Items.Length > 0 || manifest.Mirrors.Length > 0)
             || manifest.Title.Any(char.IsControl))
+        {
+            throw Invalid();
+        }
+
+        if (manifest.RoutingCatalog is { } catalog && (!catalog.Valid()
+            || manifest.State != "allowed" || !manifest.Items.Any(item => item is { State: "ready" })))
         {
             throw Invalid();
         }
@@ -108,7 +116,9 @@ public static class PersonalCodec
         foreach (var item in manifest.Items)
         {
             if (item is null || item.Id == Guid.Empty || item.Server == Guid.Empty
-                || item.Protocol is not ("awg" or "xray") || item.Order < 0 || item.Priority is < 0
+                || item.Protocol is not ("awg" or "xray")
+                || invitation.Protocol is { } protocol && item.Protocol != protocol
+                || item.Order < 0 || item.Priority is < 0
                 || !ids.Add(item.Id) || !positions.Add(item.Order)
                 || item.LegacyMember is { } member && (item.Server != manifest.Issuer
                     || !SubscriptionCodec.IsMember(member, item.Protocol) || !legacy.Add(member))

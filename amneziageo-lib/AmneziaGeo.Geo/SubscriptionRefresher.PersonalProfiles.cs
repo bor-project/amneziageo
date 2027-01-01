@@ -192,9 +192,16 @@ public sealed partial class SubscriptionRefresher
                 PreserveOrder = preserveOrder,
                 PendingFile = string.Empty,
                 PendingRevision = string.Empty,
+                PendingGeneration = 0,
                 Error = string.Empty,
             };
-            var updated = profile! with { Personal = kept, Position = item.Order };
+            var updated = profile! with
+            {
+                Personal = kept,
+                Position = item.Order,
+                Issuer = manifest.Issuer.ToString("D"),
+                SourceId = manifest.Subscription.ToString("D"),
+            };
             if (updated != profile)
             {
                 await SaveProfileAsync(source, before, name, updated, ct).ConfigureAwait(false);
@@ -245,6 +252,7 @@ public sealed partial class SubscriptionRefresher
             {
                 PendingFile = file,
                 PendingRevision = item.Revision!,
+                PendingGeneration = item.Generation,
                 Priority = item.Priority,
                 PreserveOrder = preserveOrder,
                 Error = string.Empty,
@@ -263,6 +271,7 @@ public sealed partial class SubscriptionRefresher
             var installing = pending with
             {
                 InstallingHash = hash,
+                PendingGeneration = item.Generation,
                 PendingRevision = item.Revision!,
                 PendingFile = file,
             };
@@ -366,7 +375,8 @@ public sealed partial class SubscriptionRefresher
             return verified;
         }
 
-        if (access?.PendingRevision == item.Revision && access is { PendingFile.Length: > 0 })
+        if (access is { PendingFile.Length: > 0 } && access.PendingRevision == item.Revision
+            && (access.PendingGeneration == 0 ? access.Generation : access.PendingGeneration) == item.Generation)
         {
             var draft = StrictUtf8.GetBytes(access.PendingFile);
             if (SubscriptionCodec.Digest(draft) == item.Revision)

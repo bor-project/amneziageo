@@ -21,6 +21,8 @@ public sealed record SubscriptionSnapshot(
     internal Dictionary<string, (long Generation, string? Text)> ConfigsBefore { get; init; } = new(StringComparer.Ordinal);
     internal string CacheScope { get; init; } = string.Empty;
     internal bool Unchanged { get; init; }
+    internal string? RoutingCatalogRevision { get; init; }
+    internal string? RoutingCatalogPayload { get; init; }
     internal bool Native => CacheScope.Length > 0;
 }
 
@@ -132,6 +134,12 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         }
     }
 
+    private static bool SameSource(string held, string proposed) =>
+        string.Equals(held, proposed, StringComparison.Ordinal)
+        || Uri.TryCreate(held, UriKind.Absolute, out var first)
+            && Uri.TryCreate(proposed, UriKind.Absolute, out var second)
+            && first == second && first.UserInfo == second.UserInfo;
+
     private async Task<SubscriptionSnapshot> FetchOriginAsync(
         Subscription subscription,
         CancellationToken ct,
@@ -223,7 +231,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             return await SyncPersonalAsync(enrollment, ct).ConfigureAwait(false);
         }
 
-        if (first && persisted != previous)
+        if (first && (persisted != previous || previous is null && known.Any(item => SameSource(item.Url, subscription.Url))))
         {
             return Stale();
         }
@@ -258,7 +266,7 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         try
         {
             snapshot = previous is null
-                ? await FetchOriginAsync(subscription, ct).ConfigureAwait(false)
+                ? await FetchOriginAsync(subscription, ct, conditional: subscription.RoutingCatalogRevision.Length > 0).ConfigureAwait(false)
                 : await FetchAsync(subscription, false, ct, previous).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
@@ -397,6 +405,8 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
                 LastError = string.Empty,
                 Revision = snapshot.Revision,
                 Offered = snapshot.Revision.Length > 0 ? snapshot.Revision : subscription.Offered,
+                RoutingCatalogRevision = snapshot.RoutingCatalogRevision ?? subscription.RoutingCatalogRevision,
+                RoutingCatalogPayload = snapshot.RoutingCatalogPayload ?? subscription.RoutingCatalogPayload,
             },
             ct).ConfigureAwait(false);
 

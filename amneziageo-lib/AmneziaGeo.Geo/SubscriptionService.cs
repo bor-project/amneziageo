@@ -53,6 +53,8 @@ public sealed record SubscriptionOutcome(IpcAck Ack, int Added, int Updated, int
 public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscriptionLibrary library)
 {
     public bool XrayImportEnabled { get; init; }
+    public ServerOffers? Offers { get; init; }
+
     /// <summary>
     /// Заводит подписку по адресу и читает её сразу. Аргументы: адрес, необязательное имя и необязательное имя
     /// единственной конфигурации, которую подписка принесёт.
@@ -405,6 +407,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
         }
 
         await store.RemoveSubscriptionAsync(name, ct).ConfigureAwait(false);
+        if (Offers is { } offers)
+        {
+            await offers.ApplySubscriptionsAsync(library, ct).ConfigureAwait(false);
+        }
+
         var names = await library.NamesAsync(ct).ConfigureAwait(false);
         foreach (var member in members)
         {
@@ -566,6 +573,11 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     {
         var subscriptions = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
         var members = await store.ListSubscriptionMembersAsync(null, ct).ConfigureAwait(false);
+        if (initial)
+        {
+            await offers.ApplySubscriptionsAsync(library, ct).ConfigureAwait(false);
+        }
+
         var due = subscriptions.Where(one => initial || Due(one, fallbackHours, DateTimeOffset.UtcNow))
             .Select(one => one.Name).ToHashSet(StringComparer.Ordinal);
         var bindings = members.Where(one => one.Present)
@@ -616,14 +628,41 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
     /// <summary>
     /// Watches the original subscription and its authorized replicas.
     /// </summary>
-    public Task<DateTimeOffset?> WatchLinkedChangesAsync(
+    public async Task<DateTimeOffset?> WatchLinkedChangesAsync(
         Func<CancellationToken, Task<bool>> enabled,
         Func<SubscriptionOutcome, Task> applied,
         CancellationToken ct,
-        CancellationToken changed = default)
+        CancellationToken changed = default,
+        ServerOffers? offers = null)
     {
         var refresher = Refresher();
-        return refresher.WatchLinkedChangesAsync(enabled, Changed, ct, changed);
+        if (offers is not null && await enabled(ct).ConfigureAwait(false))
+        {
+            var pending = offers.TakeSubscriptionUpdates();
+            if (pending.Count > 0)
+            {
+                var current = await store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+                foreach (var subscription in current)
+                {
+                    if (!pending.TryGetValue(subscription.Name, out var revision))
+                    {
+                        continue;
+                    }
+
+                    var personal = subscription.Personal;
+                    if (revision is not null && revision == subscription.Revision
+                        && (personal is null || !personal.Retry && personal.AppliedVersion == personal.Version))
+                    {
+                        continue;
+                    }
+
+                    var result = await refresher.RefreshAsync(subscription, ct).ConfigureAwait(false);
+                    await Changed(result, subscription.Name).ConfigureAwait(false);
+                }
+            }
+        }
+
+        return await refresher.WatchLinkedChangesAsync(enabled, Changed, ct, changed).ConfigureAwait(false);
 
         Task Changed(SubscriptionResult result, string name)
         {
@@ -643,6 +682,10 @@ public sealed class SubscriptionService(GeoHttp http, IStateStore store, ISubscr
 
     private SubscriptionRefresher Refresher()
     {
-        return new SubscriptionRefresher(http, store, library) { PersonalXrayEnabled = XrayImportEnabled };
+        return new SubscriptionRefresher(http, store, library)
+        {
+            PersonalXrayEnabled = XrayImportEnabled,
+            Offers = Offers,
+        };
     }
 }

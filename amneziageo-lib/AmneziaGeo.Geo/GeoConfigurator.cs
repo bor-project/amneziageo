@@ -133,7 +133,7 @@ public sealed class GeoConfigurator(IStateStore store, IGeoFileStore files)
         return true;
     }
 
-    private bool HasFile(GeoSource source)
+    internal bool HasFile(GeoSource source)
     {
         using var stream = files.OpenRead(source.Name);
         return stream is not null;

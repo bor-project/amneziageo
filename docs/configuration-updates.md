@@ -43,7 +43,7 @@ not attest the physical device or prove that a modified client is genuine.
 Open a configuration and choose **Show** in the **Routing** row. The switch chooses the routing
 policy for this configuration. The adjacent action opens a read-only page with the source,
 server update time, addresses, DNS and any server FakeDNS range. Back returns to the same draft.
-Use **Retry** if the agent could not download the first required set.
+Use **Try again** if the agent could not download the first required set.
 
 An AmneziaGeo subscription can include the routes or supply a version that the agent retrieves
 with the same device authorization. An individual AWG profile can carry a `# ag-routes: hello`
@@ -56,6 +56,32 @@ With local routing off, the tunnel uses the verified server routes. Switching lo
 restores the selected lists. Mandatory list restrictions still apply. The agent keeps the
 server set for the next switch. Server FakeDNS requires a supported resolver and range on the
 same VPN. The Xray client and server FakeDNS modes are mutually exclusive.
+
+## Subscription routing and list ownership
+
+For a matching installed profile, the agent can send `subscriptionSync` in hello using
+`mixed-v1` with `routing: "v1"` or `personal-v2`. A `current` reply allows reuse of
+the applied revision. A `changed` or `check` reply triggers an index check. The agent
+keeps managed routes, list assignments and restrictions when a short reply leaves out
+their bodies. Full hello remains available for standalone profiles and older servers.
+
+The mixed HTTPS index uses `?format=mixed&routing=v1`. Its shared `routingCatalog`
+contains preset definitions and geo sources. Each member names its own preset IDs and
+required-list policy. Inline routes arrive in the index. Separate routes and the catalog
+use revision-specific URLs. Check the original bytes against the expected digest before
+saving. An unchanged tunnel file can reuse its installed copy after a DNS or CIDR edit.
+The personal signed index carries a device-scoped catalog stamp. Retry missing parts
+before acknowledging the new version, even if a repeated check returns HTTP 304.
+
+A preset is identified by its publisher and ID. Renaming a preset or removing one of
+several owners preserves the list. A default fills an empty selection. Editable updates
+wait for acceptance, read-only updates replace the managed rules, and a required-list
+policy limits the profile to its assigned lists. Explicit withdrawal clears the assignment.
+When no profile still requires that policy, a local selection can be used again.
+
+An external Happ feed with supported Xray links can offer lists for manual selection.
+Happ routing metadata cannot lock local routing or install a global geo database.
+Check the relevant geo tags on the device before relying on imported rules.
 
 ## Personal subscriptions
 
@@ -94,7 +120,7 @@ cancels the pending switch.
 
 ## Other subscriptions
 
-Scheduled auto-refresh checks the installed members of each subscription. If fresh hello responses carry matching per-configuration revisions for every installed member, it records a successful check without fetching the subscription. Otherwise it fetches using the stored certificate settings, compares the revision against any fresh hello revision available for that member, validates changed files, and preserves local changes made during the check. A legacy provider without the per-configuration field uses the subscription download and normal comparison path.
+For a provider without subscription-level change signals, scheduled auto-refresh checks the installed members of each subscription. If fresh hello responses carry matching per-configuration revisions for every installed member, it records a successful check without fetching the subscription. Otherwise it fetches using the stored certificate settings, compares the revision against any fresh hello revision available for that member, validates changed files, and preserves local changes made during the check. A legacy provider without the per-configuration field uses the subscription download and normal comparison path.
 
 A successful rewrite of an installed file retains its name and separately stored routing, DNS and proxy preferences. The runtime reapplies the affected active profile. An inactive profile is updated without starting a VPN. Identical revisions do not restart the tunnel. A failed read or validation leaves the existing configuration available for a later check. Scheduled checks cover installed profiles. Use a manual refresh to reconcile the entire list, including removals.
 

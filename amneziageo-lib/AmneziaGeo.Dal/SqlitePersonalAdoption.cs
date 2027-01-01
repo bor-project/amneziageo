@@ -51,17 +51,7 @@ public sealed partial class SqliteStateStore : IPersonalAdoptionStore
                 var previous = adoptions.Select(row => row.Previous).OfType<Subscription>().Distinct();
                 foreach (var source in previous)
                 {
-                    var remove = connection.CreateCommand();
-                    await using (remove.ConfigureAwait(false))
-                    {
-                        remove.Transaction = transaction;
-                        remove.CommandText = """
-                            DELETE FROM subscription_configs WHERE subscription = $name;
-                            DELETE FROM subscriptions WHERE name = $name;
-                            """;
-                        remove.Parameters.AddWithValue("$name", source.Name);
-                        await remove.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                    }
+                    await DeleteSubscriptionAsync(connection, transaction, source.Name, ct).ConfigureAwait(false);
                 }
 
                 foreach (var row in adoptions)

@@ -93,7 +93,7 @@ internal sealed class PersonalFeedClient
         };
     }
 
-    private static async Task<string> InstallationAsync(
+    internal static async Task<string> InstallationAsync(
         IStateStore store,
         PersonalInvitation invitation,
         bool enroll,
@@ -238,6 +238,12 @@ internal sealed class PersonalFeedClient
         var tag = Cached?.Etag ?? throw new InvalidOperationException("configuration-update-invalid");
         return AttemptAsync((address, token) => _transport.WaitAsync(address, tag, token), ct, RequestKind.Index);
     }
+
+    internal Task<byte[]> CatalogAsync(
+        PersonalItem item,
+        PersonalCatalogStamp stamp,
+        CancellationToken ct) =>
+        AttemptAsync((address, token) => _transport.CatalogAsync(address, item, stamp, token), ct, RequestKind.RoutedProfile);
 
     internal Task<byte[]> RoutesAsync(PersonalItem item, CancellationToken ct) =>
         AttemptAsync((address, token) => _transport.RoutesAsync(address, item, token), ct, RequestKind.RoutedProfile);

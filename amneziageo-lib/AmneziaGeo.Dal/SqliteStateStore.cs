@@ -31,6 +31,7 @@ public sealed partial class SqliteStateStore : IStateStore
     private static bool PrivateSetting(string key) =>
         key == XrayOrigin.InstallationKey || key.StartsWith(XrayOrigin.Prefix, StringComparison.Ordinal)
         || key == PersonalSubscriptionState.InstallationKey
+        || key.StartsWith(SubscriptionCatalogPrefix, StringComparison.Ordinal)
         || key.StartsWith(ServerOfferStore.Prefix, StringComparison.Ordinal);
 
     private readonly ConnectionGate _gate = new();
@@ -666,7 +667,15 @@ public sealed partial class SqliteStateStore : IStateStore
         var lease = await LeaseAsync(ct).ConfigureAwait(false);
         await using (lease.ConfigureAwait(false))
         {
-            await WriteSubscriptionAsync(lease.Connection, null, subscription, ct).ConfigureAwait(false);
+            var connection = lease.Connection;
+            var transaction = connection.BeginTransaction();
+            await using (transaction.ConfigureAwait(false))
+            {
+                await WriteSubscriptionAsync(connection, transaction, subscription, ct).ConfigureAwait(false);
+                await WriteRoutingCatalogAsync(connection, transaction, subscription, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
         }
 
         SubscriptionsChanged?.Invoke();
@@ -680,17 +689,12 @@ public sealed partial class SqliteStateStore : IStateStore
         {
             var connection = lease.Connection;
 
-            var command = connection.CreateCommand();
-            await using (command.ConfigureAwait(false))
+            var transaction = connection.BeginTransaction();
+            await using (transaction.ConfigureAwait(false))
             {
-                // Внешние ключи в базе выключены, поэтому принадлежность снимается своим запросом.
-                command.CommandText =
-                    """
-                    DELETE FROM subscription_configs WHERE subscription = $name;
-                    DELETE FROM subscriptions WHERE name = $name;
-                    """;
-                command.Parameters.AddWithValue("$name", name);
-                await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                await DeleteSubscriptionAsync(connection, transaction, name, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
 

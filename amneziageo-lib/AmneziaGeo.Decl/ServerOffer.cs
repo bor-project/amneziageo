@@ -298,6 +298,24 @@ public sealed partial class ServerOffer
 
     private OfferedRoutes? _routes;
 
+    public SubscriptionSyncOffer? SubscriptionSync() =>
+        Arguments(SubscriptionSyncOffer.Feature) is { } value ? SubscriptionSyncOffer.Read(value) : null;
+
+    public ServerOffer WithFeature(string name, JsonElement? value)
+    {
+        var features = _features.ToDictionary(StringComparer.Ordinal);
+        if (value is { } arguments)
+        {
+            features[name] = arguments;
+        }
+        else
+        {
+            features.Remove(name);
+        }
+
+        return new ServerOffer(Version, Client, features);
+    }
+
     public OfferedRoutes? Routes
     {
         get
@@ -410,8 +428,8 @@ public sealed partial class ServerOffer
     /// Whether the server lets the config route by none but the routing lists it hands out.
     /// </summary>
     public bool PresetsOnly =>
-        Arguments(PresetsFeature) is { ValueKind: JsonValueKind.Object } arguments
-        && Flag(arguments, "only");
+        _subscriptionLists?.Only ?? (Arguments(PresetsFeature) is { ValueKind: JsonValueKind.Object } arguments
+        && Flag(arguments, "only"));
 
     /// <summary>
     /// When the pass of the speed feature stops answering; the start of time when the server does not measure.
@@ -686,6 +704,11 @@ public sealed partial class ServerOffer
     /// </summary>
     public IReadOnlyList<OfferedPreset> Presets()
     {
+        if (_subscriptionLists is { } assigned)
+        {
+            return assigned.Presets;
+        }
+
         if (Arguments(PresetsFeature) is not { } arguments
             || !arguments.TryGetProperty("lists", out var lists)
             || lists.ValueKind != JsonValueKind.Array)
@@ -1003,10 +1026,19 @@ public static partial class ServerOfferStore
                     || member.Profile.MatchesVariant(text));
                 var routes = matches ? selected : null;
                 routes ??= OfferedRoutes.Waiting(true);
-                return offer.WithRoutes(routes);
+                offer = offer.WithRoutes(routes);
             }
         }
-        else if (member?.Profile is { NativeSettings.Length: > 0 } native && kept?.Offer.Ours != true)
+        else if (member?.Profile is { RoutePayload.Length: > 0 } routed)
+        {
+            var matches = text is not null && (routed.AppliedHash == ConfigurationRevision.Of(text)
+                || routed.MatchesVariant(text));
+            var selected = matches ? OfferedRoutes.Decode(routed.RoutePayload) : null;
+            var routes = selected ?? OfferedRoutes.Waiting(true);
+            offer = offer.WithRoutes(routes);
+        }
+
+        if (member?.Profile is { Personal: null, NativeSettings.Length: > 0 } native && kept?.Offer.Ours != true)
         {
             var policy = ProfilePolicy.Decode(native.NativeSettings);
             var valid = policy is { Protocol: "xray" } && native.Id == "xray-" + policy.Profile
@@ -1024,7 +1056,12 @@ public static partial class ServerOfferStore
         if (offer.Routes is null && OfferedRoutes.Required(text))
         {
             var pending = OfferedRoutes.Waiting(kept is not null);
-            return offer.WithRoutes(pending);
+            offer = offer.WithRoutes(pending);
+        }
+
+        if (member is { Present: true } && member.Profile is { PresetIds.Length: > 0 } or { Personal: not null })
+        {
+            return await offer.WithSubscriptionListsAsync(store, member, text, ct).ConfigureAwait(false);
         }
 
         return offer;

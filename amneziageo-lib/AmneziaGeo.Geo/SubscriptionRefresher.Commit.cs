@@ -78,6 +78,8 @@ public sealed partial class SubscriptionRefresher
             }
 
             var complete = plan.Complete && (!preview || plan.Edits.Count == 0 && plan.Missing.Count == 0);
+            var sameScope = subscription.CacheScope == snapshot.CacheScope;
+            var keepCatalog = !complete || snapshot.RoutingCatalogRevision is null && sameScope;
             var next = subscription with
             {
                 Title = snapshot.Title.Length > 0 ? snapshot.Title : subscription.Title,
@@ -91,11 +93,17 @@ public sealed partial class SubscriptionRefresher
                 Revision = complete ? snapshot.Revision : subscription.Revision,
                 Offered = snapshot.Revision,
                 CacheScope = complete ? snapshot.CacheScope : subscription.CacheScope,
+                RoutingCatalogRevision = keepCatalog ? subscription.RoutingCatalogRevision : snapshot.RoutingCatalogRevision ?? string.Empty,
+                RoutingCatalogPayload = keepCatalog ? subscription.RoutingCatalogPayload : snapshot.RoutingCatalogPayload ?? string.Empty,
             };
 
             if (preview)
             {
                 var after = complete ? plan.Members : before;
+                var changed = ChangedSettings(before, after);
+                var result = new SubscriptionResult(0, changed.Count, 0, changed);
+                var catalogChanged = subscription.RoutingCatalogRevision != next.RoutingCatalogRevision;
+                var outcome = await WithRoutingAsync(result, before, after, catalogChanged, ct).ConfigureAwait(false);
                 if (!await SubscriptionBatch.ReplaceAsync(store, held, next, before, after, ct).ConfigureAwait(false))
                 {
                     return Stale();
@@ -113,8 +121,7 @@ public sealed partial class SubscriptionRefresher
                         await ConfigurationUpdates.ClearAsync(store, member.ConfigName, ct).ConfigureAwait(false);
                     }
                 }
-                var changed = ChangedSettings(before, after);
-                return new(0, changed.Count, 0, changed);
+                return outcome;
             }
 
             return await WriteNativeAsync(held, next, snapshot, plan, ct).ConfigureAwait(false);
@@ -212,7 +219,7 @@ public sealed partial class SubscriptionRefresher
             profile = profile with { InitialHash = string.Empty, AppliedHash = fingerprint };
             var changed = !SubscriptionMerge.SameText(current, text);
             if (onlyConfig is not null && onlyConfig != name
-                && (changed || prior is null || !prior.Present || prior.Profile?.NativeSettings != profile.NativeSettings))
+                && (changed || prior is null || !prior.Present || prior.Profile != profile))
             {
                 complete = false;
                 if (prior is not null)
@@ -249,6 +256,11 @@ public sealed partial class SubscriptionRefresher
             var absent = removed with { Present = false, Profile = retained };
             after.Add(absent);
             missing.Add(removed.ConfigName);
+        }
+
+        if (!complete && snapshot.RoutingCatalogRevision is { } catalog && catalog != subscription.RoutingCatalogRevision)
+        {
+            KeepPresetAssignments(before, after);
         }
 
         return new CatalogPlan(after, changes, missing, complete);
@@ -298,6 +310,13 @@ public sealed partial class SubscriptionRefresher
         CatalogPlan plan,
         CancellationToken ct)
     {
+        var added = plan.Edits.Count(edit => edit.Before is null);
+        var rewritten = plan.Edits.Where(edit => edit.Before is not null).Select(edit => edit.Name);
+        var settings = ChangedSettings(snapshot.Baseline, plan.Members);
+        var changed = rewritten.Union(settings, StringComparer.Ordinal).ToArray();
+        var result = new SubscriptionResult(added, changed.Length, plan.Missing.Count, changed);
+        var catalogChanged = held?.RoutingCatalogRevision != next.RoutingCatalogRevision;
+        var outcome = await WithRoutingAsync(result, snapshot.Baseline, plan.Members, catalogChanged, ct).ConfigureAwait(false);
         var leases = new List<IDisposable>();
         var applied = new Stack<CatalogEdit>();
         var committed = false;
@@ -376,8 +395,6 @@ public sealed partial class SubscriptionRefresher
             }
         }
 
-        var added = 0;
-        var rewritten = new List<string>();
         foreach (var name in plan.Missing)
         {
             if (snapshot.ConfigsBefore.TryGetValue(name, out var baseline))
@@ -389,25 +406,15 @@ public sealed partial class SubscriptionRefresher
 
         foreach (var edit in plan.Edits)
         {
-            if (edit.Before is null)
+            if (edit.Before is not null && !XrayClientProfile.IsConfig(edit.After))
             {
-                added++;
-            }
-            else
-            {
-                rewritten.Add(edit.Name);
-                if (!XrayClientProfile.IsConfig(edit.After))
-                {
-                    await ServerOfferStore.ResetAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
-                }
+                await ServerOfferStore.ResetAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
             }
 
             await ConfigurationUpdates.ClearAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
         }
 
-        var settings = ChangedSettings(snapshot.Baseline, plan.Members);
-        var changed = rewritten.Union(settings, StringComparer.Ordinal).ToArray();
-        return new SubscriptionResult(added, changed.Length, plan.Missing.Count, changed);
+        return outcome;
     }
 
     private Task WriteTextAsync(string name, string? before, string? after)

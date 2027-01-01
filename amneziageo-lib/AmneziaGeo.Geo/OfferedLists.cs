@@ -90,7 +90,17 @@ public static class OfferedLists
     /// the name of the server to the address the server names, once per address. A source the owner removed comes
     /// back, so the lists of the server keep the keys they name.
     /// </summary>
-    public static async Task<TakenSources> TakeSourcesAsync(IStateStore store, IReadOnlyList<OfferedSource> offered, CancellationToken ct)
+    public static Task<TakenSources> TakeSourcesAsync(
+        IStateStore store,
+        IReadOnlyList<OfferedSource> offered,
+        CancellationToken ct) =>
+        TakeSourcesAsync(store, offered, null, ct);
+
+    internal static async Task<TakenSources> TakeSourcesAsync(
+        IStateStore store,
+        IReadOnlyList<OfferedSource> offered,
+        GeoConfigurator? catalog,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(offered);
@@ -108,12 +118,29 @@ public static class OfferedLists
         var moved = project.Moved.ToList();
         foreach (var source in offered.Where(source => !GeoDefaults.IsProject(source)))
         {
-            if (held.Exists(row => string.Equals(row.Url, source.Url, StringComparison.OrdinalIgnoreCase)))
+            var existing = held.FindIndex(row => string.Equals(row.Url, source.Url, StringComparison.OrdinalIgnoreCase));
+            if (existing >= 0)
             {
+                if (catalog is not null && held[existing].Kind == source.Kind)
+                {
+                    var current = held[existing];
+                    var metadata = await store.GetGeoFileAsync(current.Name, ct).ConfigureAwait(false);
+                    var mismatch = source.Digest.Length > 0 && !string.Equals(metadata?.Sha256, source.Digest, StringComparison.OrdinalIgnoreCase);
+                    if (metadata is null || mismatch || !catalog.HasFile(current))
+                    {
+                        var replacement = source.Digest.Length > 0 ? current with { ExpectedSha256 = source.Digest } : current;
+                        if (current != replacement)
+                        {
+                            await store.SaveGeoSourceAsync(replacement, ct).ConfigureAwait(false);
+                            held[existing] = replacement;
+                        }
+                        moved.Add(replacement);
+                    }
+                }
                 continue;
             }
 
-            var same = Fits(source.Name) ? held.FindIndex(row => SameSource(row, source)) : -1;
+            var same = catalog is null && Fits(source.Name) ? held.FindIndex(row => SameSource(row, source)) : -1;
             if (same >= 0)
             {
                 var line = $"{source.Name}\t{source.Url}";
@@ -133,7 +160,8 @@ public static class OfferedLists
             var name = Fits(source.Name) && !held.Exists(row => string.Equals(row.Name, source.Name, StringComparison.Ordinal))
                 ? source.Name
                 : GeoSourceNames.Free(held, source.Kind, position);
-            var fresh = new GeoSource(name, source.Kind, source.Url, position);
+            var digest = catalog is null ? string.Empty : source.Digest;
+            var fresh = new GeoSource(name, source.Kind, source.Url, position, ExpectedSha256: digest);
             await store.SaveGeoSourceAsync(fresh, ct).ConfigureAwait(false);
             held.Add(fresh);
             added.Add(fresh);
@@ -155,11 +183,20 @@ public static class OfferedLists
     /// its lists added by name. A list the server makes read-only takes the version of the server when it holds
     /// another; a read-only list the server of the configuration no longer hands out becomes an ordinary one.
     /// </summary>
-    public static async Task<TakenPresets> TakePresetsAsync(
+    public static Task<TakenPresets> TakePresetsAsync(
         IStateStore store,
         GeoConfigurator geo,
         string config,
         IReadOnlyList<OfferedPreset> offered,
+        CancellationToken ct) =>
+        TakePresetsAsync(store, geo, config, offered, false, ct);
+
+    internal static async Task<TakenPresets> TakePresetsAsync(
+        IStateStore store,
+        GeoConfigurator geo,
+        string config,
+        IReadOnlyList<OfferedPreset> offered,
+        bool catalog,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -169,7 +206,13 @@ public static class OfferedLists
 
         if (offered.Count == 0)
         {
-            var released = await ReleaseAsync(store, config, offered, await store.ListRoutingListOriginsAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            if (catalog)
+            {
+                return TakenPresets.None;
+            }
+
+            var current = await store.ListRoutingListOriginsAsync(ct).ConfigureAwait(false);
+            var released = await ReleaseAsync(store, config, offered, current, ct).ConfigureAwait(false);
 
             return released == 0 ? TakenPresets.None : new TakenPresets(0, 0, null, Marked: released);
         }
@@ -202,7 +245,9 @@ public static class OfferedLists
             if (at >= 0)
             {
                 var origin = origins[at];
-                var marked = origin with { ReadOnly = preset.ReadOnly, Config = config };
+                var owner = catalog ? version.Source : config;
+                var source = catalog ? version.Source : origin.Source;
+                var marked = origin with { ReadOnly = preset.ReadOnly, Config = owner, Source = source };
                 marks += marked.ReadOnly == origin.ReadOnly ? 0 : 1;
                 if (when > Newest(origin) && lists.Find(list => list.Id == origin.ListId) is { } held)
                 {
@@ -235,19 +280,23 @@ public static class OfferedLists
             // A list is told apart by the id of the server: a list held under the same name stays apart from it.
             names.Add(preset.Name);
             var id = await AddListAsync(store, geo, preset.Name, preset.Rules, preset.AllUdp, preset.Full, preset.Id, ct).ConfigureAwait(false);
-            var fresh = new RoutingListOrigin(id, preset.Id, version.Source, when, ReadOnly: preset.ReadOnly, Config: config);
+            var assigned = catalog ? version.Source : config;
+            var fresh = new RoutingListOrigin(id, preset.Id, version.Source, when, ReadOnly: preset.ReadOnly, Config: assigned);
             await store.SetRoutingListOriginAsync(fresh, ct).ConfigureAwait(false);
             origins.Add(fresh);
             ids.Add(id);
             added++;
-            if (preset.Default && !await InUseAsync(store, config, ids, ct).ConfigureAwait(false))
+            if (!catalog && preset.Default && !await InUseAsync(store, config, ids, ct).ConfigureAwait(false))
             {
                 await ConfigRouting.SelectListAsync(store, config, id, ct).ConfigureAwait(false);
                 inUse = id;
             }
         }
 
-        marks += await ReleaseAsync(store, config, offered, origins, ct).ConfigureAwait(false);
+        if (!catalog)
+        {
+            marks += await ReleaseAsync(store, config, offered, origins, ct).ConfigureAwait(false);
+        }
 
         return new TakenPresets(added, waiting, inUse, taking, marks);
     }
@@ -285,7 +334,8 @@ public static class OfferedLists
     {
         var handed = offered.Select(preset => preset.Id).Where(id => id.Length > 0).ToHashSet(StringComparer.Ordinal);
         var released = 0;
-        foreach (var origin in origins.Where(one => one.ReadOnly && string.Equals(one.Config, config, StringComparison.Ordinal) && !handed.Contains(one.PresetId)))
+        foreach (var origin in origins.Where(one => one.ReadOnly && !SubscriptionRoutingCatalog.Owns(one.PresetId)
+            && string.Equals(one.Config, config, StringComparison.Ordinal) && !handed.Contains(one.PresetId)))
         {
             await store.SetRoutingListOriginAsync(origin with { ReadOnly = false }, ct).ConfigureAwait(false);
             released++;

@@ -355,13 +355,14 @@ public sealed partial class SubscriptionRefresher
                 return updated ? new Notice(listener, listener.Known, personal.Version) : null;
             }
 
-            using var head = new HttpRequestMessage(HttpMethod.Head, subscription.Url);
             var feed = await SourceAsync(subscription, ct).ConfigureAwait(false);
             if (feed is null || listener.Baseline is not { } baseline || !baseline.Members.SequenceEqual(feed.Members))
             {
                 return null;
             }
 
+            var index = feed.IndexAddress;
+            using var head = new HttpRequestMessage(HttpMethod.Head, index);
             ConfigureRequest(head, feed, listener.Known);
             using var response = await http.ReadSubscriptionAsync(head, subscription.Pin, ct).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.NotModified)

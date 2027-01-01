@@ -22,6 +22,7 @@ public sealed record PersonalSubscriptionState(
     public string? FirstName { get; init; }
     public string ItemErrors { get; init; } = "{}";
     public bool Retry { get; init; }
+    public PersonalRoutingCatalog? RoutingCatalog { get; init; }
     public string UsageEnvelope { get; init; } = string.Empty;
     public bool UsageStale { get; init; }
     public string Withdrawals { get; init; } = "{}";
@@ -43,6 +44,7 @@ public sealed record PersonalProfileState(
     public string InstallingHash { get; init; } = string.Empty;
     public string PendingFile { get; init; } = string.Empty;
     public string PendingRevision { get; init; } = string.Empty;
+    public long PendingGeneration { get; init; }
     public string Error { get; init; } = string.Empty;
 
     public override string ToString() => Protocol;

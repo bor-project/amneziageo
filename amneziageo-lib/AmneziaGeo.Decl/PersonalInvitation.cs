@@ -7,6 +7,13 @@ public sealed record PersonalInvitation(
     string SigningKey,
     string Token)
 {
+    public string? Protocol => Endpoint.Query switch
+    {
+        "?format=mixed&protocol=awg" => "awg",
+        "?format=mixed&protocol=xray" => "xray",
+        _ => null
+    };
+
     public override string ToString() => Subscription.ToString("D");
 
     public static bool LooksLike(string url) => url.Contains("#ag2", StringComparison.OrdinalIgnoreCase);
@@ -51,7 +58,8 @@ public sealed record PersonalInvitation(
             || url.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '\\' or '@' or '#' or '%')
             || !Uri.TryCreate(url, UriKind.Absolute, out var endpoint) || endpoint.Port == 0
             || endpoint.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6)
-            || endpoint.Query != "?format=mixed" || endpoint.AbsolutePath.StartsWith("//", StringComparison.Ordinal)
+            || endpoint.Query is not ("?format=mixed" or "?format=mixed&protocol=awg" or "?format=mixed&protocol=xray")
+            || endpoint.AbsolutePath.StartsWith("//", StringComparison.Ordinal)
             || endpoint.AbsolutePath.Contains("..", StringComparison.Ordinal)
             || !endpoint.AbsolutePath.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.'))
         {

@@ -136,10 +136,25 @@ public static class ServerHello
             client.MaxResponseContentBufferSize = 2 * OfferedRoutes.Limit;
             client.DefaultRequestHeaders.Add(ProfilePolicy.Header, "v1");
             client.DefaultRequestHeaders.Add(OfferedRoutes.Header, point.RouteRevision);
-            if (point.Connecting)
+            if (point.Connecting || point.SubscriptionSync is not null && origin.Scheme == Uri.UriSchemeHttps)
             {
                 client.DefaultRequestHeaders.Add("X-AmneziaGeo-Client", "1");
+            }
+            if (point.Connecting)
+            {
                 client.DefaultRequestHeaders.Add("X-AmneziaGeo-Connect", "1");
+            }
+            if (point.SubscriptionAccess is { } access && point.TlsPin.Length == 0 && access.Accepts(origin)
+                && (point.TlsName.Length == 0 || origin.IdnHost.Equals(point.TlsName, StringComparison.OrdinalIgnoreCase)))
+            {
+                var authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", access.Token);
+                client.DefaultRequestHeaders.Authorization = authorization;
+                client.DefaultRequestHeaders.Add("X-Hwid", access.Hardware);
+                client.DefaultRequestHeaders.Add("X-AmneziaGeo-Installation", access.Installation);
+            }
+            else if (point.SubscriptionDevice is { } device && origin.Scheme == Uri.UriSchemeHttps)
+            {
+                client.DefaultRequestHeaders.Add("X-Hwid", device);
             }
         }
 

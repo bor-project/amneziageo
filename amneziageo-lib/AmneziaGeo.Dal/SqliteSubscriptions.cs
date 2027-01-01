@@ -33,15 +33,17 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
                     return false;
                 }
 
-                if (next is null || !ReferenceEquals(before, after))
+                if (next is null)
+                {
+                    await DeleteSubscriptionAsync(connection, transaction, name, ct).ConfigureAwait(false);
+                }
+                else if (!ReferenceEquals(before, after))
                 {
                     var command = connection.CreateCommand();
                     await using (command.ConfigureAwait(false))
                     {
                         command.Transaction = transaction;
-                        command.CommandText = next is null
-                            ? "DELETE FROM subscription_configs WHERE subscription = $name; DELETE FROM subscriptions WHERE name = $name;"
-                            : "DELETE FROM subscription_configs WHERE subscription = $name;";
+                        command.CommandText = "DELETE FROM subscription_configs WHERE subscription = $name;";
                         command.Parameters.AddWithValue("$name", name);
                         await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                     }
@@ -50,6 +52,11 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
                 if (next is not null && next != expected)
                 {
                     await WriteSubscriptionAsync(connection, transaction, next, ct).ConfigureAwait(false);
+                    if (next.RoutingCatalogRevision != expected?.RoutingCatalogRevision
+                        || next.RoutingCatalogPayload != expected?.RoutingCatalogPayload)
+                    {
+                        await WriteRoutingCatalogAsync(connection, transaction, next, ct).ConfigureAwait(false);
+                    }
                 }
 
                 if (next is not null && !ReferenceEquals(before, after))
@@ -93,10 +100,12 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
             command.CommandText =
                 """
                 SELECT name, url, title, interval_hours, upload, download, total, expires_at, checked_at, last_error,
-                       revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope, personal_state
+                       revision, offered, pin, from_hello, fault, fault_detail, linked_applied_at, cache_scope, personal_state,
+                       (SELECT value FROM settings WHERE key = $prefix || subscriptions.name)
                 FROM subscriptions
                 ORDER BY name;
                 """;
+            command.Parameters.AddWithValue("$prefix", SubscriptionCatalogPrefix);
 
             var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
             await using (reader.ConfigureAwait(false))
@@ -128,10 +137,17 @@ public sealed partial class SqliteStateStore : ISubscriptionBatchStore, IPersona
                     var data = _privateValues.Open(raw);
                     var personal = data.Length == 0 ? null
                         : JsonSerializer.Deserialize<PersonalSubscriptionState>(data) ?? throw new InvalidDataException("Invalid subscription state.");
+                    var catalog = ReadRoutingCatalog(reader);
                     var url = _privateValues.Open(address);
                     var item = new Subscription(
                         name, url, title, hours, upload, download, total, expires, checkedAt, lastError,
-                        revision, offered, pin, fromHello, fault, detail, applied) { CacheScope = scope, Personal = personal };
+                        revision, offered, pin, fromHello, fault, detail, applied)
+                    {
+                        CacheScope = scope,
+                        Personal = personal,
+                        RoutingCatalogRevision = catalog?.Revision ?? string.Empty,
+                        RoutingCatalogPayload = catalog?.Payload ?? string.Empty,
+                    };
                     subscriptions.Add(item);
                 }
             }

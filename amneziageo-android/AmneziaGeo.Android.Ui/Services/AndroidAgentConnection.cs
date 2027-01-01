@@ -299,6 +299,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
             runningProxy: VpnBridge.ReadRunningTransport);
         _offers.Received += OnVpnOfferReceived;
         _offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
+        _offers.SubscriptionUpdateNeeded += OnSubscriptionUpdateNeeded;
         _offers.RoutesChanged += name =>
         {
             if (Carries(name))
@@ -439,6 +440,7 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         _disposed = true;
         _offers.Received -= OnVpnOfferReceived;
         _offers.VpnCatalogUpdated -= OnVpnCatalogUpdated;
+        _offers.SubscriptionUpdateNeeded -= OnSubscriptionUpdateNeeded;
         _connectionPreparation.Cancel();
         ReleasePreparationTun();
         _geoChecks.Cancel();
@@ -6325,11 +6327,13 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
         }
     }
 
+    private void OnSubscriptionUpdateNeeded(string name) => _linkedSubscriptions.SignalChange();
+
     private Task<DateTimeOffset?> WatchLinkedChangesAsync(CancellationToken changed, CancellationToken ct)
     {
         var subscriptions = Subscriptions();
         return subscriptions.WatchLinkedChangesAsync(_ => Task.FromResult(_subscriptionAutoRefresh),
-            SubscriptionRefreshedAsync, ct, changed);
+            SubscriptionRefreshedAsync, ct, changed, _offers);
     }
 
     private async Task SubscriptionRefreshedAsync(SubscriptionOutcome outcome)
@@ -6476,7 +6480,11 @@ internal sealed partial class AndroidAgentConnection : IAgentConnection, ILinkSa
     private SubscriptionService Subscriptions()
     {
         var library = new MapLibrary(this);
-        return new SubscriptionService(_geoHttp, _store, library) { XrayImportEnabled = AndroidXrayEngine.Available };
+        return new SubscriptionService(_geoHttp, _store, library)
+        {
+            XrayImportEnabled = AndroidXrayEngine.Available,
+            Offers = _offers,
+        };
     }
 
     private async Task WithdrawProfilesAsync(

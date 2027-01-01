@@ -44,6 +44,7 @@ internal sealed class SubscriptionRefreshService : BackgroundService
         var monitor = new LinkedChangeMonitor();
         _stores.SubscriptionSourcesChanged += Changed;
         _control.NetworkChanged += Changed;
+        _broker.SubscriptionUpdateNeeded += monitor.SignalChange;
         using var signal = SettingChangeSignal.Listen(ChangeName, Changed, _logger);
         try
         {
@@ -55,6 +56,7 @@ internal sealed class SubscriptionRefreshService : BackgroundService
         finally
         {
             _control.NetworkChanged -= Changed;
+            _broker.SubscriptionUpdateNeeded -= monitor.SignalChange;
             _stores.SubscriptionSourcesChanged -= Changed;
         }
 

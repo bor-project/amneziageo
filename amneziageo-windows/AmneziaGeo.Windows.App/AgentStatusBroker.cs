@@ -39,6 +39,8 @@ internal partial class AgentStatusBroker(
     TunnelDutyRoster roster,
     ILogger<AgentStatusBroker> logger)
 {
+    internal event Action? SubscriptionUpdateNeeded;
+
     private readonly List<PipeConnection> _clients = [];
     private readonly Lock _gate = new();
     private long _snapshotRevision;
@@ -94,6 +96,7 @@ internal partial class AgentStatusBroker(
                     : Task.FromResult(new HelloReply(null, false)));
             made = new BrokerScope(root, scopeStore, new ConfigRepository(scopeStore, serviceManager), scopeGeo, offers);
             offers.VpnCatalogUpdated += OnVpnCatalogUpdated;
+            offers.SubscriptionUpdateNeeded += _ => SubscriptionUpdateNeeded?.Invoke();
             offers.RoutesChanged += name =>
             {
                 if (activeScope.IsOwnedBy(made.UserRoot, made.Sid) && IsConnectedMember(name))
@@ -818,7 +821,7 @@ internal partial class AgentStatusBroker(
             var settings = new SettingsStore(scope.Store);
             var subscriptions = Subscriptions();
             return await subscriptions.WatchLinkedChangesAsync(settings.SubscriptionAutoRefreshAsync,
-                outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct, changed).ConfigureAwait(false);
+                outcome => SubscriptionRefreshedAsync(scope, outcome, ct), ct, changed, scope.Offers).ConfigureAwait(false);
         }
         finally
         {
@@ -923,7 +926,11 @@ internal partial class AgentStatusBroker(
     private SubscriptionService Subscriptions(BrokerScope scope)
     {
         var library = new ScopeLibrary(this, scope);
-        return new SubscriptionService(geoHttp, scope.Store, library) { XrayImportEnabled = XrayProcess.Available };
+        return new SubscriptionService(geoHttp, scope.Store, library)
+        {
+            XrayImportEnabled = XrayProcess.Available,
+            Offers = scope.Offers,
+        };
     }
 
     // Библиотека конфигураций того пользователя, чьё соединение обслуживается.

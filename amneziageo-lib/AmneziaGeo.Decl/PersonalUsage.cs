@@ -29,6 +29,9 @@ public sealed record PersonalUsage(
 {
     public const int Limit = 1024 * 1024;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Protocol { get; init; }
+
     /// <summary>
     /// Проверяет подписанные счётчики этой установки.
     /// </summary>
@@ -43,7 +46,7 @@ public sealed record PersonalUsage(
         var usage = XraySignedMessage.Read<PersonalUsage>(signed, manifest.Issuer, manifest.SigningKey, Limit, out _);
         if (usage is not { Purpose: "personal-usage-v1", Total.Valid: true, Current.Valid: true, Profiles: not null }
             || usage.Issuer != manifest.Issuer || usage.Subscription != manifest.Subscription
-            || usage.Device != manifest.Device || usage.Version != manifest.Version
+            || usage.Device != manifest.Device || usage.Version != manifest.Version || usage.Protocol != manifest.Protocol
             || usage.Current.Upload > usage.Total.Upload || usage.Current.Download > usage.Total.Download
             || usage.Profiles.Length > manifest.Items.Length)
         {

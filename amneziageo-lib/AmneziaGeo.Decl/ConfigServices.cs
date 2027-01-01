@@ -25,6 +25,13 @@ public sealed record ServiceTarget(string Host, int Port, string PrivateKey, str
     public bool InsideTunnel { get; init; }
     public bool Connecting { get; init; }
     public string? AdmissionDevice { get; init; }
+    public SubscriptionSyncRequest? SubscriptionSync { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? SubscriptionDevice { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PersonalHelloAccess? SubscriptionAccess { get; init; }
 
     /// <summary>
     /// Where the services answer plain inside the tunnel; empty for the address of the Endpoint.

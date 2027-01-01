@@ -147,6 +147,11 @@ public static class ServiceToken
                 writer.WritePropertyName("vpnTransport");
                 claim.WriteTo(writer);
             }
+            else if (point.SubscriptionSync is { } subscription)
+            {
+                writer.WritePropertyName(SubscriptionSyncOffer.Feature);
+                JsonSerializer.Serialize(writer, subscription, JsonSerializerOptions.Web);
+            }
 
             writer.WriteEndObject();
         }

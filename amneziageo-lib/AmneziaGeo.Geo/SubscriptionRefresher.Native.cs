@@ -20,6 +20,9 @@ public sealed partial class SubscriptionRefresher
         internal Dictionary<string, (long Generation, string? Text)> ConfigsBefore { get; } = new(StringComparer.Ordinal);
         internal bool Authenticated => Device.Length > 0;
         internal bool Native => Format is "xray" or "xray-plain" or "mixed";
+        internal bool Routed => UsesMixedRouting(Address, Format);
+        internal Uri IndexAddress => Routed ? SubscriptionCodec.MixedRoutingAddress(Address) : Address;
+        internal bool SameScope => Scope == Subscription.CacheScope;
         public override string ToString() => Subscription.Name;
     }
 
@@ -29,7 +32,8 @@ public sealed partial class SubscriptionRefresher
         bool Marked,
         string Title,
         int Hours,
-        SubscriptionCodec.Usage? Usage);
+        SubscriptionCodec.Usage? Usage,
+        string[] HappRouting);
 
     private async Task<Source?> SourceAsync(
         Subscription subscription,
@@ -65,8 +69,11 @@ public sealed partial class SubscriptionRefresher
             }
         }
 
-        var device = bound ? await XrayOrigin.HwidAsync(store, ct).ConfigureAwait(false) : string.Empty;
-        var identity = $"{address.AbsoluteUri}\n{format}\n{subscription.Pin}\n{device}\nsettings-v1";
+        var routed = UsesMixedRouting(address, format);
+        var installation = bound || routed ? await XrayOrigin.HwidAsync(store, ct).ConfigureAwait(false) : string.Empty;
+        var device = bound ? installation : string.Empty;
+        var representation = routed ? "routing-v1" : "settings-v1";
+        var identity = $"{address.AbsoluteUri}\n{format}\n{subscription.Pin}\n{installation}\n{representation}";
         var bytes = Encoding.UTF8.GetBytes(identity);
         var scope = SubscriptionCodec.Digest(bytes);
         var source = new Source(subscription, address, format, device, scope, members);
@@ -82,6 +89,10 @@ public sealed partial class SubscriptionRefresher
 
         return source;
     }
+
+    private static bool UsesMixedRouting(Uri address, string format) =>
+        format == "mixed" && address.Scheme == Uri.UriSchemeHttps
+        && address.UserInfo.Length == 0 && address.Fragment.Length == 0;
 
     private static void ConfigureRequest(
         HttpRequestMessage request,
@@ -122,7 +133,8 @@ public sealed partial class SubscriptionRefresher
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, address);
         ConfigureRequest(request, source, known);
-        using var response = await http.ReadSubscriptionAsync(request, source.Subscription.Pin, ct).ConfigureAwait(false);
+        using var response = await http.ReadSubscriptionAsync(request, source.Subscription.Pin, ct,
+            HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
         var marker = Header(response, SubscriptionCodec.MarkHeader);
         var tag = response.Headers.ETag;
         var revision = tag?.Tag.Trim('"') ?? string.Empty;
@@ -133,6 +145,11 @@ public sealed partial class SubscriptionRefresher
             return null;
         }
 
+        if (memberHash.Length > 0 && response.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound)
+        {
+            throw StaleSnapshot();
+        }
+
         response.EnsureSuccessStatusCode();
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentRange is not null
             || response.Content.Headers.ContentLength > MaxFeedBytes || requireMarker && !marked)
@@ -140,6 +157,7 @@ public sealed partial class SubscriptionRefresher
             throw InvalidSnapshot();
         }
 
+        await response.Content.LoadIntoBufferAsync(MaxFeedBytes, ct).ConfigureAwait(false);
         var content = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         if (content.Length > MaxFeedBytes)
         {
@@ -166,7 +184,9 @@ public sealed partial class SubscriptionRefresher
         var title = SubscriptionCodec.ParseTitle(profile) ?? string.Empty;
         var hours = SubscriptionCodec.ParseUpdateInterval(interval);
         var usage = SubscriptionCodec.ParseUsage(traffic);
-        return new Feed(content, revision, marked, title, hours, usage);
+        var routing = !marked && response.Headers.TryGetValues("routing", out var headers)
+            ? headers.Take(33).ToArray() : [];
+        return new Feed(content, revision, marked, title, hours, usage, routing);
     }
 
     private async Task<SubscriptionSnapshot> ReadAsync(
@@ -183,7 +203,8 @@ public sealed partial class SubscriptionRefresher
             ? subscription.Revision : string.Empty;
         var required = source.Authenticated || source.Format == "mixed" || subscription.CacheScope.Length > 0
             || source.Members.Any(member => member.Profile is not null);
-        var feed = await ReadFeedAsync(source, source.Address, ct, known, requireMarker: required).ConfigureAwait(false);
+        var address = source.IndexAddress;
+        var feed = await ReadFeedAsync(source, address, ct, known, requireMarker: required).ConfigureAwait(false);
         if (feed is null)
         {
             return new SubscriptionSnapshot([], "", 0, null, known, true)
@@ -197,14 +218,7 @@ public sealed partial class SubscriptionRefresher
 
         if (!source.Native || !feed.Marked)
         {
-            var text = Encoding.UTF8.GetString(feed.Bytes);
-            if (LinkedProfileReader.IsPublic(text))
-            {
-                throw new InvalidOperationException(NeedsOriginal);
-            }
-
-            var configs = SubscriptionCodec.Parse(text).Select(WorkingProfile).ToArray();
-            return new SubscriptionSnapshot(configs, feed.Title, feed.Hours, feed.Usage, feed.Revision, feed.Marked);
+            return ReadExternal(source, feed);
         }
 
         if (source.Format == "xray" && source.Authenticated && subscription.Offered.Length > 0
@@ -213,17 +227,22 @@ public sealed partial class SubscriptionRefresher
             throw StaleSnapshot();
         }
 
-        var manifestUrl = SubscriptionCodec.MixedAddress(source.Address);
+        var manifestUrl = source.Routed ? address : SubscriptionCodec.MixedAddress(source.Address);
         var manifest = source.Format == "mixed" ? feed
             : await ReadFeedAsync(source, manifestUrl, ct, requireMarker: true).ConfigureAwait(false) ?? throw InvalidSnapshot();
-        var index = SubscriptionCodec.ReadManifest(manifestUrl, manifest.Bytes);
+        var index = SubscriptionCodec.ReadMixedManifest(manifestUrl, manifest.Bytes, source.Routed);
+        if (source.SameScope && subscription.RoutingCatalogRevision.Length > 0 && index.Catalog is null)
+        {
+            throw StaleSnapshot();
+        }
+
         return await ReadItemsAsync(source, feed, index, ct).ConfigureAwait(false);
     }
 
     private async Task<SubscriptionSnapshot> ReadItemsAsync(
         Source source,
         Feed feed,
-        IReadOnlyList<SubscriptionItem> items,
+        MixedSubscriptionManifest manifest,
         CancellationToken ct)
     {
         var subscribed = source.Members.Where(item => item.MemberId.Length > 0).ToDictionary(item => item.MemberId, StringComparer.Ordinal);
@@ -231,7 +250,10 @@ public sealed partial class SubscriptionRefresher
         var configs = new List<VpnLinkCodec.Imported>();
         var remaining = MaxFeedBytes;
         var filtered = source.Subscription.FromHello && source.Authenticated;
-        foreach (var item in items)
+        var reference = manifest.Catalog;
+        var catalogue = reference is null ? null : await ReadCatalogAsync(reference).ConfigureAwait(false);
+        var presetIds = catalogue is null ? null : SubscriptionCodec.ReadMixedCatalog(catalogue);
+        foreach (var item in manifest.Items)
         {
             subscribed.TryGetValue(item.Id, out var previous);
             if (source.Format != "mixed" && item.Protocol != "xray" || filtered && previous is null)
@@ -239,17 +261,42 @@ public sealed partial class SubscriptionRefresher
                 continue;
             }
 
-            var member = await ReadFeedAsync(source, item.Url, ct, memberHash: item.Revision, requireMarker: true)
-                .ConfigureAwait(false) ?? throw InvalidSnapshot();
-            remaining -= member.Bytes.Length;
-            if (remaining < 0)
+            var held = previous?.Profile ?? new SubscriptionProfile(item.Id, item.Position);
+            var current = previous is null ? null : source.ConfigsBefore.GetValueOrDefault(previous.ConfigName).Text;
+            var profile = held with { Position = item.Position };
+            if (item.Routes is not null && item.Presets is { } assignment && presetIds is not null)
             {
-                throw InvalidSnapshot();
+                if (assignment.Ids.Any(id => !presetIds.Contains(id)))
+                {
+                    throw InvalidSnapshot();
+                }
+
+                profile = await ReadMixedRoutesAsync(item.Routes, profile, source.SameScope, DownloadAsync).ConfigureAwait(false);
+                var ids = System.Text.Json.JsonSerializer.Serialize(assignment.Ids);
+                profile = profile with { FileRevision = item.Revision, PresetIds = ids, OnlyPresets = assignment.Only };
+            }
+            else if (!source.SameScope)
+            {
+                profile = profile with
+                {
+                    FileRevision = string.Empty, RouteRevision = string.Empty, RoutePayload = string.Empty,
+                    PresetIds = string.Empty, OnlyPresets = false,
+                };
             }
 
-            var text = Encoding.UTF8.GetString(member.Bytes);
-            var held = previous?.Profile ?? new SubscriptionProfile(item.Id, item.Position);
-            var profile = held with { Position = item.Position };
+            var reusable = item.Routes is not null && source.SameScope && previous is { Present: true }
+                && current is not null && held.FileRevision == item.Revision;
+            if (item.Protocol == "awg" && reusable && current is not null && held.AppliedHash == ConfigurationRevision.Of(current))
+            {
+                var importedFile = new VpnLinkCodec.Imported(current, item.Name);
+                profiles.Add(profile);
+                configs.Add(importedFile);
+                continue;
+            }
+
+            var cachedVariants = reusable && item.Protocol == "xray" && MatchesBytes(held.Variants, item.Revision);
+            var cached = cachedVariants ? held.Variants : null;
+            var text = await ReadFileAsync(item, cached).ConfigureAwait(false);
             var selected = text;
             if (item.Protocol == "xray")
             {
@@ -258,7 +305,6 @@ public sealed partial class SubscriptionRefresher
                     throw StaleSnapshot();
                 }
 
-                var current = previous is null ? null : await library.TextAsync(previous.ConfigName, ct).ConfigureAwait(false);
                 selected = SelectVariant(text, current, held.Allowed, item.Id, source.Address);
                 var settings = NativeSettings(source, item, held);
                 profile = profile with { Variants = text, NativeSettings = settings };
@@ -303,7 +349,57 @@ public sealed partial class SubscriptionRefresher
             ConfigsBefore = source.ConfigsBefore,
             CacheScope = source.Scope,
             Baseline = source.Members,
+            RoutingCatalogRevision = reference?.Revision,
+            RoutingCatalogPayload = catalogue,
         };
+
+        async Task<string> ReadFileAsync(SubscriptionItem item, string? cached)
+        {
+            if (cached is not null)
+            {
+                return cached;
+            }
+
+            var bytes = await DownloadAsync(item.Url, item.Revision).ConfigureAwait(false);
+            return source.Routed ? ReadMixedText(bytes) : Encoding.UTF8.GetString(bytes);
+        }
+
+        async Task<string> ReadCatalogAsync(MixedSubscriptionPart part)
+        {
+            if (source.SameScope && source.Subscription.RoutingCatalogRevision == part.Revision
+                && MatchesBytes(source.Subscription.RoutingCatalogPayload, part.Revision))
+            {
+                return source.Subscription.RoutingCatalogPayload;
+            }
+
+            var bytes = await DownloadAsync(part.Url, part.Revision).ConfigureAwait(false);
+            return ReadMixedText(bytes);
+        }
+
+        async Task<byte[]> DownloadAsync(Uri url, string revision)
+        {
+            var part = await ReadFeedAsync(source, url, ct, memberHash: revision, requireMarker: true)
+                .ConfigureAwait(false) ?? throw InvalidSnapshot();
+            remaining -= part.Bytes.Length;
+            if (remaining < 0)
+            {
+                throw InvalidSnapshot();
+            }
+
+            return part.Bytes;
+        }
+    }
+
+    private static string ReadMixedText(byte[] bytes)
+    {
+        try
+        {
+            return StrictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException ex)
+        {
+            throw new InvalidOperationException("configuration-update-invalid", ex);
+        }
     }
 
     private static VpnLinkCodec.Imported WorkingProfile(VpnLinkCodec.Imported item)

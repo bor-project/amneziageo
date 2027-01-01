@@ -43,6 +43,12 @@ public sealed record Subscription(
 
     public string CacheScope { get; init; } = string.Empty;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string RoutingCatalogRevision { get; init; } = string.Empty;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string RoutingCatalogPayload { get; init; } = string.Empty;
+
     public override string ToString() => Name;
 }
 
@@ -69,6 +75,11 @@ public sealed record SubscriptionProfile(string Id, int Position)
     public string AnnouncedHash { get; init; } = string.Empty;
     public string InitialHash { get; init; } = string.Empty;
     public string NativeSettings { get; init; } = string.Empty;
+    public string FileRevision { get; init; } = string.Empty;
+    public string RouteRevision { get; init; } = string.Empty;
+    public string RoutePayload { get; init; } = string.Empty;
+    public string PresetIds { get; init; } = string.Empty;
+    public bool OnlyPresets { get; init; }
     public string AppliedHash { get; init; } = string.Empty;
     public PersonalProfileState? Personal { get; init; }
     public string Allowed { get; init; } = string.Empty;

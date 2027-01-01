@@ -21,6 +21,7 @@ public sealed record SubscriptionSnapshot(
     internal Dictionary<string, (long Generation, string? Text)> ConfigsBefore { get; init; } = new(StringComparer.Ordinal);
     internal string CacheScope { get; init; } = string.Empty;
     internal bool Unchanged { get; init; }
+    internal bool RevalidatedMixedIndex { get; init; }
     internal string? RoutingCatalogRevision { get; init; }
     internal string? RoutingCatalogPayload { get; init; }
     internal bool Native => CacheScope.Length > 0;
@@ -413,7 +414,21 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
             },
             ct).ConfigureAwait(false);
 
+        var installed = plan.Where(change => change.Kind != SubscriptionChangeKind.Gone);
+        var profiles = installed.Select(change => (change.ConfigName, change.ConfText));
+        await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
         return new SubscriptionResult(added, rewritten.Count, dropped.Count, rewritten) { Dropped = dropped };
+    }
+
+    private async Task ApplyProxyCatalogsAsync(
+        IEnumerable<(string Name, string Text)> profiles,
+        CancellationToken ct)
+    {
+        var catalog = TransportProxyCatalog.For(store);
+        foreach (var (name, text) in profiles)
+        {
+            await catalog.ApplySubscriptionAsync(name, text, ct).ConfigureAwait(false);
+        }
     }
 
     // Тексты заведённых конфигураций подписки: по ним узнаётся узел, которому сменили имя.

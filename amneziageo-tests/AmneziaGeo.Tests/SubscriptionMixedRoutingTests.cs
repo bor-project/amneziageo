@@ -166,6 +166,7 @@ public sealed partial class SubscriptionRefreshTests
         private const string Query = "?format=mixed&routing=v1";
 
         public string Dns { get; set; } = "1.1.1.1";
+        public string? WireGuardConfig { get; init; }
         public bool FailRoutes { get; set; }
         public bool DisconnectCatalog { get; set; }
         public bool RemoveRoutes { get; set; }
@@ -183,7 +184,7 @@ public sealed partial class SubscriptionRefreshTests
             var uri = request.RequestUri!;
             Assert.Equal("panel.example", uri.IdnHost);
             Assert.Contains("routing=v1", uri.Query);
-            var config = Config("office");
+            var config = WireGuardConfig ?? Config("office");
             var detached = config.Replace("AllowedIPs = 0.0.0.0/0, ::/0", OfferedRoutes.Marker, StringComparison.Ordinal);
             var awg = Link(detached);
             var catalogue = PublishPreset

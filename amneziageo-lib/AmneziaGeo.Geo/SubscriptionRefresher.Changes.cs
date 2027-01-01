@@ -609,6 +609,8 @@ public sealed partial class SubscriptionRefresher
         }
 
         await CheckedAsync(subscription, snapshot, true, ct).ConfigureAwait(false);
+        var profiles = changed.Select(change => (change.ConfigName, change.ConfText));
+        await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
         return new(added, rewritten.Count, 0, rewritten);
     }
 }

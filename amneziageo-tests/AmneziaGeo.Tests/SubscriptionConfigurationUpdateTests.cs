@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
 using AmneziaGeo.Ipc;
@@ -9,6 +12,107 @@ namespace AmneziaGeo.Tests;
 
 public sealed partial class SubscriptionRefreshTests
 {
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("mixed")]
+    [InlineData("empty")]
+    [InlineData("legacy")]
+    public async Task AcceptedSubscriptionReconcilesTheSignedProxyCatalogAfterHello(string snapshot)
+    {
+        const string source = "2dea6007-cfd9-45b1-a216-96ad2f485762";
+        var wire = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var config = Config("phone");
+        var target = ConfigServices.Target(config)!;
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var statement = $"amneziageo.proxy-source.v1\n{source}\n{target.ServerKey}";
+        var message = Encoding.UTF8.GetBytes(statement);
+        var publicKey = key.ExportSubjectPublicKeyInfo();
+        var signature = key.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var publicIdentity = Convert.ToBase64String(publicKey);
+        var signed = Convert.ToBase64String(signature);
+        var proof = new OfferedProxySourceProof(publicIdentity, target.ServerKey, signed);
+        var tls = new OfferedProxyTls("proxy.example.net", "");
+        var bearer = new OfferedProxyAuth("bearer", "test-token");
+        var quic = new OfferedProxyQuic(1, "webtransport", "framed-stream");
+        var websocket = new OfferedProxy("own-ws", "Own", "websocket", "proxy.example.net", 443, "ws", tls, bearer, DateTimeOffset.UtcNow);
+        var linked = websocket with { Id = "linked-test", Name = "Linked", Transport = "quic", Path = "webtransport", Quic = quic };
+        var baseline = snapshot is "unchanged" or "mixed" ? new[] { websocket } : Array.Empty<OfferedProxy>();
+        var isAutomatic = baseline.Length > 0;
+        var original = new OfferedProxyCatalog(2, source, baseline, proof, isAutomatic);
+        var initialConfig = isAutomatic ? WithCatalog(original) : config;
+        using var panel = snapshot == "mixed" ? new RoutedCatalogHandler { WireGuardConfig = initialConfig } : null;
+        using var http = panel is null ? null : SubscriptionHttp.For(panel);
+        var reader = http is null ? _refresher : new SubscriptionRefresher(http, _store, _library);
+        _feed.Body = Body(initialConfig);
+        var subscription = panel is null ? Fresh() : new Subscription("native", NativeUrl);
+        var imported = await reader.RefreshAsync(subscription, default).ConfigureAwait(false);
+        Assert.True(imported.Ok, imported.Error);
+        var candidates = _library.Names.Where(item => !XrayClientProfile.IsConfig(_library.Text(item)));
+        var name = Assert.Single(candidates);
+        var catalog = TransportProxyCatalog.For(_store, _ =>
+        {
+            var installed = _library.Names.ToDictionary(one => one, _library.Text, StringComparer.Ordinal);
+            return Task.FromResult<IReadOnlyDictionary<string, string>>(installed);
+        });
+        var helloItems = baseline.Append(linked).ToArray();
+        var newer = original with { Automatic = true, Items = helloItems };
+        var body = JsonSerializer.SerializeToElement(newer, wire);
+        var features = new Dictionary<string, JsonElement> { [ServerOffer.ProxiesV2Feature] = body };
+        var hello = new ServerOffer("1", "phone", features);
+        var port = ConfigServices.EndpointPort(config);
+        await catalog.SynchronizeAsync(name, target, hello, port).ConfigureAwait(false);
+
+        var firstProxy = websocket with { Name = "First local" };
+        var secondProxy = websocket with { Name = "Second local" };
+        var first = await catalog.SaveLocalAsync(null, firstProxy, ownerConfig: name).ConfigureAwait(false);
+        var second = await catalog.SaveLocalAsync(null, secondProxy, ownerConfig: name).ConfigureAwait(false);
+        var sourceId = ProxySourceIdentity.Signed(source);
+        var linkedReference = new ProxyReference(sourceId, linked.Id);
+        var websocketReference = new ProxyReference(sourceId, websocket.Id);
+        var order = isAutomatic ? new[] { second, websocketReference, linkedReference, first } : [second, linkedReference, first];
+        var disabled = Array.Empty<ProxyReference>();
+        var local = new[] { first, second };
+        var preferred = new ProxyFailoverPlan(true, true, order, disabled, local);
+        await catalog.ConfigureFailoverAsync(name, preferred).ConfigureAwait(false);
+        var before = await catalog.ListAsync().ConfigureAwait(false);
+        Assert.Contains(before, item => item.Reference == linkedReference);
+
+        var refreshedConfig = snapshot == "empty" ? WithCatalog(original) : initialConfig;
+        _feed.Body = Body(refreshedConfig);
+        var held = await Stored().ConfigureAwait(false);
+        var refreshed = await reader.RefreshAsync(held, default).ConfigureAwait(false);
+        Assert.True(refreshed.Ok, refreshed.Error);
+        if (panel is not null)
+        {
+            Assert.Equal(1, panel.NotModified);
+            Assert.Equal(2, panel.Files);
+        }
+
+        var after = await catalog.ListAsync().ConfigureAwait(false);
+        var saved = await catalog.FailoverPlanAsync(name).ConfigureAwait(false);
+        var selected = await catalog.ResolveAsync(name).ConfigureAwait(false);
+        Assert.Equal(second, selected?.Record.Reference);
+        Assert.True(saved.Enabled);
+        if (snapshot == "legacy")
+        {
+            Assert.Contains(after, item => item.Reference == linkedReference);
+            Assert.Equal(order, saved.Order);
+        }
+        else
+        {
+            var expected = order.Where(reference => reference != linkedReference);
+            Assert.DoesNotContain(after, item => item.Reference == linkedReference);
+            Assert.Equal(expected, saved.Order);
+        }
+
+        string WithCatalog(OfferedProxyCatalog offer)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(offer, wire);
+            var payload = Convert.ToBase64String(bytes);
+            return $"# AmneziaGeo Proxy List = {payload}\n{config}";
+        }
+    }
+
     [Fact]
     public async Task AutomaticRefreshDownloadsChangedRevisionOnlyOnce()
     {

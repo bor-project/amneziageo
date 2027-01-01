@@ -13,7 +13,10 @@ public sealed partial class SubscriptionRefresher
         IReadOnlyList<SubscriptionMember> Members,
         IReadOnlyList<CatalogEdit> Edits,
         IReadOnlyList<string> Missing,
-        bool Complete);
+        bool Complete)
+    {
+        internal IReadOnlyList<(string Name, string Text)> AcceptedProfiles { get; init; } = [];
+    }
 
     internal Task<SubscriptionResult> AdoptAsync(Subscription held, string url, CancellationToken ct)
     {
@@ -60,6 +63,11 @@ public sealed partial class SubscriptionRefresher
         {
             var checkedAt = subscription with { CheckedAt = now, LastError = string.Empty };
             var accepted = await SubscriptionBatch.ReplaceAsync(store, held, checkedAt, before, before, ct).ConfigureAwait(false);
+            if (accepted && !preview && snapshot.RevalidatedMixedIndex)
+            {
+                await ApplyRevalidatedProxiesAsync(snapshot, onlyConfig, ct).ConfigureAwait(false);
+            }
+
             return accepted ? new(0, 0, 0, []) : Stale();
         }
 
@@ -138,6 +146,30 @@ public sealed partial class SubscriptionRefresher
         }
     }
 
+    private async Task ApplyRevalidatedProxiesAsync(
+        SubscriptionSnapshot snapshot,
+        string? onlyConfig,
+        CancellationToken ct)
+    {
+        var catalog = TransportProxyCatalog.For(store);
+        foreach (var member in snapshot.Baseline)
+        {
+            if (!member.Present || onlyConfig is not null && onlyConfig != member.ConfigName
+                || !snapshot.ConfigsBefore.TryGetValue(member.ConfigName, out var baseline)
+                || baseline.Text is not { } text || member.Profile is not { AppliedHash.Length: 64 } profile
+                || ConfigurationRevision.Of(text) != profile.AppliedHash)
+            {
+                continue;
+            }
+
+            var installed = await library.TextAsync(member.ConfigName, ct).ConfigureAwait(false);
+            if (SubscriptionMerge.SameText(installed, text))
+            {
+                await catalog.ApplySubscriptionAsync(member.ConfigName, text, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task<CatalogPlan> PrepareNativeAsync(
         Subscription subscription,
         SubscriptionSnapshot snapshot,
@@ -155,6 +187,7 @@ public sealed partial class SubscriptionRefresher
         var after = new List<SubscriptionMember>();
         var changes = new List<CatalogEdit>();
         var missing = new List<string>();
+        var acceptedProfiles = new List<(string Name, string Text)>();
         var complete = true;
         var publisher = new Uri(subscription.Url);
         var entries = snapshot.Profiles;
@@ -236,6 +269,10 @@ public sealed partial class SubscriptionRefresher
             }
             var member = new SubscriptionMember(subscription.Name, profile.Id, name) { Profile = profile };
             after.Add(member);
+            if (onlyConfig is null || onlyConfig == name)
+            {
+                acceptedProfiles.Add((name, text));
+            }
         }
 
         foreach (var removed in unmatched)
@@ -263,7 +300,7 @@ public sealed partial class SubscriptionRefresher
             KeepPresetAssignments(before, after);
         }
 
-        return new CatalogPlan(after, changes, missing, complete);
+        return new CatalogPlan(after, changes, missing, complete) { AcceptedProfiles = acceptedProfiles };
     }
 
     internal static bool MatchesBoundProfile(
@@ -414,6 +451,7 @@ public sealed partial class SubscriptionRefresher
             await ConfigurationUpdates.ClearAsync(store, edit.Name, CancellationToken.None).ConfigureAwait(false);
         }
 
+        await ApplyProxyCatalogsAsync(plan.AcceptedProfiles, CancellationToken.None).ConfigureAwait(false);
         return outcome;
     }
 

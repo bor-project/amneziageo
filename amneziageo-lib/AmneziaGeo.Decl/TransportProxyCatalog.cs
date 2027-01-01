@@ -95,6 +95,23 @@ public sealed class TransportProxyCatalog
     }
 
     /// <summary>
+    /// Applies the signed catalog of an accepted subscription profile.
+    /// </summary>
+    public Task ApplySubscriptionAsync(string config, string text, CancellationToken ct = default)
+    {
+        if (ConfigServices.ProxyList(text).Length == 0 || ConfigServices.Target(text) is not { } target)
+        {
+            return Task.CompletedTask;
+        }
+
+        return ChangeAsync(state =>
+        {
+            var next = Bootstrap(state, config, text, target, acceptedSubscription: true);
+            return (next, true);
+        }, ct);
+    }
+
+    /// <summary>
     /// Migrates the transport choice of one configuration.
     /// </summary>
     public async Task EnsureSelectionAsync(string config, CancellationToken ct = default)
@@ -892,7 +909,12 @@ public sealed class TransportProxyCatalog
             : SynchronizeCatalog(next, publisher, target, null, false), true);
     }
 
-    private static TransportProxyState Bootstrap(TransportProxyState state, string publisher, string text, ServiceTarget target)
+    private static TransportProxyState Bootstrap(
+        TransportProxyState state,
+        string publisher,
+        string text,
+        ServiceTarget target,
+        bool acceptedSubscription = false)
     {
         var payload = ConfigServices.ProxyList(text);
         if (payload.Length > 1024 * 1024)
@@ -909,7 +931,7 @@ public sealed class TransportProxyCatalog
         }
 
         var stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
-        if (previous?.BootstrapStamp == stamp)
+        if (!acceptedSubscription && previous?.BootstrapStamp == stamp)
         {
             return state;
         }
@@ -917,7 +939,8 @@ public sealed class TransportProxyCatalog
         try
         {
             using var document = JsonDocument.Parse(Convert.FromBase64String(payload));
-            if (OfferedProxyCatalog.Read(document.RootElement) is not { Version: 2, Automatic: true, Proof: not null } catalog)
+            if (OfferedProxyCatalog.Read(document.RootElement) is not { Version: 2, Proof: not null } catalog
+                || !acceptedSubscription && catalog.Automatic != true)
             {
                 return state;
             }

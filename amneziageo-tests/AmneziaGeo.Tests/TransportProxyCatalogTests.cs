@@ -823,6 +823,106 @@ public sealed class TransportProxyCatalogTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ALinkedQuicProxyResolvesFromTheServerCatalogAndWithdrawsWithoutChangingLocalPriority(
+        bool fromConfig,
+        bool anonymous)
+    {
+        const string configName = "office";
+        const string linkedId = "linked-dac68dba02bc4021a028a7cf9703eee9-remote";
+        const int endpointPort = 443;
+        var issuer = Key("server");
+        var target = await ConfigAsync(configName, issuer, endpointPort).ConfigureAwait(false);
+        var config = (await _store.GetConfigTextAsync(configName).ConfigureAwait(false))!;
+        var destination = new ProxyDestination(target.Host, endpointPort);
+        var allowed = new[] { destination };
+        var destinations = new ProxyTargets(true, allowed);
+        var pin = new string('A', 64);
+        var certificate = new OfferedProxyTls("quic.example.net", pin);
+        var credential = anonymous ? "" : "328620a7-3086-4f5c-b3fc-8dcbc7ee2009";
+        var auth = new OfferedProxyAuth("bearer", credential);
+        var framing = new OfferedProxyQuic(1, "webtransport", "framed-stream");
+        var linked = new OfferedProxy(linkedId, "Linked QUIC", "quic", "quic.example.net", 8443, "linked-path",
+            certificate, auth, Updated, Targets: destinations, Quic: framing, Scope: "selected", Anonymous: anonymous);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var linkedItems = new[] { linked };
+        var signed = SignedCatalog(key, Source, target.ServerKey, linkedItems);
+        var published = signed with { Version = 2, Automatic = true };
+        var reference = SignedReference(linkedId);
+
+        if (fromConfig)
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(published, Web);
+            var encoded = Convert.ToBase64String(payload);
+            var receivedConfig = $"# AmneziaGeo Proxy List = {encoded}\n{config}";
+            await _store.SaveConfigAsync(configName, receivedConfig).ConfigureAwait(false);
+        }
+        else
+        {
+            var hello = ModernOffer(published);
+            await _catalog.SynchronizeAsync(configName, target, hello, endpointPort).ConfigureAwait(false);
+        }
+
+        var initial = await _catalog.ResolveAsync(configName).ConfigureAwait(false);
+        Assert.Null(initial);
+        var advertisedProxies = await _catalog.ListAsync().ConfigureAwait(false);
+        var advertised = Assert.Single(advertisedProxies);
+        Assert.False(advertised.Local);
+        var compatible = Assert.Single(advertised.CompatibleConfigs!);
+        Assert.Equal(configName, compatible);
+        var requiresToken = !anonymous;
+        Assert.Equal(requiresToken, advertised.HasToken);
+        await _catalog.SelectAsync(configName, reference).ConfigureAwait(false);
+        var resolved = await _catalog.ResolveAsync(configName).ConfigureAwait(false);
+        Assert.NotNull(resolved);
+        Assert.Equal(reference, resolved.Record.Reference);
+        Assert.Equal(linked.Path, resolved.Record.Proxy.Path);
+        Assert.Equal(certificate, resolved.Record.Proxy.Tls);
+        Assert.Equal(auth, resolved.Record.Proxy.Auth);
+        Assert.Equal(framing, resolved.Record.Proxy.Quic);
+        Assert.Equal(target.Host, resolved.TargetHost);
+        Assert.Equal(endpointPort, resolved.TargetPort);
+
+        var wrongPort = config.Replace("example.net:443", "example.net:444", StringComparison.Ordinal);
+        var wrongHost = config.Replace(target.Host, "another.example.net", StringComparison.Ordinal);
+        await FaultAsync("proxy-target-denied", () => _catalog.ResolveRunningAsync(configName, wrongPort, reference)).ConfigureAwait(false);
+        await FaultAsync("proxy-target-denied", () => _catalog.ResolveRunningAsync(configName, wrongHost, reference)).ConfigureAwait(false);
+
+        var firstProxy = Proxy("local-first");
+        var secondProxy = Proxy("local-second");
+        var first = await _catalog.SaveLocalAsync(null, firstProxy, ownerConfig: configName).ConfigureAwait(false);
+        var second = await _catalog.SaveLocalAsync(null, secondProxy, ownerConfig: configName).ConfigureAwait(false);
+        var preferredOrder = new[] { second, first, reference };
+        var disabled = Array.Empty<ProxyReference>();
+        var local = new[] { first, second };
+        var preferred = new ProxyFailoverPlan(true, true, preferredOrder, disabled, local);
+        await _catalog.ConfigureFailoverAsync(configName, preferred).ConfigureAwait(false);
+
+        var emptyCatalog = published with { Items = [], Automatic = false };
+        var withdrawn = ModernOffer(emptyCatalog);
+        await _catalog.SynchronizeAsync(configName, target, withdrawn, endpointPort).ConfigureAwait(false);
+        var reopened = new TransportProxyCatalog(_store);
+        var choice = await reopened.FailoverPlanAsync(configName).ConfigureAwait(false);
+        var expectedOrder = new[] { second, first };
+        Assert.Equal(expectedOrder, choice.Order);
+        Assert.True(choice.Enabled);
+        var current = await reopened.ResolveAsync(configName).ConfigureAwait(false);
+        Assert.Equal(second, current?.Record.Reference);
+        var remaining = await reopened.ListAsync().ConfigureAwait(false);
+        Assert.DoesNotContain(remaining, item => item.Reference == reference);
+
+        static ServerOffer ModernOffer(OfferedProxyCatalog catalog)
+        {
+            var body = JsonSerializer.SerializeToElement(catalog, Web);
+            var features = new Dictionary<string, JsonElement> { [ServerOffer.ProxiesV2Feature] = body };
+            return new ServerOffer("1", "phone", features);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task AnOldSingleProxyChoiceProjectsItsSelectionRegardlessOfUsage(bool enabled)

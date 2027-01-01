@@ -212,6 +212,7 @@ public sealed partial class SubscriptionRefresher
             return new SubscriptionSnapshot([], "", 0, null, known, true)
             {
                 Unchanged = true,
+                RevalidatedMixedIndex = source.Format == "mixed",
                 ConfigsBefore = source.ConfigsBefore,
                 Baseline = source.Members,
                 CacheScope = source.Scope,

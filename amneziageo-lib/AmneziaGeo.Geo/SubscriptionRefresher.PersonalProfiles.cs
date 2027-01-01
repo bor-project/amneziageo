@@ -301,7 +301,7 @@ public sealed partial class SubscriptionRefresher
             edits.Add(edit);
         }
 
-        var plan = new CatalogPlan(after, edits, [], true);
+        var plan = new CatalogPlan(after, edits, [], true) { AcceptedProfiles = [(name, text)] };
         var result = await WriteNativeAsync(source, source, snapshot, plan, ct).ConfigureAwait(false);
         if (!result.Ok)
         {

@@ -167,6 +167,8 @@ public sealed partial class SubscriptionRefresher
             }
 
             await CheckedAsync(subscription, fetched, (onlyConfig is null || members.Length == 1) && changes.Length == texts.Count, ct).ConfigureAwait(false);
+            var profiles = changes.Select(change => (change.ConfigName, change.ConfText));
+            await ApplyProxyCatalogsAsync(profiles, ct).ConfigureAwait(false);
             return new(0, rewritten.Count, 0, rewritten);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested && rewritten.Count > 0)
@@ -412,6 +414,8 @@ public sealed partial class SubscriptionRefresher
             var synchronized = SubscriptionMerge.Plan(fetched.Configs, members, names, texts).All(one => one.Kind == SubscriptionChangeKind.Update
                 && (one.ConfigName == config || SubscriptionMerge.SameText(texts.GetValueOrDefault(one.ConfigName), one.ConfText)));
             await CheckedAsync(subscription, fetched, synchronized, ct).ConfigureAwait(false);
+            var catalog = TransportProxyCatalog.For(store);
+            await catalog.ApplySubscriptionAsync(config, change.ConfText, ct).ConfigureAwait(false);
             return new(0, 1, 0, [config]);
         }
         catch (WgConfigFormatException)

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using AmneziaGeo.Decl;
 using AmneziaGeo.Geo;
+using AmneziaGeo.Ipc;
 using Xunit;
 
 namespace AmneziaGeo.Tests;
@@ -84,6 +85,7 @@ public sealed partial class SubscriptionRefreshTests
         var first = new Subscription("native", NativeUrl);
         var failed = await refresher.FirstReadAsync(first, null, ct).ConfigureAwait(false);
         Assert.False(failed.Ok);
+        Assert.Equal(SubscriptionEntry.ConnectionInterrupted, failed.Error);
         Assert.Empty(_library.Names);
         Assert.Empty(await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false));
 
@@ -136,6 +138,28 @@ public sealed partial class SubscriptionRefreshTests
         Assert.Equal(1, panel.Routes);
     }
 
+    [Fact]
+    public async Task MixedFirstImportReportsInterruptedCatalogWithoutRequestingAnotherLink()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var panel = new RoutedCatalogHandler { DisconnectCatalog = true };
+        using var http = SubscriptionHttp.For(panel);
+        var service = new SubscriptionService(http, _store, _library) { XrayImportEnabled = true };
+        var parameters = new[] { NativeUrl, "native" };
+        var failed = await service.AddAsync(parameters, ct).ConfigureAwait(false);
+        var expected = IpcMessage.Key("Agent_SubscriptionConnectionInterrupted");
+        Assert.False(failed.Ack.Ok);
+        Assert.Equal(expected, failed.Ack.Message);
+        Assert.Empty(_library.Names);
+        var subscriptions = await _store.ListSubscriptionsAsync(ct).ConfigureAwait(false);
+        Assert.Empty(subscriptions);
+
+        panel.DisconnectCatalog = false;
+        var retry = await service.AddAsync(parameters, ct).ConfigureAwait(false);
+        Assert.True(retry.Ack.Ok, retry.Ack.Message);
+        Assert.Equal(2, retry.Added);
+    }
+
     private sealed class RoutedCatalogHandler : HttpMessageHandler
     {
         private const string Root = "/prefix/feed/id";
@@ -143,6 +167,7 @@ public sealed partial class SubscriptionRefreshTests
 
         public string Dns { get; set; } = "1.1.1.1";
         public bool FailRoutes { get; set; }
+        public bool DisconnectCatalog { get; set; }
         public bool RemoveRoutes { get; set; }
         public bool PublishPreset { get; set; }
         public bool OmitRouting { get; set; }
@@ -189,6 +214,11 @@ public sealed partial class SubscriptionRefreshTests
             else if (uri.Query.Contains("&part=catalog", StringComparison.Ordinal))
             {
                 Catalogs++;
+                if (DisconnectCatalog)
+                {
+                    throw new HttpRequestException("offline");
+                }
+
                 content = catalogue;
             }
             else if (uri.AbsolutePath == Root)

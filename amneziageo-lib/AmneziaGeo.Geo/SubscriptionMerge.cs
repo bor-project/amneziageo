@@ -241,6 +241,12 @@ public static class SubscriptionMerge
             return $"{identity}@{endpoint.Authority}";
         }
 
+        if (XrayJsonConfig.Read(confText) is { } profile)
+        {
+            var digest = profile.SubscriptionIdentity();
+            return $"xray-json:{digest}";
+        }
+
         foreach (var rawLine in confText.Split('\n'))
         {
             var line = rawLine.Trim();

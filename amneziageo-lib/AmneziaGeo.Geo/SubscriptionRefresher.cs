@@ -107,7 +107,8 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         Subscription subscription,
         bool conditional,
         CancellationToken ct,
-        Subscription? previous = null)
+        Subscription? previous = null,
+        bool importing = false)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(_fetchTimeout);
@@ -121,11 +122,11 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
 
             try
             {
-                return await ReadAsync(source, conditional, limit.Token).ConfigureAwait(false);
+                return await ReadAsync(source, conditional, importing, limit.Token).ConfigureAwait(false);
             }
             catch (InvalidOperationException ex) when (source.Native && ex.Message == "configuration-update-stale")
             {
-                return await ReadAsync(source, false, limit.Token).ConfigureAwait(false);
+                return await ReadAsync(source, false, importing, limit.Token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when ((ex is OperationCanceledException or HttpRequestException) && limit.IsCancellationRequested && !ct.IsCancellationRequested)
@@ -143,9 +144,10 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
     private async Task<SubscriptionSnapshot> FetchOriginAsync(
         Subscription subscription,
         CancellationToken ct,
-        bool conditional = false)
+        bool conditional = false,
+        bool importing = false)
     {
-        var fetched = await FetchAsync(subscription, conditional, ct).ConfigureAwait(false);
+        var fetched = await FetchAsync(subscription, conditional, ct, importing: importing).ConfigureAwait(false);
         var current = (await store.ListSubscriptionsAsync(ct).ConfigureAwait(false)).FirstOrDefault(one => one.Name == subscription.Name);
         if (current is not null && (current.Url != subscription.Url || current.Pin != subscription.Pin || current.Fault.Length > 0))
         {
@@ -265,15 +267,16 @@ public sealed partial class SubscriptionRefresher(GeoHttp http, IStateStore stor
         var snapshot = default(SubscriptionSnapshot);
         try
         {
+            var conditional = subscription.RoutingCatalogRevision.Length > 0;
             snapshot = previous is null
-                ? await FetchOriginAsync(subscription, ct, conditional: subscription.RoutingCatalogRevision.Length > 0).ConfigureAwait(false)
-                : await FetchAsync(subscription, false, ct, previous).ConfigureAwait(false);
+                ? await FetchOriginAsync(subscription, ct, conditional, importing: first).ConfigureAwait(false)
+                : await FetchAsync(subscription, false, ct, previous, importing: first).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or TimeoutException or UriFormatException or InvalidOperationException)
         {
+            ct.ThrowIfCancellationRequested();
             if (Offline(ex))
             {
-                ct.ThrowIfCancellationRequested();
                 if (first)
                 {
                     return NeedOriginal();

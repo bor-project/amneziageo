@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using AmneziaGeo.Decl;
+using AmneziaGeo.Ipc;
 
 namespace AmneziaGeo.Geo;
 
@@ -192,6 +193,7 @@ public sealed partial class SubscriptionRefresher
     private async Task<SubscriptionSnapshot> ReadAsync(
         Source source,
         bool conditional,
+        bool importing,
         CancellationToken ct)
     {
         var subscription = source.Subscription;
@@ -236,7 +238,14 @@ public sealed partial class SubscriptionRefresher
             throw StaleSnapshot();
         }
 
-        return await ReadItemsAsync(source, feed, index, ct).ConfigureAwait(false);
+        try
+        {
+            return await ReadItemsAsync(source, feed, index, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (importing && index.Catalog is not null && Offline(ex))
+        {
+            throw new InvalidOperationException(SubscriptionEntry.ConnectionInterrupted, ex);
+        }
     }
 
     private async Task<SubscriptionSnapshot> ReadItemsAsync(

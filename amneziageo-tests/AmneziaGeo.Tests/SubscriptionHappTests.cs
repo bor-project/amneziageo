@@ -134,6 +134,91 @@ public sealed partial class SubscriptionRefreshTests
         return "happ://routing/onadd/" + encoded;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HappJsonRetainsBothEndpointsAcrossRenamesAndRuleChanges(bool legacy)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var source = Fresh();
+        var first = JsonNodeProfile(19443, "City", "one.example");
+        var second = JsonNodeProfile(19444, "City", "two.example");
+        if (legacy)
+        {
+            var held = new SubscriptionMember(source.Name, "City", "My existing profile");
+            await _store.SaveSubscriptionAsync(source, ct).ConfigureAwait(false);
+            await _library.AddAsync(held.ConfigName, first, ct).ConfigureAwait(false);
+            await _store.SaveSubscriptionMemberAsync(held, ct).ConfigureAwait(false);
+        }
+
+        using var feed = new HappFeed { Body = $"[{second},{first}]" };
+        using var http = SubscriptionHttp.For(feed);
+        var service = new SubscriptionService(http, _store, _library) { XrayImportEnabled = true };
+        var parameters = new[] { source.Url, source.Name };
+        var selection = new[] { source.Name };
+        var imported = legacy
+            ? await service.RefreshAsync(selection, ct).ConfigureAwait(false)
+            : await service.AddAsync(parameters, ct).ConfigureAwait(false);
+        Assert.True(imported.Ack.Ok, imported.Ack.Message);
+        var expected = legacy ? 1 : 2;
+        Assert.Equal(expected, imported.Added);
+        Assert.Empty(imported.Rewritten);
+        var names = _library.Names.ToDictionary(Port);
+        Assert.Equal(2, names.Count);
+        if (legacy)
+        {
+            Assert.Equal("My existing profile", names[19443]);
+        }
+
+        first = JsonNodeProfile(19443, "Town", "changed.example");
+        second = JsonNodeProfile(19444, "Town", "two.example");
+        feed.Body = $"[{first},{second},{second}]";
+        var changed = await service.RefreshAsync(selection, ct).ConfigureAwait(false);
+        Assert.True(changed.Ack.Ok, changed.Ack.Message);
+        Assert.Equal(0, changed.Added);
+        Assert.Equal(0, changed.Gone);
+        var repeated = await service.RefreshAsync(selection, ct).ConfigureAwait(false);
+        Assert.True(repeated.Ack.Ok, repeated.Ack.Message);
+        Assert.Empty(repeated.Rewritten);
+        var members = await _store.ListSubscriptionMembersAsync(source.Name, ct).ConfigureAwait(false);
+        Assert.Equal(2, members.Count);
+        Assert.All(members, member => Assert.True(member.Present));
+        AssertRule(names[19443], "changed.example");
+        AssertRule(names[19444], "two.example");
+
+        int Port(string name)
+        {
+            var text = _library.Text(name);
+            var profile = XrayJsonConfig.Read(text);
+            Assert.NotNull(profile);
+            return profile.Servers[0].Port;
+        }
+
+        void AssertRule(string name, string expectedDomain)
+        {
+            var text = _library.Text(name);
+            var profile = XrayJsonConfig.Read(text);
+            Assert.NotNull(profile);
+            var runtime = profile.CreateRuntime(null, "tun");
+            var rule = runtime["routing"]!["rules"]![0]!;
+            var tag = rule["outboundTag"]!.GetValue<string>();
+            var domain = rule["domain"]![0]!.GetValue<string>();
+            Assert.Equal("block", tag);
+            Assert.Equal(expectedDomain, domain);
+        }
+    }
+
+    private static string JsonNodeProfile(int port, string remarks, string domain)
+    {
+        var settings = new { address = "edge.example", port, id = "46fd0099-b392-4c80-a155-b5db58d83804" };
+        var proxy = new { protocol = "vless", tag = "proxy", settings };
+        var block = new { protocol = "blackhole", tag = "block" };
+        var rule = new { type = "field", domain = new[] { domain }, outboundTag = "block" };
+        var routing = new { rules = new[] { rule } };
+        var document = new { remarks, outbounds = new object[] { proxy, block }, routing };
+        return JsonSerializer.Serialize(document);
+    }
+
     private static string Packed(string body, bool encoded)
     {
         var bytes = Encoding.UTF8.GetBytes(body);

@@ -43,6 +43,29 @@ public sealed class XrayJsonConfig
         }
     }
 
+    public string SubscriptionIdentity()
+    {
+        var outbounds = _document["outbounds"]!.AsArray();
+        var nodes = Connections(outbounds).Select(entry =>
+        {
+            var (protocol, transport, _) = DescribeOutbound(entry.Outbound);
+            var settings = entry.Settings;
+            return new
+            {
+                protocol,
+                transport,
+                entry.Uri.Authority,
+                Id = settings["id"],
+                User = settings["user"],
+                Password = settings["password"],
+                Users = settings["users"],
+                PublicKey = settings["publicKey"],
+            };
+        }).ToArray();
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(nodes);
+        return SubscriptionCodec.Digest(bytes);
+    }
+
     internal static (string Protocol, string Transport, string Security) DescribeOutbound(JsonObject outbound)
     {
         var stream = outbound["streamSettings"] as JsonObject;

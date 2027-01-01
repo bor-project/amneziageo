@@ -2648,7 +2648,11 @@ internal sealed partial class LinuxAgent : IDisposable
 
     private SubscriptionService Subscriptions()
     {
-        return new SubscriptionService(_geoHttp, _store, _subscriptionLibrary) { XrayImportEnabled = LinuxXrayProcess.Available };
+        return new SubscriptionService(_geoHttp, _store, _subscriptionLibrary)
+        {
+            XrayImportEnabled = LinuxXrayProcess.Available,
+            Offers = _offers,
+        };
     }
 
     private async Task WithdrawProfilesAsync(

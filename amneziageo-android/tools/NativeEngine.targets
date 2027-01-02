@@ -73,7 +73,7 @@
                 var stamp = Path.Combine(Path.GetDirectoryName(library), "native-source.sha256");
                 if (!File.Exists(stamp) || File.ReadAllText(stamp).Trim() != expected)
                 {
-                    Log.LogError("Native engine source fingerprint differs: {0}. Run tools/build-engine-android with Go 1.27.3.", library);
+                    Log.LogError("Native engine source fingerprint differs: {0}. Run tools/build-engine-android with Go 1.27.5.", library);
                     return false;
                 }
             }

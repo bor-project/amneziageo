@@ -1,6 +1,6 @@
 module github.com/bor-project/amneziageo/libamneziawg-go
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20260828

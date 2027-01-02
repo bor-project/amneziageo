@@ -2,12 +2,12 @@
 set -euo pipefail
 
 case "$1" in
-  amd64) asset=Xray-linux-64.zip; digest=e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214 ;;
-  arm64) asset=Xray-linux-arm64-v8a.zip; digest=1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d ;;
+  amd64) asset=Xray-linux-64.zip; digest=0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd ;;
+  arm64) asset=Xray-linux-arm64-v8a.zip; digest=4ec39fc76592cc756f213157852600e2b973721367f84cae63015ddffa8b3b03 ;;
   *) echo "Unsupported Xray architecture: $1" >&2; exit 1 ;;
 esac
 destination=$2
-version=26.10.31
+version=26.12.31
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 cache="$HOME/.cache/amneziageo/xray"

@@ -34,7 +34,6 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/outbound"
 	_ "github.com/xtls/xray-core/main/distro/all"
 	"github.com/xtls/xray-core/transport/internet"
 )
@@ -170,8 +169,8 @@ func AgXrayProbeTarget(address, serverName *C.char, port C.int) C.int {
 		return 0
 	}
 
-	manager, ok := running.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	if !ok {
+	manager := running.Outbound
+	if manager == nil {
 		return 0
 	}
 	primary := manager.GetDefaultHandler()

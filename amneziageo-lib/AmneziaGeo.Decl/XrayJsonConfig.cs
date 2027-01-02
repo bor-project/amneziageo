@@ -139,6 +139,11 @@ public sealed class XrayJsonConfig
         }
 
         var outbounds = _document["outbounds"]!.DeepClone().AsArray();
+        foreach (var outbound in outbounds.OfType<JsonObject>())
+        {
+            XrayLegacyOutbound.Normalize(outbound);
+        }
+
         foreach (var (uri, settings, outbound) in Connections(outbounds))
         {
             if (addresses is not null && addresses.TryGetValue(uri, out var address))

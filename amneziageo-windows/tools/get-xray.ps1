@@ -8,15 +8,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$version = '26.10.31'
+$version = '26.12.31'
 $release = @{
     x64 = @{
         Asset = 'Xray-windows-64.zip'
-        Sha256 = '2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a'
+        Sha256 = '541f954e95784443e84a0fe5fd09d636d139e155273b095cd810adc008bcd4b3'
     }
     arm64 = @{
         Asset = 'Xray-windows-arm64-v8a.zip'
-        Sha256 = 'db062e8a177facacc8ae53d4c9c0df4132b13fc3a89acda6f21d92d36633077e'
+        Sha256 = '79d7a4c270e22d763a8107d1e69b8d1ead834158650285d83c852f936ae5897d'
     }
 }[$Arch]
 

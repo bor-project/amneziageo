@@ -3,19 +3,20 @@
 # The agent and the console client, built from the repository root for amd64 and arm64:
 #   docker buildx build -f amneziageo-linux/docker/Dockerfile --platform linux/amd64,linux/arm64 .
 
-ARG DOTNET=10.0
+ARG DOTNET_SDK=10.0.405
+ARG DOTNET_RUNTIME=10.0.16
 
-FROM --platform=$BUILDPLATFORM golang:1.27 AS engine
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS engine
 ARG TARGETARCH
 WORKDIR /src
 COPY amneziageo-android/amneziawg-go/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/amneziawg-go .
 
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:$DOTNET AS agent
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:$DOTNET_SDK AS agent
 ARG TARGETARCH
 ARG VERSION=0.0.1
 WORKDIR /src
-COPY Directory.Build.props .editorconfig ./
+COPY global.json Directory.Build.props .editorconfig ./
 COPY amneziageo-lib/ amneziageo-lib/
 COPY amneziageo-linux/ amneziageo-linux/
 COPY amneziageo-android/amneziawg-go/go.mod amneziageo-android/amneziawg-go/
@@ -34,7 +35,7 @@ RUN case "$TARGETARCH" in \
         -p:Version="$VERSION" -o /out --nologo -v minimal || exit 1; \
     done
 
-FROM mcr.microsoft.com/dotnet/runtime:$DOTNET
+FROM mcr.microsoft.com/dotnet/runtime:$DOTNET_RUNTIME
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iproute2 nftables tini tzdata libnuma1 \
  && rm -rf /var/lib/apt/lists/*

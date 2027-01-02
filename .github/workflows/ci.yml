@@ -15,22 +15,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           fetch-depth: 0
 
       - name: Cache the engine toolchain
         # .deps holds Go, llvm-mingw and wintun; build-engine-win7.ps1 re-downloads only what is missing.
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         with:
           path: amneziageo-windows/amneziawg-windows/.deps
           key: awg-deps-${{ hashFiles('amneziageo-windows/tools/build-engine-win7.ps1') }}
 
       - name: Setup Go for Windows native builds
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
 
       - name: Build the AmneziaWG engine (tunnel.dll)
@@ -42,7 +42,7 @@ jobs:
         run: ./amneziageo-windows/tools/build-gateway.ps1 -Arch x64
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
@@ -61,20 +61,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           fetch-depth: 0
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           check-latest: true
           cache: false
 
@@ -87,7 +87,7 @@ jobs:
 
       - name: Upload the packages
         if: ${{ github.ref != 'refs/heads/test' && !(github.ref_type == 'tag' && contains(github.ref_name, '-test')) }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: deb-amd64
           path: dist/*.deb
@@ -97,38 +97,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v6
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           check-latest: true
           cache: false
 
       - name: Install the .NET Android workload
-        run: dotnet workload install android
+        run: dotnet workload install android --version "$(cat amneziageo-android/tools/workload-version.txt)"
 
       - name: Ensure the SDK platforms the app targets
         run: |
           set -euo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$sdkmanager" "platforms;android-35" "platforms;android-36" > /dev/null
+          ndk_version=$(cat amneziageo-android/tools/ndk-version.txt)
+          "$sdkmanager" "platforms;android-35" "platforms;android-36" "ndk;$ndk_version" > /dev/null
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk_version" >> "$GITHUB_ENV"
 
       - name: Build the native engine
         run: amneziageo-android/tools/build-engine-android.sh
@@ -139,7 +141,7 @@ jobs:
 
       - name: Upload the APK
         if: ${{ github.ref != 'refs/heads/test' && !(github.ref_type == 'tag' && contains(github.ref_name, '-test')) }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: apk-debug
           path: amneziageo-android/tools/dist/*.apk

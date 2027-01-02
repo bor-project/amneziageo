@@ -222,7 +222,7 @@ func (g *gateway) start(ctx context.Context, name, address, routes, excluded str
 		Inet4RouteAddress:        included,
 		Inet4RouteExcludeAddress: exclusions,
 		AutoRoute:                true,
-		EXP_DisableDNSHijack:     true,
+		DNSMode:                  tun.DNSModeDisabled,
 		Logger:                   g,
 		InterfaceFinder:          finder,
 		InterfaceMonitor:         g.monitor,
@@ -317,27 +317,24 @@ func (g *gateway) enter() bool {
 	return true
 }
 
-func (g *gateway) PrepareConnection(network string, source, destination M.Socksaddr,
-	_ tun.DirectRouteContext, _ time.Duration) (tun.DirectRouteDestination, error) {
-	protocol := tcp
-	switch network {
-	case N.NetworkTCP:
-	case N.NetworkUDP:
-		protocol = udp
-	default:
-		return nil, nil
+func (g *gateway) JudgeFlow(network uint8, source, destination netip.AddrPort, _ []byte) tun.FlowVerdict {
+	if network != tcp && network != udp {
+		return tun.FlowVerdict{Action: tun.ActionAccept}
 	}
 
-	src, validSource := ipv4(source.Addr)
-	dst, validDestination := ipv4(destination.Addr)
+	src, validSource := ipv4(source.Addr())
+	dst, validDestination := ipv4(destination.Addr())
 	if !validSource || !validDestination || !g.enter() {
-		return nil, tun.ErrDrop
+		return tun.FlowVerdict{Action: tun.ActionDrop}
 	}
 	defer g.accepting.Done()
-	if C.accept_flow(g.accept, g.state, C.int32_t(protocol), src, C.uint16_t(source.Port), dst, C.uint16_t(destination.Port)) == 0 {
-		return nil, tun.ErrDrop
+	if C.accept_flow(g.accept, g.state, C.int32_t(network), src, C.uint16_t(source.Port()), dst, C.uint16_t(destination.Port())) == 0 {
+		return tun.FlowVerdict{Action: tun.ActionDrop}
 	}
-	return nil, nil
+	return tun.FlowVerdict{Action: tun.ActionAccept}
+}
+
+func (*gateway) NewDNSPacket([]byte, M.Socksaddr, M.Socksaddr, N.PacketWriter) {
 }
 
 func (g *gateway) NewConnectionEx(_ context.Context, conn net.Conn, source, destination M.Socksaddr, onClose N.CloseHandlerFunc) {

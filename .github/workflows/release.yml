@@ -39,7 +39,7 @@ jobs:
       source_commit: ${{ steps.policy.outputs.source_commit }}
       tag_exists: ${{ steps.policy.outputs.tag_exists }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -92,16 +92,16 @@ jobs:
           - { arch: arm64, variant: scd }
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.earlier.outputs.source_commit }}
           submodules: recursive
           fetch-depth: 0   # engine version = `git describe --tags` of the amneziawg-windows submodule
 
       - name: Setup Go for Windows native builds
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           cache: false
 
       - name: Build the AmneziaWG engine (tunnel.dll)
@@ -120,7 +120,7 @@ jobs:
         run: ./amneziageo-windows/tools/build-gateway.ps1 -Arch ${{ matrix.arch }}
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
@@ -148,7 +148,7 @@ jobs:
           & $script ci -Version $env:RELEASE_VERSION -Arch ${{ matrix.arch }} -Payload ${{ matrix.variant }} -Channel '${{ needs.earlier.outputs.kind }}' @earlier
 
       - name: Upload unsigned installer
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: installer-unsigned-${{ matrix.arch }}-${{ matrix.variant }}
           path: amneziageo-windows/installer/AmneziaGeo.Windows.Installer.Bundle/dist/*.exe
@@ -156,7 +156,7 @@ jobs:
 
       - name: Upload the patch
         # The patch from the release before; kept apart from the installer the sign job takes.
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: update-patch-${{ matrix.arch }}-${{ matrix.variant }}
           path: amneziageo-windows/installer/AmneziaGeo.Windows.Installer.Bundle/dist/*.patch
@@ -180,21 +180,21 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.earlier.outputs.source_commit }}
           submodules: recursive
           fetch-depth: 0
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           check-latest: true
           cache: false
 
@@ -223,7 +223,7 @@ jobs:
           amneziageo-linux/tools/build-deb.sh "${args[@]}"
 
       - name: Upload the packages
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: deb-${{ matrix.arch }}
           path: |
@@ -247,32 +247,32 @@ jobs:
         abi: [android-arm64, android-arm]
     steps:
       - name: Checkout (submodules + tags)
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.earlier.outputs.source_commit }}
           submodules: recursive
           fetch-depth: 0
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v6
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
-          go-version: '1.27.3'
+          go-version: '1.27.5'
           check-latest: true
           cache: false
 
       - name: Install the .NET Android workload
-        run: dotnet workload install android
+        run: dotnet workload install android --version "$(cat amneziageo-android/tools/workload-version.txt)"
 
       - name: Ensure the SDK platforms the app targets
         # The runner image carries most of them; installing is idempotent and keeps the build off a
@@ -281,7 +281,9 @@ jobs:
           set -euo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$sdkmanager" "platforms;android-35" "platforms;android-36" > /dev/null
+          ndk_version=$(cat amneziageo-android/tools/ndk-version.txt)
+          "$sdkmanager" "platforms;android-35" "platforms;android-36" "ndk;$ndk_version" > /dev/null
+          printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$ANDROID_HOME" "$ndk_version" >> "$GITHUB_ENV"
 
       - name: Build the native engine
         run: amneziageo-android/tools/build-engine-android.sh
@@ -318,13 +320,15 @@ jobs:
             --file 'amneziageo-android/tools/dist/AmneziaGeo-${{ needs.earlier.outputs.version }}-${{ matrix.abi }}.apk'
 
       - name: Upload the APK
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: apk-${{ matrix.abi }}
           path: amneziageo-android/tools/dist/*.apk
           if-no-files-found: error
 
   sign:
+    permissions:
+      actions: read
     needs: build
     runs-on: ubuntu-latest
     # Skipped until SignPath is wired up: gated on the SIGNPATH_ORGANIZATION_ID repository variable so the
@@ -340,24 +344,29 @@ jobs:
           - { arch: arm64, variant: fdd }
           - { arch: arm64, variant: scd }
     steps:
-      - name: Download the unsigned artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: installer-unsigned-${{ matrix.arch }}-${{ matrix.variant }}
-          path: unsigned
+      - name: Find the unsigned artifact
+        id: unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: installer-unsigned-${{ matrix.arch }}-${{ matrix.variant }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT_NAME" \
+            --jq '[.artifacts[] | select(.expired == false)] | if length == 1 then .[0].id else empty end')
+          test -n "$id"
+          printf 'id=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Submit to SignPath
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: amneziageo
           signing-policy-slug: release-signing
           artifact-configuration-slug: installer
-          artifact-path: unsigned
+          github-artifact-id: ${{ steps.unsigned.outputs.id }}
           wait-for-completion: true
           output-artifact-directory: signed
       - name: Upload signed installer
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: installer-signed-${{ matrix.arch }}-${{ matrix.variant }}
           path: signed/*.exe
@@ -386,7 +395,7 @@ jobs:
     steps:
       # Grab every artifact of this run into artifacts/<name>/. Downloading by a specific name would fail
       # when that target did not build, so download all and pick below.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ needs.earlier.outputs.source_commit }}
           sparse-checkout: |
@@ -398,7 +407,7 @@ jobs:
         run: python3 .github/scripts/release_policy.py verify-tag --tag "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --required "$TAG_EXISTS"
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
 

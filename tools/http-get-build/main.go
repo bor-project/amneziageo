@@ -97,8 +97,8 @@ func build(cache, system, architecture, compiler string) error {
 	command := exec.Command(compiler, "env", "GOVERSION")
 	command.Env = env
 	version, err := command.Output()
-	if err != nil || strings.TrimSpace(string(version)) != "go1.27.3" {
-		return fmt.Errorf("HTTP GET build requires Go1.27.3")
+	if err != nil || strings.TrimSpace(string(version)) != "go1.27.5" {
+		return fmt.Errorf("HTTP GET build requires Go1.27.5")
 	}
 	directory, err := filepath.Abs(filepath.Join(cache, "v1", system, architecture))
 	if err != nil {
@@ -129,7 +129,7 @@ func build(cache, system, architecture, compiler string) error {
 	if err != nil {
 		return err
 	}
-	receipt := fmt.Sprintf("schema=amneziageo.http-get-runtime.v1\ngo.version=go1.27.3\ntarget.os=%s\ntarget.arch=%s\ninputs.sha256=%s\nbinary.sha256=%s\n", system, architecture, digest([]byte(fingerprint.String())), digest(binary))
+	receipt := fmt.Sprintf("schema=amneziageo.http-get-runtime.v1\ngo.version=go1.27.5\ntarget.os=%s\ntarget.arch=%s\ninputs.sha256=%s\nbinary.sha256=%s\n", system, architecture, digest([]byte(fingerprint.String())), digest(binary))
 	if err := os.WriteFile(filepath.Join(directory, executable), binary, 0755); err != nil {
 		return err
 	}

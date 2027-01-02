@@ -14,8 +14,8 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File build-engine-win7.ps1 -Upstream   # stock toolchain, for A/B
 #>
 param(
-    [string]$GoVersion = '1.27.2-1',
-    [string]$Sha256 = 'fdd3cc8d40e5d0fd8adfe1b720953842e4da7ef568800fab2ecdbf743d16703c',
+    [string]$GoVersion = '1.27.5-1',
+    [string]$Sha256 = '41fe4b3a2cb85512b78b074b66f40cac5712bc1fa3b37c0cb4c9d371b9416db2',
     [string[]]$Arch = @('x64'),
     [switch]$Upstream,
     [switch]$Force

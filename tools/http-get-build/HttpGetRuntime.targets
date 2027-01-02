@@ -76,7 +76,7 @@
 
             var expected = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                ["schema"] = "amneziageo.http-get-runtime.v1", ["go.version"] = "go1.27.3",
+                ["schema"] = "amneziageo.http-get-runtime.v1", ["go.version"] = "go1.27.5",
                 ["target.os"] = TargetOS, ["target.arch"] = TargetArch,
                 ["inputs.sha256"] = Digest(Encoding.UTF8.GetBytes(source.ToString()))
             };
@@ -113,7 +113,7 @@
         catch (Exception ex)
         {
             Log.LogErrorFromException(ex, true);
-            Log.LogError("Prepare the HTTP GET runtime with the platform tools/build-http-get script and Go1.27.3.");
+            Log.LogError("Prepare the HTTP GET runtime with the platform tools/build-http-get script and Go1.27.5.");
             return false;
         }
       ]]></Code>

@@ -37,7 +37,7 @@ Windows 7, 10 и 11 (x64 и ARM64), Linux (пакеты deb для amd64 и arm6
 
 Установка, настройка, команды CLI и сборка из исходников - на **[сайте документации](https://bor-project.github.io/amneziageo/index.ru.html)**.
 
-Для сборки из исходников нужен .NET SDK из [global.json](global.json): 10.0.403 или более новый патч той же feature band.
+Для сборки из исходников нужен .NET SDK из [global.json](global.json): 10.0.405 или более новый патч той же feature band.
 
 ## Профили Xray
 

@@ -46,13 +46,14 @@ if [ ! -f "$SUBMODULE/go.mod" ]; then
   exit 1
 fi
 
+ndk_version="$(cat "$HERE/ndk-version.txt")"
+
 # NDK from the SDK when the environment names none.
 if [ -z "$NDK" ]; then
   for root in "${ANDROID_SDK_ROOT:-}/ndk" "${ANDROID_HOME:-}/ndk" "$HOME/Android/Sdk/ndk" "$HOME/Library/Android/sdk/ndk"; do
     [ -d "$root" ] || continue
-    newest="$(ls -1 "$root" 2>/dev/null | sort -V | tail -1)"
-    if [ -n "$newest" ]; then
-      NDK="$root/$newest"
+    if [ -d "$root/$ndk_version" ]; then
+      NDK="$root/$ndk_version"
       break
     fi
   done
@@ -126,8 +127,8 @@ EOF
 fi
 
 have="$("$go_bin" env GOVERSION | sed 's/^go//')"
-if [ "$have" != '1.27.3' ]; then
-  echo 'Android native build requires Go 1.27.3' >&2
+if [ "$have" != '1.27.5' ]; then
+  echo 'Android native build requires Go 1.27.5' >&2
   exit 1
 fi
 if [ -n "$required" ] && [ "$(printf '%s\n%s\n' "$required" "$have" | sort -V | head -1)" != "$required" ]; then

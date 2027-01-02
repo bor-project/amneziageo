@@ -21,6 +21,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $toolsDir  = $PSScriptRoot
+$ndkVersion = (Get-Content -LiteralPath (Join-Path $toolsDir 'ndk-version.txt') -Raw).Trim()
 $android   = Split-Path $toolsDir -Parent
 $module    = Join-Path $android 'libamneziawg-go'
 $xrayModule = Join-Path $android 'libxray'
@@ -54,11 +55,8 @@ function Find-Ndk {
     ) | Where-Object { $_ -and (Test-Path $_) }
 
     foreach ($r in $roots) {
-        $newest = Get-ChildItem -Directory $r -ErrorAction SilentlyContinue |
-                  Where-Object { Test-Path (Join-Path $_.FullName 'toolchains\llvm\prebuilt') } |
-                  Sort-Object { try { [version]($_.Name -replace '^android-ndk-r?', '') } catch { [version]'0.0' } } |
-                  Select-Object -Last 1
-        if ($newest) { return $newest.FullName }
+        $pinned = Join-Path $r $ndkVersion
+        if (Test-Path (Join-Path $pinned 'toolchains\llvm\prebuilt')) { return $pinned }
     }
     return $null
 }
@@ -78,7 +76,7 @@ foreach ($a in $Abi) {
 
 $goExe = (Get-Command $GoExecutable -ErrorAction SilentlyContinue).Source
 if (-not $goExe) { throw 'go.exe not found in PATH' }
-if ((& $goExe env GOVERSION) -ne 'go1.27.3') { throw 'Android native build requires Go 1.27.3' }
+if ((& $goExe env GOVERSION) -ne 'go1.27.5') { throw 'Android native build requires Go 1.27.5' }
 
 # ---- 2. build ----
 $saved = @{}

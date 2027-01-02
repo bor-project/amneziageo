@@ -176,7 +176,7 @@ public sealed class XrayConfigBuilderTests
               "remarks": "Custom profile",
               "inbounds": [{"tag":"socks","protocol":"socks","listen":"127.0.0.1","port":1080}],
               "outbounds": [
-                {"tag":"up","protocol":"vless","settings":{"vnext":[{"address":"node.example","port":443,"users":[{"id":"89025c9d-283b-4b79-9c5f-954a9c16e802","encryption":"none"}]}]},
+                {"tag":"up","protocol":"vless","settings":{"level":99,"flow":"unused","vnext":[{"address":"node.example","port":443,"users":[{"id":"89025c9d-283b-4b79-9c5f-954a9c16e802","encryption":"none","level":4,"email":"profile@example.org","testseed":[1,2,3,4]}]}]},
                  "streamSettings":{"network":"ws","security":"tls","tlsSettings":{},"wsSettings":{"path":"/custom"}}},
                 {"tag":"direct","protocol":"freedom"}
               ],
@@ -203,7 +203,16 @@ public sealed class XrayConfigBuilderTests
         Assert.Equal("tun", (string?)inbounds[0]!["protocol"]);
         Assert.Equal("127.0.0.1", (string?)inbounds[1]!["listen"]);
         var outbound = parsed["outbounds"]![0]!;
-        Assert.Equal("192.0.2.10", (string?)outbound["settings"]!["vnext"]![0]!["address"]);
+        var settings = outbound["settings"]!.AsObject();
+        Assert.False(settings.ContainsKey("vnext"));
+        Assert.Null(settings["flow"]);
+        Assert.Equal("192.0.2.10", (string?)settings["address"]);
+        Assert.Equal(443, (int?)settings["port"]);
+        Assert.Equal("89025c9d-283b-4b79-9c5f-954a9c16e802", (string?)settings["id"]);
+        Assert.Equal("none", (string?)settings["encryption"]);
+        Assert.Equal(4, (int?)settings["level"]);
+        Assert.Equal("profile@example.org", (string?)settings["email"]);
+        Assert.Equal(4, settings["testseed"]!.AsArray().Count);
         Assert.Equal("node.example", (string?)outbound["streamSettings"]!["tlsSettings"]!["serverName"]);
         Assert.Equal("/custom", (string?)outbound["streamSettings"]!["wsSettings"]!["path"]);
         var rules = parsed["routing"]!["rules"]!.AsArray();
@@ -213,6 +222,103 @@ public sealed class XrayConfigBuilderTests
         var resolvers = parsed["dns"]!["servers"]!.AsArray();
         var resolver = Assert.Single(resolvers);
         Assert.Equal("https://dns.example.net/dns-query", (string?)resolver);
+    }
+
+    [Fact]
+    public void FullJsonKeepsEffectiveFlatVlessSettingsAndOtherProtocols()
+    {
+        var source = """
+            {"outbounds":[
+              {"tag":"up","protocol":"vless","settings":{"address":"active.example","port":443,
+                "id":"89025c9d-283b-4b79-9c5f-954a9c16e802","level":4,
+                "vnext":[{"address":"unused.example","port":8443,"users":[{"id":"ignored","level":9}]}]}},
+              {"tag":"other","protocol":"vmess","settings":{"vnext":[{"address":"other.example","port":443}]}}
+            ]}
+            """;
+        var profile = XrayClientProfile.Read(source);
+        Assert.NotNull(profile?.Json);
+        var tun = new XrayTunInput("xr-test", "Test", 1500, ["198.18.0.1/32"]);
+        var config = XrayConfigBuilder.BuildImported(tun, profile.Json);
+        var parsed = JsonNode.Parse(config);
+        var settings = parsed!["outbounds"]![0]!["settings"]!.AsObject();
+        Assert.False(settings.ContainsKey("vnext"));
+        Assert.Equal("active.example", (string?)settings["address"]);
+        Assert.Equal(443, (int?)settings["port"]);
+        Assert.Equal("89025c9d-283b-4b79-9c5f-954a9c16e802", (string?)settings["id"]);
+        Assert.Equal(4, (int?)settings["level"]);
+        Assert.Equal("other.example", (string?)parsed["outbounds"]![1]!["settings"]!["vnext"]![0]!["address"]);
+    }
+
+    [Theory]
+    [InlineData("vmess", "vnext", """{"users":[{"ID":"89025c9d-283b-4b79-9c5f-954a9c16e802","security":"auto","experiments":"AuthenticatedLength","level":4}]}""",
+        """{"id":"89025c9d-283b-4b79-9c5f-954a9c16e802","security":"auto","experiments":"AuthenticatedLength","level":4}""")]
+    [InlineData("shadowsocks", "servers", """{"method":"aes-128-gcm","password":"fixture-password","level":4,"email":"fixture@example.org"}""",
+        """{"method":"aes-128-gcm","password":"fixture-password","level":4,"email":"fixture@example.org"}""")]
+    [InlineData("trojan", "servers", """{"password":"fixture-password","level":4,"email":"fixture@example.org"}""",
+        """{"password":"fixture-password","level":4,"email":"fixture@example.org"}""")]
+    [InlineData("socks", "servers", """{"users":[{"user":"fixture","pass":"fixture-password","level":4,"email":"fixture@example.org"}]}""",
+        """{"user":"fixture","pass":"fixture-password","level":4,"email":"fixture@example.org"}""")]
+    [InlineData("http", "servers", """{"users":[{"user":"fixture","pass":"fixture-password","level":4}]}""",
+        """{"user":"fixture","pass":"fixture-password","level":4}""")]
+    [InlineData("http", "servers", """{"users":[]}""", "{}")]
+    [InlineData("socks", "servers", "{}", "{}")]
+    public void FullJsonFlattensOtherLegacyProxyOutbounds(
+        string protocol,
+        string legacySection,
+        string endpointJson,
+        string expectedAccountJson)
+    {
+        var endpoint = JsonNode.Parse(endpointJson)!.AsObject();
+        endpoint["address"] = "node.example";
+        endpoint["port"] = 8443;
+        var endpoints = new JsonArray(endpoint);
+        var headers = new JsonObject { ["X-Fixture"] = "value" };
+        var settings = new JsonObject
+        {
+            [legacySection] = endpoints,
+            ["level"] = 99,
+            ["headers"] = headers,
+        };
+        var outbound = new JsonObject { ["protocol"] = protocol, ["settings"] = settings };
+        var outbounds = new JsonArray(outbound);
+        var source = new JsonObject { ["outbounds"] = outbounds };
+        var sourceText = source.ToJsonString();
+        var profile = XrayClientProfile.Read(sourceText);
+        Assert.NotNull(profile?.Json);
+        var tun = new XrayTunInput("xr-test", "Test", 1500, ["198.18.0.1/32"]);
+        var config = XrayConfigBuilder.BuildImported(tun, profile.Json);
+        var parsed = JsonNode.Parse(config);
+        var flat = parsed!["outbounds"]![0]!["settings"]!.AsObject();
+        var expected = JsonNode.Parse(expectedAccountJson)!.AsObject();
+        Assert.False(flat.ContainsKey(legacySection));
+        Assert.Equal("node.example", (string?)flat["address"]);
+        Assert.Equal(8443, (int?)flat["port"]);
+        Assert.Equal("value", (string?)flat["headers"]!["X-Fixture"]);
+        Assert.True(settings.ContainsKey(legacySection));
+        Assert.Equal(expected.Count + 3, flat.Count);
+        foreach (var (field, value) in expected)
+        {
+            var equals = JsonNode.DeepEquals(value, flat[field]);
+            Assert.True(equals);
+        }
+    }
+
+    [Theory]
+    [InlineData("[{\"id\":\"one\"},{\"id\":\"two\"}]")]
+    [InlineData("[{\"id\":\"one\",\"ID\":\"two\"}]")]
+    public void FullJsonKeepsAmbiguousLegacyVlessSettingsForValidation(string users)
+    {
+        var template = """
+            {"outbounds":[{"protocol":"vless","settings":{
+              "vnext":[{"address":"node.example","port":443,"users":__USERS__}]}}]}
+            """;
+        var source = template.Replace("__USERS__", users, StringComparison.Ordinal);
+        var profile = XrayClientProfile.Read(source);
+        Assert.NotNull(profile?.Json);
+        var tun = new XrayTunInput("xr-test", "Test", 1500, ["198.18.0.1/32"]);
+        var config = XrayConfigBuilder.BuildImported(tun, profile.Json);
+        var parsed = JsonNode.Parse(config);
+        Assert.NotNull(parsed!["outbounds"]![0]!["settings"]!["vnext"]);
     }
 
     [Fact]
